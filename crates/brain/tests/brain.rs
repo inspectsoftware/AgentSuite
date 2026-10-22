@@ -89,6 +89,11 @@ fn dedupe_merges_with_a_version_unless_disabled() {
     let n = call(&b, &mut ctx, "brain_remember", json!({"text": text, "dedupe": false}));
     assert_eq!(n["action"], "created");
     assert_ne!(n["id"], a["id"]);
+    // An update by id keeps the title it does not send.
+    let t = remember(&b, &mut ctx, json!({"text": "Staging is wiped weekly", "title": "Staging DB reset"}));
+    let u = call(&b, &mut ctx, "brain_remember", json!({"id": t, "text": "The staging DB is reset every Saturday at 02:00 UTC"}));
+    assert_eq!(u["action"], "updated");
+    assert_eq!(call(&b, &mut ctx, "brain_get", json!({"id": t}))["title"], "Staging DB reset");
     // Keyword mode dedupes on same kind + title.
     let (_d2, k) = open("none");
     let mut kctx = start(&k, "claude-code");
@@ -556,6 +561,19 @@ fn auto_end_writes_a_digest_once() {
 }
 
 #[test]
+fn session_end_never_replaces_a_close_that_raced_it() {
+    let (_d, b) = open("hash");
+    let mut ctx = start(&b, "claude-code");
+    // Closed behind the context's back, as a human end landing mid-call would be.
+    sql(&b, "UPDATE sessions SET ended_at = 'now', end_kind = 'human', summary = 'ended by the human' WHERE id = 1");
+    let e = err(&b, &mut ctx, "session_end", json!({"summary": "Agent says it is done", "learned": ["Caches are warm"]}));
+    assert!(e.code == ErrorCode::NoSession && e.message.contains("the human ended session s1"), "{e}");
+    assert_eq!(ctx.session_id(), None);
+    assert_eq!(count(&b, "SELECT count(*) FROM memories"), 0, "nothing saved to a closed session");
+    assert_eq!(count(&b, "SELECT count(*) FROM sessions WHERE end_kind = 'human' AND summary = 'ended by the human'"), 1);
+}
+
+#[test]
 fn maintenance_snapshots_digests_and_purges() {
     let (d, b) = open("hash");
     let mut ctx = start(&b, "claude-code");
@@ -735,7 +753,7 @@ fn get_returns_every_item_type() {
 fn tool_docs_fit_the_budget() {
     assert!(agentsuite_brain::INSTRUCTIONS.len() <= 600, "{}", agentsuite_brain::INSTRUCTIONS.len());
     let all = tools();
-    assert_eq!(all.len(), 9);
+    assert_eq!(all.len(), 10);
     for t in &all {
         assert!(t.description.chars().count() <= 400, "{} description is {} chars", t.name, t.description.chars().count());
         assert!(t.description.contains(&format!("Example: {}(", t.name)), "{}", t.name);

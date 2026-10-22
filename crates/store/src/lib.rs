@@ -12,7 +12,7 @@ pub use rusqlite;
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// Migrations by `PRAGMA user_version`. Append only; never edit a shipped entry.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("migration2.sql")];
 
 /// Schema version (`PRAGMA user_version`) this build migrates databases to.
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -223,6 +223,43 @@ mod tests {
         let store = Store::open(&path).unwrap();
         let v: i64 = store.read(|c| c.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db_err)).unwrap();
         assert_eq!(v as usize, MIGRATIONS.len());
+    }
+
+    #[test]
+    fn migration_2_keeps_sessions_and_allows_human_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("brain.db");
+        let mut v1 = connect(&path).unwrap();
+        let tx = v1.transaction().unwrap();
+        tx.execute_batch(MIGRATIONS[0]).unwrap();
+        tx.pragma_update(None, "user_version", 1).unwrap();
+        tx.execute_batch(
+            "INSERT INTO agents VALUES ('a', 'a', NULL, 't', 't');
+             INSERT INTO sessions(agent_id, started_at, last_seen_at, ended_at, end_kind) VALUES ('a', 't', 't', 't', 'auto');
+             INSERT INTO sessions(agent_id, started_at, last_seen_at) VALUES ('a', 't', 't');",
+        )
+        .unwrap();
+        assert!(tx.execute("UPDATE sessions SET end_kind = 'human' WHERE id = 2", []).is_err(), "v1 rejects it");
+        tx.commit().unwrap();
+        drop(v1);
+
+        let s = Store::open(&path).unwrap();
+        let next = s
+            .write(|tx| {
+                tx.execute("UPDATE sessions SET end_kind = 'human', ended_at = 't' WHERE id = 2", []).map_err(db_err)?;
+                tx.execute("INSERT INTO sessions(agent_id, started_at, last_seen_at) VALUES ('a', 't', 't')", []).map_err(db_err)?;
+                Ok(tx.last_insert_rowid())
+            })
+            .unwrap();
+        assert_eq!(next, 3);
+        let kinds: Vec<Option<String>> = s
+            .read(|c| {
+                let mut st = c.prepare("SELECT end_kind FROM sessions ORDER BY id").map_err(db_err)?;
+                st.query_map([], |r| r.get(0)).map_err(db_err)?.collect::<Result<_, _>>().map_err(db_err)
+            })
+            .unwrap();
+        assert_eq!(kinds, [Some("auto".to_string()), Some("human".to_string()), None]);
+        assert!(s.write(|tx| tx.execute("UPDATE sessions SET end_kind = 'bogus'", []).map(drop).map_err(db_err)).is_err());
     }
 
     #[test]

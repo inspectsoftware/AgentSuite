@@ -5,10 +5,84 @@ other MCP client connects, gets a short briefing in one call, and leaves what it
 next one.
 
 Status: **Phase 1 of 5** (brain core: memories, entities, links, hybrid search, timeline,
-sessions, MCP over HTTP and stdio). Files, tasks, the REST API, the viewer app, plugins and
-connectors come in later phases; see [AGENTSUITE.md](AGENTSUITE.md).
+sessions, MCP over HTTP and stdio), plus the Windows desktop app and its installer. Files,
+tasks, the REST API, plugins and connectors come in later phases; see
+[AGENTSUITE.md](AGENTSUITE.md).
+
+## The desktop app
+
+![Live: connected agents, the live stream and the terminal](docs/screenshots/live.png)
+
+AgentSuite (`AgentSuite.exe`) shows what your agents do with the brain, as they do it:
+
+- **Live**: daemon, search mode, brain size, sessions, memory use and last sync; Start/Stop
+  daemon, Sync, Snapshot and Open data folder; each connected agent with what it is doing now
+  and an End button; and the live stream of every tool call, with its arguments and result one
+  click away. Agents can narrate their work with `session_note`; notes show in italics. Filter by
+  agent or writes, or pause the stream.
+- **Memories**: hybrid search, kinds, flagged and forgotten; each memory with its history and
+  links; edit, pin, forget, restore, revert to an older version, or write a new one.
+- **Timeline** of everything that happened, **Agents** (open and recent sessions) and
+  **Settings** (connect Claude Desktop and Claude Code, sync repo, export and import,
+  snapshots and restore, engine and limits, start with Windows, theme).
+- A **terminal** at the bottom runs `agentsuited` commands (`status`, `export`, `import`,
+  `sync`, `restore`, `stop`, `--help`) and shows the daemon log.
+
+![Memories: search, kinds, a memory with its details and history](docs/screenshots/memories.png)
+
+When the daemon is not running, every view says so and offers **Start daemon**. Ctrl+K searches
+memories, Ctrl+1–5 switch views, Ctrl+` opens the terminal. The app never holds the daemon's
+token in the page: its Rust side makes every call. Contract and details:
+[docs/DESKTOP.md](docs/DESKTOP.md).
+
+## Install on Windows
+
+Run `AgentSuite-Setup-<version>.exe` (Windows 10 version 1903 or later, 64-bit). It installs
+for your account (no admin rights; pick "all users" in its first dialog if you want that) into
+`%LOCALAPPDATA%\Programs\AgentSuite`: the AgentSuite app, the daemon `agentsuited`, the MCP shim
+`agentsuite-mcp` and the Visual C++ runtime they need. Setup offers:
+
+- a desktop shortcut, and `agentsuited` and `agentsuite-mcp` on your PATH for terminals;
+- connecting Claude Desktop, and Claude Code when `claude` is on your PATH (restart them
+  afterwards). These two are offered only when installing for your account; with "all users",
+  connect them from the app's Settings;
+- starting the daemon when you sign in (also a switch in Settings). Without it, the first MCP
+  client starts it, or Start daemon in the app.
+
+The app needs the Microsoft Edge WebView2 Runtime, which Windows 11 includes; Setup links the
+download if it is missing. The installer is not code-signed yet, so SmartScreen warns: click
+"More info", then "Run anyway".
+
+To upgrade, run the newer installer: it stops the daemon and closes the app first, and keeps
+what you changed in Settings (it does not reconnect Claude or turn the sign-in start back on).
+Uninstalling (Settings > Apps) does the same; an install for your account also removes itself
+from Claude Desktop and Claude Code. Your brain in `%APPDATA%\AgentSuite` stays unless you
+choose to delete it.
+
+Unattended: `AgentSuite-Setup-<version>.exe /VERYSILENT /SUPPRESSMSGBOXES /TASKS="addtopath,claudedesktop"`
+(tasks: `desktopicon`, `addtopath`, `claudedesktop`, `claudecode`, `autostart`; `/ALLUSERS` for
+every user). `unins000.exe /VERYSILENT` in the install folder uninstalls and never deletes the
+brain.
+
+### Build the installer
+
+Needs the [Requirements](#requirements) below (the Build Tools' "Desktop development with C++"
+also supplies the VC++ runtime Setup ships) plus Node.js and
+[Inno Setup 6](https://jrsoftware.org/isdl.php); pnpm is fetched with `npx` if it is missing:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
+```
+
+It release-builds the daemon, the shim and the app, then writes
+`dist\AgentSuite-Setup-<version>.exe` (version from `Cargo.toml`) and prints its size and
+SHA-256. The wizard images come from `installer\images\make.py`; rerun it after changing the
+logo. To work on the app itself: `cd apps\desktop`, `npx pnpm@9 install`, then
+`npx pnpm@9 tauri dev`.
 
 ## Requirements
+
+To build from source:
 
 - Rust stable 1.90 or newer (`rustup update stable`).
 - A C compiler for the bundled SQLite and sqlite-vec: Visual Studio Build Tools ("Desktop
@@ -114,6 +188,7 @@ stdio use `agentsuite-mcp`, which also takes `--url` and `--token`.
 | --- | --- |
 | `session_start` | Call first: registers the agent and returns the briefing |
 | `session_end` | Summary, learned facts, decisions and next steps before leaving |
+| `session_note` | A short note on what the agent is doing, shown live in the app |
 | `brain_search` | Hybrid keyword + semantic search over memories and entities |
 | `brain_get` | Full item by id (`m42`, `e7`, `l3`, `t9`, `s5`), with links and history |
 | `brain_remember` | Create or update a memory; near-identical text is merged, similar memories are named in the reply |
@@ -136,7 +211,7 @@ Arguments, examples, resources (`agentsuite://briefing`, `profile`, `project/{id
 | `brain.db` | Everything the brain knows (SQLite; open it with any SQLite tool) |
 | `config.toml` | Settings, written with comments on first start |
 | `daemon.token` | Bearer token for `/mcp` |
-| `daemon.addr` | Address of the running daemon |
+| `daemon.addr` | Address of the running daemon (trusted only while `daemon.lock` is held) |
 | `daemon.lock` | Locked by the running daemon (one daemon per data folder) |
 | `audit.log` | One JSON line per tool call (secrets redacted) |
 | `snapshots/` | Daily copies of `brain.db` and the `pre-import-*.db` copies an import replaced, kept 30 days |
@@ -203,6 +278,9 @@ forgotten items) does not count as a change here, so a device that was only left
 imports the repo's brain instead of refusing as if both had changed. The repo URL is saved in `config.toml` once the
 clone works, so a mistyped one is never saved.
 
+An `import` or `restore` resets what the last sync saw, so the next sync with a brain on both
+sides asks for `--prefer` instead of guessing.
+
 Sync moves one brain between devices; it does not merge two (ids would collide). Use one device
 at a time and sync when you switch:
 
@@ -265,6 +343,9 @@ cargo test --workspace            # unit, end-to-end (real daemon, real MCP clie
 cargo bench -p agentsuite-tests   # perf targets at 100k memories; exits non-zero if one is missed
 cargo test --workspace --release -- --ignored   # real embedding model (downloaded once) and the brain's 100k search test
 ```
+
+The desktop app has its own tests: in `apps/desktop`, `npx pnpm@9 test` (vitest) and
+`npx pnpm@9 check` (svelte-check), and `cargo test` in `apps/desktop/src-tauri`.
 
 The bench builds a 100k-memory brain once (cached under `target/agentsuite-bench/`) and checks
 cold start < 200 ms, `brain_search` p50 < 50 ms and idle RAM < 80 MB. `docs/TOOLS.md` is

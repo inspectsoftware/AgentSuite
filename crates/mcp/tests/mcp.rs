@@ -63,7 +63,18 @@ async fn lists_tools_resources_and_prompts() {
     let names: Vec<_> = tools.iter().map(|t| t.name.as_ref()).collect();
     assert_eq!(
         names,
-        ["session_start", "session_end", "brain_search", "brain_get", "brain_remember", "brain_link", "brain_forget", "timeline_query", "suite_help"]
+        [
+            "session_start",
+            "session_end",
+            "brain_search",
+            "brain_get",
+            "brain_remember",
+            "brain_link",
+            "brain_forget",
+            "timeline_query",
+            "session_note",
+            "suite_help"
+        ]
     );
     for t in &tools {
         let desc = t.description.as_deref().unwrap();

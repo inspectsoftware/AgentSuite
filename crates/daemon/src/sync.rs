@@ -4,6 +4,7 @@
 //! stops unless told which one wins. What the daemon writes on its own (auto-closed sessions,
 //! digests, purges) is not a change: only the events agents cause count.
 
+use std::io::IsTerminal;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::str::FromStr;
@@ -11,6 +12,7 @@ use std::str::FromStr;
 use agentsuite_core::{Error, ErrorCode, Result, now, paths};
 use agentsuite_store::db_err;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::transfer::{self, Manifest, io_err};
 use crate::{agentsuited, config, lock_home};
@@ -54,8 +56,10 @@ enum Step {
 
 /// Syncs the brain under `home` with the data repo (`repo`, else config `[sync] repo`; a
 /// `repo` given here is saved there once it clones, when the config has no `[sync]` yet).
-/// Returns what it did.
-pub fn sync(home: &Path, repo: Option<String>, prefer: Option<Prefer>) -> Result<String> {
+/// `push_only` (the running daemon syncing for the app) refuses an import, which needs the
+/// daemon stopped. Returns the outcome (`nothing`, `up_to_date`, `pushed` or `imported`) and
+/// what it did.
+pub fn sync(home: &Path, repo: Option<String>, prefer: Option<Prefer>, push_only: bool) -> Result<(&'static str, String)> {
     let writable = format!("make sure {} is a folder you can write, then {}", home.display(), agentsuited(home, "sync"));
     std::fs::create_dir_all(home).map_err(io_err("create", home, &writable))?;
     let cfg = config::Config::load(home).map_err(Error::invalid)?;
@@ -110,9 +114,9 @@ pub fn sync(home: &Path, repo: Option<String>, prefer: Option<Prefer>) -> Result
         },
     };
 
-    let (done, hash, mark) = match step {
-        Step::Nothing if r.is_none() => (format!("nothing to sync yet: this brain and {repo} are both empty"), None, mark),
-        Step::Nothing => (format!("up to date with {repo}"), l, mark),
+    let (outcome, done, hash, mark) = match step {
+        Step::Nothing if r.is_none() => ("nothing", format!("nothing to sync yet: this brain and {repo} are both empty"), None, mark),
+        Step::Nothing => ("up_to_date", format!("up to date with {repo}"), l, mark),
         Step::Push => {
             let m = local.as_ref().expect("only a local brain is pushed");
             // Without a daemon they are left over from a crash, and the next start closes them.
@@ -143,7 +147,14 @@ pub fn sync(home: &Path, repo: Option<String>, prefer: Option<Prefer>) -> Result
                     agentsuited(home, "import DIR --yes")
                 );
             }
-            (done, l, mark)
+            ("pushed", done, l, mark)
+        }
+        Step::Import if push_only => {
+            return Err(Error::new(
+                ErrorCode::Conflict,
+                format!("{repo} has a brain to import, which replaces this one; that needs the daemon stopped"),
+            )
+            .fix(format!("stop the daemon, then {}", agentsuited(home, "sync"))));
         }
         Step::Import => {
             let Some(lock) = lock_home(home)? else {
@@ -154,7 +165,7 @@ pub fn sync(home: &Path, repo: Option<String>, prefer: Option<Prefer>) -> Result
                 .fix(format!("{}, then {again} (the next MCP connection starts the daemon again)", agentsuited(home, "stop"))));
             };
             let done = transfer::import(home, &clone, true, &lock)?;
-            (format!("{done}\nfrom {repo}"), r, last_event(home)?)
+            ("imported", format!("{done}\nfrom {repo}"), r, last_event(home)?)
         }
     };
     if let Some(h) = hash {
@@ -162,7 +173,18 @@ pub fn sync(home: &Path, repo: Option<String>, prefer: Option<Prefer>) -> Result
         let file = paths::sync_state(home);
         std::fs::write(&file, serde_json::to_string_pretty(&state)? + "\n").map_err(io_err("write", &file, &writable))?;
     }
-    Ok(done)
+    Ok((outcome, done))
+}
+
+/// `{"repo","last_sync_at"}` for the app: the last sync with the `configured` repo (or with any
+/// repo when none is configured), else the configured repo with `last_sync_at` null. `None`
+/// when there is neither.
+pub fn status(home: &Path, configured: &str) -> Option<Value> {
+    match read_state(home) {
+        Some(s) if configured.is_empty() || s.repo == configured => Some(json!({"repo": s.repo, "last_sync_at": s.synced_at})),
+        _ if !configured.is_empty() => Some(json!({"repo": configured, "last_sync_at": null})),
+        _ => None,
+    }
 }
 
 /// The refusal when both sides hold a brain the other does not. `changes` are this brain's
@@ -174,7 +196,7 @@ fn conflict(home: &Path, repo: &str, local: Option<&Manifest>, remote: Option<&M
             "this brain and the data repo both changed since the last sync",
             format!(" ({n} changes since the last sync: {}{})", first.join("; "), if n > first.len() { "; ..." } else { "" }),
         ),
-        None => ("this device has not synced with the data repo before, and both hold a brain", String::new()),
+        None => ("this brain has not synced with the data repo since it was made, imported or restored, and both hold a brain", String::new()),
     };
     let (from, at) = remote.map_or(("?", "?"), |m| (m.host.as_str(), m.exported_at.as_str()));
     Error::new(
@@ -204,16 +226,17 @@ fn last_event(home: &Path) -> Result<i64> {
 }
 
 /// How many events after `after` agents caused in the brain under `home`, and the first few of
-/// their summaries. The daemon's upkeep is left out: tool-call records and session starts (a
-/// session that only read), auto-closed sessions and digests. The events table is append-only,
+/// their summaries. The daemon's upkeep is left out: tool-call records, notes (narration) and
+/// session starts (a session that only read), sessions closed by the daemon or the human (as
+/// an auto-close) and digests. The events table is append-only,
 /// so every write an agent makes shows up here.
 fn changes_since(home: &Path, after: i64) -> Result<(usize, Vec<String>)> {
     let c = transfer::read_only(&paths::db(home))?;
     let mut st = c
         .prepare(
             "SELECT summary, count(*) OVER () FROM events WHERE id > ?1
-               AND type NOT IN ('tool.called', 'session.started', 'digest.created')
-               AND NOT (type = 'session.ended' AND session_id IN (SELECT id FROM sessions WHERE end_kind = 'auto'))
+               AND type NOT IN ('tool.called', 'note', 'session.started', 'digest.created')
+               AND NOT (type = 'session.ended' AND session_id IN (SELECT id FROM sessions WHERE end_kind IN ('auto', 'human')))
              ORDER BY id LIMIT 3",
         )
         .map_err(db_err)?;
@@ -300,9 +323,15 @@ fn publish(home: &Path, export: &Path, m: &Manifest, repo: &str) -> Result<()> {
 
 /// Runs git in `dir`. Only a missing git is an error here. The repo's content is not trusted:
 /// symlinks in it are checked out as plain files, so no read or write here follows one out of
-/// the clone.
+/// the clone. Without a terminal to ask in (the daemon syncing for the app) git must not ask
+/// for credentials, which would hang the call: it fails, and the `reach` fix says how to sign in.
 fn git(dir: &Path, args: &[&str]) -> Result<Output> {
-    Command::new("git").arg("-C").arg(dir).args(["-c", "core.symlinks=false"]).args(args).output().map_err(|e| {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(dir).args(["-c", "core.symlinks=false"]).args(args);
+    if !std::io::stdin().is_terminal() {
+        transfer::no_window(&mut cmd).env("GIT_TERMINAL_PROMPT", "0").env("GCM_INTERACTIVE", "never");
+    }
+    cmd.output().map_err(|e| {
         Error::internal(format!("cannot run git: {e}"))
             .fix("install Git (https://git-scm.com/downloads) so that git is on PATH, then run the sync again")
     })

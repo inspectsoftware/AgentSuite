@@ -78,12 +78,24 @@ pub fn brain_dir(dir: &Path) -> PathBuf {
 
 /// This computer's name, for manifests and sync commits.
 pub fn host() -> String {
-    std::process::Command::new("hostname")
+    no_window(&mut std::process::Command::new("hostname"))
         .output()
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|h| !h.is_empty())
         .unwrap_or_else(|| "unknown".into())
+}
+
+/// Keeps a console program `cmd` runs from opening a console window. The daemon runs without a
+/// console, so Windows would give each such child a visible one of its own.
+pub(crate) fn no_window(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -224,12 +236,7 @@ pub fn import(home: &Path, dir: &Path, replace: bool, _lock: &File) -> Result<St
     if db.exists() {
         let store = Store::open(&db)?;
         vectors = store.meta("embed_model")?;
-        let (memories, entities) = store.read(|c| {
-            c.query_row("SELECT (SELECT count(*) FROM memories), (SELECT count(*) FROM entities)", [], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
-            })
-            .map_err(db_err)
-        })?;
+        let (memories, entities) = counts(&store)?;
         if memories + entities > 0 && !replace {
             return Err(Error::new(
                 ErrorCode::Conflict,
@@ -248,9 +255,7 @@ pub fn import(home: &Path, dir: &Path, replace: bool, _lock: &File) -> Result<St
                 paths::snapshots(home).display()
             )));
         }
-        let file = paths::snapshots(home).join(format!("pre-import-{}.db", now().replace(':', "")));
-        store.snapshot(&file)?;
-        snapshot = Some(file);
+        snapshot = Some(snapshot_before_replacing(home, &store)?);
     } // closing the store checkpoints its WAL away
 
     // Built beside brain.db and renamed over it, so a failure leaves the old brain untouched.
@@ -279,6 +284,7 @@ pub fn import(home: &Path, dir: &Path, replace: bool, _lock: &File) -> Result<St
     // SQLite would replay a leftover WAL of the old brain into the new file.
     remove_wal(&db).map_err(io_err("delete the WAL of", &db, busy))?;
     std::fs::rename(&tmp, &db).map_err(|e| Error::internal(format!("cannot replace {}: {e}", db.display())).fix(busy))?;
+    forget_sync(home)?;
     let mut done = format!(
         "imported {} memories, {} entities, {} sessions and {} events (exported {} on {})",
         m.count("memories"),
@@ -296,6 +302,78 @@ pub fn import(home: &Path, dir: &Path, replace: bool, _lock: &File) -> Result<St
         n => format!("\nkept the vectors of {n} unchanged memories and entities; agentsuited embeds the rest when it next starts"),
     };
     Ok(done)
+}
+
+/// Replaces the brain under `home` with the snapshot `snapshots/<name>`, which stays as it is.
+/// The caller holds the home lock. Unless `replace`, a brain with memories or entities is left
+/// alone; otherwise it is snapshotted as `pre-import-<time>.db` first. An older snapshot's
+/// schema is brought up to date. Returns what was done.
+pub fn restore(home: &Path, name: &str, replace: bool, _lock: &File) -> Result<String> {
+    let dir = paths::snapshots(home);
+    let pick = || format!("pass the file name of one of the .db files in {} (the app's Settings lists them)", dir.display());
+    if name.contains(['/', '\\']) || name.contains("..") || !name.ends_with(".db") {
+        return Err(Error::invalid(format!("'{name}' is not a snapshot name like brain-2026-10-22.db")).fix(pick()));
+    }
+    let src = dir.join(name);
+    if !src.is_file() {
+        return Err(Error::not_found(format!("no snapshot {}", src.display())).fix(pick()));
+    }
+    let db = paths::db(home);
+    let mut saved = None;
+    if db.exists() {
+        let store = Store::open(&db)?;
+        let (memories, entities) = counts(&store)?;
+        if memories + entities > 0 && !replace {
+            return Err(Error::new(
+                ErrorCode::Conflict,
+                format!("{} has {memories} memories and {entities} entities; restoring replaces them with {name}", db.display()),
+            )
+            .fix(format!("{} (brain.db is snapshotted to {} first)", crate::agentsuited(home, &format!("restore {name} --yes")), dir.display())));
+        }
+        saved = Some(snapshot_before_replacing(home, &store)?);
+    }
+    let busy = "close programs that have brain.db open (SQLite browsers), then restore again";
+    let tmp = home.join("brain.db.import");
+    remove_if_exists(&tmp).and_then(|()| remove_wal(&tmp)).map_err(io_err("delete", &tmp, busy))?;
+    std::fs::copy(&src, &tmp).map_err(io_err("copy", &src, busy))?;
+    // Opening it proves it is a brain and migrates an older one.
+    let opened = Store::open(&tmp).and_then(|s| counts(&s));
+    let (memories, entities) = opened.map_err(|e| {
+        let _ = remove_if_exists(&tmp).and_then(|()| remove_wal(&tmp));
+        Error::invalid(format!("{} is not a brain this build can open: {}", src.display(), e.message)).fix(pick())
+    })?;
+    remove_wal(&db).map_err(io_err("delete the WAL of", &db, busy))?;
+    std::fs::rename(&tmp, &db).map_err(|e| Error::internal(format!("cannot replace {}: {e}", db.display())).fix(busy))?;
+    forget_sync(home)?;
+    let mut done = format!("restored {name}: {memories} memories, {entities} entities");
+    if let Some(s) = saved {
+        done += &format!("\nthe previous brain is saved as {}", s.display());
+    }
+    Ok(done)
+}
+
+/// Drops `sync-state.json` once `brain.db` was replaced. Its last event no longer marks this
+/// brain (a restored one reuses event ids), so a sync would miss the writes after it and import
+/// over them; without it, a sync that finds a brain on both sides refuses instead. A sync's own
+/// import writes it again.
+fn forget_sync(home: &Path) -> Result<()> {
+    let file = paths::sync_state(home);
+    remove_if_exists(&file).map_err(io_err("delete", &file, "delete it by hand: sync then asks before replacing either brain"))
+}
+
+/// Memories and entities in `store`, forgotten ones included.
+fn counts(store: &Store) -> Result<(i64, i64)> {
+    store.read(|c| {
+        c.query_row("SELECT (SELECT count(*) FROM memories), (SELECT count(*) FROM entities)", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(db_err)
+    })
+}
+
+/// Snapshots the brain an import or restore is about to replace: `snapshots/pre-import-<time>.db`.
+fn snapshot_before_replacing(home: &Path, store: &Store) -> Result<PathBuf> {
+    let file = paths::snapshots(home).join(format!("pre-import-{}.db", now().replace(':', "")));
+    store.snapshot(&file)?;
+    Ok(file)
 }
 
 /// Copies the old brain's vectors (`dims` floats each) into the import being built at `new`,

@@ -156,6 +156,19 @@ impl Config {
     }
 }
 
+/// Checks `text` before it replaces `config.toml`: TOML syntax (the error names line and
+/// column), value types, and the embedding model, so a saved config never stops the daemon
+/// from starting.
+pub fn validate(text: &str) -> Result<(), String> {
+    let cfg: Config = toml::from_str(text).map_err(|e| e.to_string())?;
+    // Embedder::new in agentsuite-brain accepts these.
+    let models = ["bge-small-en-v1.5", "hash", "none"];
+    if !models.contains(&cfg.embedding.model.as_str()) {
+        return Err(format!("[embedding] model = \"{}\" is not one of: {}", cfg.embedding.model, models.join(", ")));
+    }
+    Ok(())
+}
+
 /// Appends `[sync] repo = "<repo>"` to `config.toml` when the file has no `[sync]` table yet,
 /// leaving everything else (comments included) as it was. Returns whether it wrote.
 pub fn save_sync_repo(home: &Path, repo: &str) -> Result<bool, String> {

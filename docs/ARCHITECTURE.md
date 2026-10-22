@@ -1,7 +1,8 @@
 # AgentSuite architecture
 
-Status: Phase 1 (brain core). Sections marked *Phase N* are planned, not built. Where this file
-and the code disagree, the code wins and this file is the bug.
+Status: Phase 1 (brain core) plus the viewer API and live events, the desktop app and the
+Windows installer (`docs/DESKTOP.md`). Sections marked *Phase N* are planned, not built. Where
+this file and the code disagree, the code wins and this file is the bug.
 
 ## Shape
 
@@ -13,6 +14,7 @@ MCP clients ──Streamable HTTP (bearer token)─────────┤
                      ├─ /mcp     rmcp Streamable HTTP, one handler per MCP session
                      ├─ /health  version, embedder state, counts, pid (no auth, no content)
                      ├─ /shutdown  POST, same guard as /mcp (agentsuited stop)
+                     ├─ /api     viewer API for the desktop app, same guard; /api/events SSE
                      └─ (Phase 2: /v1 REST, /v1/events SSE, /ws)
                               │  thin adapter: tool name + JSON args
                               ▼
@@ -33,11 +35,12 @@ render the `Reply`. Humans may still open `brain.db` with SQLite tools while the
 | --- | --- |
 | `crates/core` (`agentsuite-core`) | `ItemId`, kinds (`MemoryKind`, `EntityKind`, `LinkRel`, `Source`), `Error` with `fix`, timestamps, paths, untrusted delimiters |
 | `crates/store` (`agentsuite-store`) | Connections (one writer + reader pool), migrations, FTS5 triggers, `ensure_vectors`, `vec_chunks` (bulk read of vec0's chunk tables), `snapshot` |
-| `crates/brain` (`agentsuite-brain`) | All domain logic and SQL: sessions + briefing, search, remember, link, forget, get, timeline, embedder, in-RAM vector index, maintenance, audit, tool docs + request schemas |
+| `crates/brain` (`agentsuite-brain`) | All domain logic and SQL: sessions + briefing, search, remember, link, forget, get, timeline, embedder, in-RAM vector index, maintenance, audit, tool docs + request schemas, the human's lists and edits (`human.rs`), live events (`live.rs`) |
 | `crates/mcp` (`agentsuite-mcp-server`) | rmcp `ServerHandler`: tools/resources/prompts built from `agentsuite-brain` docs + schemas, per-connection `Ctx` |
-| `crates/daemon` (`agentsuite-daemon`, bin `agentsuited`) | Config, token, home lock, axum router, Host/Origin/token guard, startup and shutdown; `stop`, `export`/`import` (`transfer.rs`), `sync` (`sync.rs`, git CLI) |
+| `crates/daemon` (`agentsuite-daemon`, bin `agentsuited`) | Config, token, home lock, axum router, Host/Origin/token guard, startup and shutdown, viewer API (`api.rs`); `stop`, `export`/`import`/`restore` (`transfer.rs`), `sync` (`sync.rs`, git CLI) |
 | `crates/shim` (`agentsuite-shim`, bin `agentsuite-mcp`) | Raw stdio ⇄ `/mcp` JSON-RPC proxy (no MCP library); starts the daemon if nothing answers |
 | `tests` (`agentsuite-tests`) | End-to-end (real daemon, rmcp clients over HTTP and through the shim), conformance, security, `docs/TOOLS.md` generator, perf bench |
+| `apps/desktop` (`agentsuite-desktop`, bin `AgentSuite`) | Tauri 2 + SvelteKit app; not a workspace member (own lockfile), uses `agentsuite-core` for paths. Its Rust side proxies `/api` with the token, bridges `/api/events`, runs the CLI hidden and connects Claude. `installer/AgentSuite.iss` packs it with the two binaries. Contract: `docs/DESKTOP.md` |
 
 Later phases add `perms`, `api`, `envs`, `plugins`, `watcher` as the spec's layout shows.
 
@@ -53,17 +56,20 @@ Later phases add `perms`, `api`, `envs`, `plugins`, `watcher` as the spec's layo
 | `audit.log` | Append-only JSON lines: every tool call |
 | `daemon.token` | 64 hex chars (32 random bytes), created on first start, reused after; mode 0600 on Unix |
 | `daemon.addr` | `ip:port` the running daemon bound (written after bind, removed on clean exit) |
-| `daemon.lock` | Exclusive OS file lock (`File::try_lock`) held by the daemon until its process exits; `import` takes it too |
+| `daemon.lock` | Exclusive OS file lock (`File::try_lock`) held by the daemon until its process exits; `import`, `restore` and an importing `sync` take it too. The shim and the app trust `daemon.addr` only while the lock is held, and delete a stale one under it |
 | `snapshots/brain-YYYY-MM-DD.db` | Daily `VACUUM INTO` copies, kept `snapshot_keep_days` (30) |
+| `snapshots/brain-YYYY-MM-DD-manual-HHMMSS.db` | Taken from the app (`POST /api/snapshot`), pruned like the daily ones |
 | `snapshots/pre-import-<UTC time>.db` | The brain an import replaced; pruned like the daily ones (by the date in its name) |
 | `sync/` | Clone of the data repo used by `agentsuited sync` (only exports; safe to delete) |
-| `sync-state.json` | `{repo, content_hash, last_event, synced_at}` of the last successful sync (`last_event`: the brain's highest `events.id` then); outside `brain.db`, so a sync that pushes never writes the database of a running daemon |
+| `sync-state.json` | `{repo, content_hash, last_event, synced_at}` of the last successful sync (`last_event`: the brain's highest `events.id` then); outside `brain.db`, so a sync that pushes never writes the database of a running daemon. `import` and `restore` delete it |
 | `models/` | Embedding model cache (downloaded once from Hugging Face on first use) |
 | `logs/agentsuited.log` | Daemon output when the shim started it |
 
 ## Data model
 
-See `crates/store/src/schema.sql`; it is the source of truth. Highlights:
+See `crates/store/src/schema.sql` and the migrations after it (`migration2.sql`: `end_kind` may be
+`human`, and a partial index makes the flagged count in every status cheap); they are the source
+of truth. Highlights:
 
 - Ids are rowids shown with a prefix: `m42` memory, `e7` entity, `l3` link, `t9` timeline event,
   `s5` session. Agents are slugs (`claude-code`); `human` is reserved; daemon-written digests
@@ -103,8 +109,21 @@ impl Brain {
     pub fn end_session_auto(&self, session_id: i64, why: &str) -> Result<()>; // idempotent
     pub fn close_orphan_sessions(&self) -> Result<usize>;    // daemon start and shutdown
     pub fn run_maintenance(&self) -> Result<()>;
-    pub fn status(&self) -> Value;   // {"version","embedder","model","memories","entities","sessions_open"}
+    pub fn status(&self) -> Value;   // {"version","embedder","model","memories","entities","links","sessions_open","sessions_total","flagged"}
     pub fn config(&self) -> &Config;
+    pub fn subscribe(&self) -> broadcast::Receiver<LiveEvent>;  // live events, capacity 1024
+    // The viewer API (one method per /api route, JSON shaped for the app; see below):
+    pub fn sessions(&self, q: SessionList) -> Result<Value>;     pub fn memories(&self, q: MemoryList) -> Result<Value>;
+    pub fn memory(&self, id: &str) -> Result<Value>;             pub fn entities(&self, q: EntityList) -> Result<Value>;
+    pub fn entity(&self, id: &str) -> Result<Value>;             pub fn timeline(&self, q: TimelineList) -> Result<Value>;
+    pub fn snapshots(&self) -> Result<Value>;                    pub fn snapshot_now(&self) -> Result<Value>;
+    pub fn human_create_memory(&self, m: NewMemory) -> Result<Value>;
+    pub fn human_patch_memory(&self, id: &str, p: MemoryPatch) -> Result<Value>;
+    pub fn human_revert_memory(&self, id: &str, version: i64) -> Result<Value>;
+    pub fn human_forget_memory(&self, id: &str, reason: Option<&str>) -> Result<Value>;
+    pub fn human_restore_memory(&self, id: &str) -> Result<Value>;
+    pub fn human_patch_entity(&self, id: &str, p: EntityPatch) -> Result<Value>;
+    pub fn human_end_session(&self, id: &str) -> Result<Value>;
 }
 
 pub struct Ctx { … }   // one per MCP connection: Ctx::new(Some("client/version")); session_id(), agent_id(), scopes(), project_id()
@@ -118,9 +137,10 @@ pub fn hash_embed(text) / memory_embed_text(..) / entity_embed_text(..);  // for
 `Brain::call` does, in order: look up the tool and deserialize args (`deny_unknown_fields`;
 teaching error with the tool's example on mismatch) → require a session (all tools except
 `session_start` and `suite_help`) → scope check (`brain:read` / `brain:write`) → rate limit
-for writes → run → record a `tool.called` event (not for `session_start`/`session_end`) and an
-`audit.log` line (agent, session, tool, redacted args, ok/error code, bytes, ms) → maybe
-append a one-time nudge.
+for writes → run → record a `tool.called` event (not for `session_start`/`session_end`/
+`session_note`, which have events of their own) and an `audit.log` line (agent, session, tool,
+redacted args, ok/error code, bytes, ms) → send a live `call` event → maybe append a one-time
+nudge.
 
 Blocking: SQLite and ONNX are synchronous; async adapters call `Brain::call` inside
 `tokio::task::spawn_blocking`.
@@ -141,6 +161,7 @@ map 1:1 (`brain.search` → `brain_search`) and are accepted by `Brain::call`. F
 | `brain_link` | `entities?[{id?,name,kind?,summary?,status?,importance?}]`, `links?[{from,to,rel,note?}]` (from/to: id or entity name) | ids + actions |
 | `brain_forget` | `ids[]`, `reason`, `restore?` | per-id result, `budget_left` |
 | `timeline_query` | `since?`, `until?`, `agent?`, `entity?`, `session?`, `types?[]`, `limit?`=10, `cursor?` | `{events:[{id,ts,type,agent,summary,item?}],next_cursor?}`; `item` only when the summary does not already name it |
+| `session_note` | `text` (1-500 chars) | `{"ok":true}`; a `note` event the human sees live (counts toward the write limit) |
 | `suite_help` | `tool?` | Markdown: overview (first sentence per tool), or one tool's full docs and examples |
 
 Resources: `agentsuite://briefing`, `agentsuite://profile`, templates `agentsuite://project/{id}`
@@ -255,14 +276,18 @@ lines). Each section has a budget and ends with `(+N more: <call>)` when cut. Th
 `resume-project` prompt shows only its project's handoff.
 
 `session_end` saves `learned` (default kind `fact`) and `decided` (kind `decision`) through the
-remember path, stores `summary` and `next` on the session, emits `session.ended`.
+remember path, stores `summary` and `next` on the session, emits `session.ended`, all in one
+transaction. Its UPDATE needs `ended_at IS NULL`; if the session was closed meanwhile, nothing
+is saved and the call is refused.
 
 A session that disconnects (MCP session dropped), idles past `session_idle_minutes`, or is
 left open across a daemon restart is closed by the daemon: `end_kind = 'auto'`, and if it did
 anything, a `digest` memory (the session's agent and id as provenance, plus a `digest.created`
-event) built from its timeline events. A `Ctx` notices that its session was auto-closed on the
-throttled `last_seen_at` touch (at most every 30 s), so writes within that window still attach
-to the closed session.
+event) built from its timeline events. The human can end one from the app (`end_kind =
+'human'`, same digest). A `Ctx` re-checks its session on the throttled `last_seen_at` touch (at
+most every 30 s), and at once after any close (a counter every close bumps), so the agent's
+next call after a human end is refused with "the human ended session sN in the AgentSuite
+app".
 
 Nudge: once per session, after 10 tool calls with no writes, a reply gains a one-line reminder to
 `brain_remember` and `session_end`.
@@ -272,12 +297,12 @@ Nudge: once per session, after 10 tool calls with no writes, a reply gains a one
 Event types: `session.started`, `session.ended`, `memory.created`, `memory.updated`,
 `memory.merged`, `memory.proposed`, `memory.forgotten`, `memory.restored`, `decision.made`,
 `entity.created`, `entity.updated`, `entity.forgotten`, `entity.restored`, `link.created`,
-`link.updated`, `link.forgotten`, `link.restored`, `digest.created`, `tool.called`.
-`timeline_query` omits `tool.called` unless asked for in `types`. Summaries quote titles up to
-60 chars.
+`link.updated`, `link.forgotten`, `link.restored`, `digest.created`, `tool.called`, `note`.
+`timeline_query` omits `tool.called` and `note` unless asked for in `types`; the briefing, entity
+pages, prompts and digests leave both out. Summaries quote titles up to 60 chars.
 
-Daily digests: for each past day with events (other than `tool.called` and `digest.created`,
-or a running daemon would digest its own digests every day) and no digest yet (looking back 7
+Daily digests: for each past day with events (other than `tool.called`, `note` and
+`digest.created`, or a running daemon would digest its own digests every day) and no digest yet (looking back 7
 days), the maintenance job writes a `digest` memory (created by `agentsuite`; tags `digest`,
 `YYYY-MM-DD`; importance 2) summarizing sessions, their summaries, memories created and
 decisions.
@@ -286,7 +311,7 @@ decisions.
 
 Auto-close idle/orphan sessions · daily digests · daily snapshot (`VACUUM INTO` a
 `<name>.tmp` that is renamed when complete, so a killed copy never passes for a snapshot;
-`brain-*` and `pre-import-*` snapshots older than `snapshot_keep_days` and `.tmp` leftovers are
+`brain-*` (daily and manual) and `pre-import-*` snapshots older than `snapshot_keep_days` and `.tmp` leftovers are
 deleted) · purge rows soft-deleted more than `soft_delete_days` ago (memories,
 entities, links touching them, their vectors and `memory_versions`; `memories.entity_id` and
 `sessions.project_id` are nulled first; events stay) · embedding backfill and failed-load retry
@@ -295,7 +320,7 @@ entities, links touching them, their vectors and `memory_versions`; `memories.en
 ## Daemon
 
 - `agentsuited [--bind ADDR] [--home DIR]` serves; `agentsuited stop | export DIR | import DIR
-  [--yes] | sync [--repo URL] [--prefer local|remote]` (each with `--home`) are one-shot
+  [--yes] | sync [--repo URL] [--prefer local|remote] | restore SNAPSHOT [--yes]` (each with `--home`) are one-shot
   commands; no argument-parser crate. Exit 0 after serving, when another agentsuited already
   serves this home or holds the address, or for help/version; 1 on a failure
   (`agentsuited: <what>\nfix: <how>` on stderr); 2 on bad arguments. Fix lines that name an
@@ -313,6 +338,7 @@ entities, links touching them, their vectors and `memory_versions`; `memories.en
   `startup: ready in X ms` (measured from the top of `main`).
 - `/health` (no auth): `Brain::status()` plus `"service":"agentsuited"`, `addr`, `pid`. Never
   brain content.
+- `/api/*`: the viewer API (section above), behind the same guard as `/mcp`.
 - `/mcp`: rmcp `StreamableHttpService`, stateful, `LocalSessionManager` with keep-alive =
   `session_idle_minutes`, SSE keep-alive 15 s. A middleware runs first and checks, in order:
   `Host` is `127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>` (DNS rebinding, 403);
@@ -329,7 +355,39 @@ entities, links touching them, their vectors and `memory_versions`; `memories.en
   for up to 10 s.
 - Logs go to stderr, filtered by `AGENTSUITE_LOG`, then `RUST_LOG`, else `info,rmcp=warn`.
 
-## Export, import, sync (device migration)
+## Viewer API and live events (`/api`, for the desktop app)
+
+Contract: `docs/DESKTOP.md`. `crates/daemon/src/api.rs` maps each route to one brain method in
+`spawn_blocking`; the brain shapes the JSON. Errors are `{"error","fix"}` with the HTTP status of
+the error code (invalid 400, not found 404, forbidden 403, conflict 409, rate limited 429,
+internal 500); a bad query string or body is 400 naming the field. The guard is the `/mcp` one,
+answering JSON on `/api` (401 carries `WWW-Authenticate: Bearer`).
+
+- Live events: `Brain::subscribe()`, a `tokio::sync::broadcast` channel (capacity 1024; a slow
+  subscriber loses the oldest, sending never blocks or fails a call). `call` is sent by
+  `Brain::call` after the audit line (only when someone listens); `event` by `util::event` for
+  every event but `tool.called` and `note`, queued per thread and sent by `Brain::write` once the
+  transaction commits, so a rolled-back write is never shown; `note` by `session_note`; `session`
+  on start, explicit end, auto-close and human end. `GET /api/events` streams them as
+  `data: <json>` with `: ping` every 15 s, and ends when the daemon shuts down (a `watch`
+  channel), or graceful shutdown would wait for it forever.
+- Human edits (`human_*`, `snapshot_now`): agent `human`, no session, no scope checks, rate limit
+  or forget budget; versioned in `memory_versions`, evented, and audited with the operation
+  (`api.memory.patch`, ...) in place of the tool. Reads are not audited. A human-edited memory has
+  `updated_by = human`, so agents' later changes to it become proposals; `"review": null` clears
+  a flag. Revert writes the old version's content, kind, tags, importance, pin, entity (unless
+  purged since) and source back as a new version. A human end closes the session like an
+  auto-close (digest when it did anything) with `end_kind = 'human'`, summary
+  `ended by the human`; sync counts it as upkeep, like an auto-close.
+- Lists: sessions and the timeline page by id (`next_cursor` `b<id>`), memories and entities by
+  offset (`o<n>`). Memories with `query` use the search ranking over all memory kinds (digests
+  included); with `deleted=true` a `query` matches title or text instead.
+- `POST /api/sync` runs `sync` with `push_only`: an import (the repo's brain is newer) is a 409
+  with fix `stop the daemon, then agentsuited sync`; one sync at a time. `PUT /api/config`
+  validates TOML (line and column), types and the embedding model before writing (atomically);
+  changes apply on restart. `GET /api/log` reads the last 1 MB of `logs/agentsuited.log`.
+
+## Export, import, sync, restore (device migration)
 
 `export DIR` writes `DIR/brain/`:
 
@@ -347,9 +405,10 @@ entities, links touching them, their vectors and `memory_versions`; `memories.en
 - Reads through a read-only connection in one transaction: consistent, and fine while the
   daemon runs (WAL).
 
-`import DIR [--yes]` needs the home lock (daemon stopped). It checks the manifest (format,
-`schema_version` ≤ this build's `agentsuite_store::SCHEMA_VERSION`, `content_hash`), refuses a
-brain with memories or entities unless `--yes`, snapshots `brain.db` to
+`import DIR [--yes]` reads `DIR/brain/manifest.json` first (a mistyped folder is named before
+the daemon has to stop), then needs the home lock (daemon stopped). It checks the manifest
+(format, `schema_version` ≤ this build's `agentsuite_store::SCHEMA_VERSION`, `content_hash`),
+refuses a brain with memories or entities unless `--yes`, snapshots `brain.db` to
 `snapshots/pre-import-<time>.db`, and builds `brain.db.import` beside it: `Store::open` for the
 schema, then every row with its id, in the table order above (foreign-key safe), in one
 transaction (the events triggers only block UPDATE/DELETE). The AUTOINCREMENT high-water marks
@@ -358,7 +417,9 @@ on the old device is never reused. If the old brain had vectors (`embed_model`),
 gets the same vector tables, and the old vectors of the memories (same title, text, tags) and
 entities (same name, summary) the import leaves unchanged are copied over in one pass over
 vec0's chunk tables (`vec_chunks`; an unknown layout is logged and everything is re-embedded).
-Then it deletes the old `-wal`/`-shm` and renames the new file over `brain.db`. The next
+Then it deletes the old `-wal`/`-shm`, renames the new file over `brain.db` and deletes
+`sync-state.json`: its `last_event` no longer describes this brain, so the next sync that finds a
+brain on both sides asks (`--prefer`) instead of importing over later work. The next
 daemon's backfill embeds whatever has no vector (at 100k memories with bge: none after
 importing an unchanged brain, instead of ~40 min of re-embedding).
 
@@ -373,7 +434,9 @@ importing an unchanged brain, instead of ~40 min of re-embedding).
    only exports) and `pull --ff-only` (a teaching error if it cannot fast-forward). Every git
    call runs with `-c core.symlinks=false`: the repo's content is not trusted, so a symlink in
    it is checked out as a plain file and nothing sync reads or writes follows one out of the
-   clone.
+   clone. When stdin is not a terminal (the daemon's `/api/sync`, the app's terminal) git runs
+   without a console window and with `GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=never`, so
+   missing credentials fail at once instead of waiting on a prompt nobody sees.
 3. Local hash: a fresh export into a temp dir in the home, after reading the brain's highest
    `events.id` (an event landing during the export then counts as new next time). Remote hash:
    the clone's `brain/manifest.json` (none if absent). Last hash and `last_event`:
@@ -398,8 +461,16 @@ importing an unchanged brain, instead of ~40 min of re-embedding).
      keeps the replaced brain and the commands to restore it.
    - Import: needs the home lock ("agentsuited stop, then agentsuited sync"), then runs
      `import` from the clone.
-5. Write `sync-state.json` (after an import, `last_event` is the imported brain's). Git failures
-   carry git's stderr plus a fix line.
+5. Write `sync-state.json` (after an import, `last_event` is the imported brain's; the import
+   itself deleted the old one). Git failures carry git's stderr plus a fix line.
+
+`restore SNAPSHOT [--yes]` needs the home lock (daemon stopped). `SNAPSHOT` is a file name in
+`snapshots/` (path separators and `..` are refused). Like `import`, it refuses a brain with
+memories or entities unless `--yes`, snapshots `brain.db` to `pre-import-<time>.db`, copies the
+snapshot to `brain.db.import`, opens it (proves it is a brain, migrates an older schema), deletes
+the old `-wal`/`-shm`, renames it over `brain.db` and deletes `sync-state.json` (a restore rewinds
+the events table, so the last sync's `last_event` would hide the writes after it). The snapshot
+itself stays.
 
 ## Shim (`agentsuite-mcp`)
 
@@ -411,24 +482,28 @@ single stdout writer. After `notifications/initialized` it opens the GET event s
 (reconnect with backoff; stops on 404/405 and when the session ends). On stdin EOF: wait ≤ 5 s
 for replies, DELETE the session (if it still has one), exit 0.
 
-- URL: `--url`, else `<home>/daemon.addr`, else config `[server] bind`, else `127.0.0.1:7878`.
-  Token: `--token`, else `AGENTSUITE_TOKEN`, else `daemon.token`. Without overrides both are
-  re-read on every request, so a daemon started by anyone is picked up.
+- URL: `--url`, else `<home>/daemon.addr` while another process holds `daemon.lock` (a stale
+  one is deleted under the lock), else config `[server] bind`, else `127.0.0.1:7878`. Token:
+  `--token`, else `AGENTSUITE_TOKEN`, else `daemon.token`. Without overrides both are re-read on
+  every request, so a daemon started by anyone is picked up. Without `--url` nothing is sent
+  unless this home's daemon holds the lock: a program now listening at a killed daemon's
+  address, or at the default one, never gets the token or a request.
 - Autostart: before the first request, and after a refused connection while it holds no MCP
-  session (or for `initialize`), it checks `/health` (1 s; any HTTP answer counts as up). If
-  nothing answers it starts `AGENTSUITE_DAEMON_BIN` (strict),
-  else `agentsuited` next to its own exe, else on PATH, detached (Windows:
-  `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`; Unix: own process group),
-  output appended to `logs/agentsuited.log`, `--bind` passed when `--url` was given, then polls
-  `/health` for ≤ 10 s. On Windows it first clears the inherit flag on its own std handles, or
-  the daemon would hold the client's stdout pipe open for its whole life.
+  session (or for `initialize`), it checks `/health` (1 s; any HTTP answer counts as up, but
+  without `--url` only from this home's daemon). If that fails it starts
+  `AGENTSUITE_DAEMON_BIN` (strict), else `agentsuited` next to its own exe, else on PATH,
+  detached (Windows: `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`; Unix: own
+  process group), output appended to `logs/agentsuited.log`, `--bind` passed when `--url` was
+  given, then polls `/health` for ≤ 10 s. A daemon that exits is reported at once, even with
+  0 (another home's daemon holds the address). On Windows it first clears the inherit flag on
+  its own std handles, or the daemon would hold the client's stdout pipe open for its whole life.
 - Errors: a 4xx whose body is a JSON-RPC message is forwarded unchanged (rmcp answers unknown
   methods with 404 + JSON-RPC error). Otherwise the shim answers the request itself with code
   -32000 and `"<what>\nfix: <command>"` (401 names the token file). A failed autostart is
   remembered, so requests get an error in about 1 s instead of hanging.
-- Lost session: a refused connection (POST or GET stream) or a plain 404 while it holds a
-  session means the daemon was stopped or restarted and the session is gone. The shim drops it
-  and, until the client sends `initialize` again, answers every request itself with `the MCP
+- Lost session: a refused connection (POST or GET stream), a released `daemon.lock`, or a plain
+  404 while it holds a session means the daemon was stopped or restarted and the session is
+  gone. The shim drops it and, until the client sends `initialize` again, answers every request itself with `the MCP
   session ended ...\nfix: restart this MCP client once any import or sync has finished`. It
   does not autostart then: the new daemon would not know the session either, and it would hold
   the home lock that the `import` or `sync` the user stopped the daemon for needs.
@@ -441,7 +516,7 @@ The `agentsuite-tests` package (`tests/`):
 | File | Covers |
 | --- | --- |
 | `tests/e2e.rs` | Definition of done (client A over HTTP writes, client B through the shim is briefed and finds it), shim autostart, auto-ended session + digest on disconnect, 4 concurrent writers × 20 memories |
-| `tests/conformance.rs` | `tools/list` = the 9 tools; schemas are draft-07 and compile (`jsonschema`), reject unknown args, accept their examples; descriptions ≤ 400 chars with an example; typical replies < 2 KB on a seeded brain; briefing ≤ 6,000 chars; resources and prompts |
+| `tests/conformance.rs` | `tools/list` = the 10 tools; schemas are draft-07 and compile (`jsonschema`), reject unknown args, accept their examples; descriptions ≤ 400 chars with an example; typical replies < 2 KB on a seeded brain; briefing ≤ 6,000 chars; resources and prompts |
 | `tests/security.rs` | 401/403 guards, untrusted wrapping and delimiter break-out, untrusted text kept out of the core/profile/entity pages, no agent pinning, pinned → proposal, forget budget, revoked scope, hostile query/filter strings, audit log redaction. Path traversal (`files.*`) is Phase 2 and plugin sandboxing Phase 4 |
 | `tests/tools_md.rs` | Renders `docs/TOOLS.md`; fails when stale (`UPDATE_TOOLS_MD=1` rewrites) |
 | `tests/sync.rs` | Two temp homes as two devices and a local bare repo: push; a fresh device imports and finds the memory, re-embedded; both-changed refusal; `--prefer remote` with snapshot; sync/import while the daemon runs; deterministic export, `--yes`, round trip, tampered exports; `stop` releases the lock; one daemon per home. git runs with `core.autocrlf = true` and no identity; skipped without git |
@@ -456,8 +531,12 @@ Each crate also tests itself (unit tests next to the code, plus):
 | `crates/brain/tests/perf.rs` | Ignored: `brain_search` latency at 100k memories (release, by hand) |
 | `crates/mcp/tests/mcp.rs` | The MCP surface through an rmcp client over an in-process pipe; dropping the client auto-ends the session |
 | `crates/daemon/tests/daemon.rs` | `agentsuited` as a process: startup files, `/health`, the `/mcp` guards, a real MCP client, waiting while an import holds the lock, a second daemon on the same address, bad config |
-| `crates/daemon/tests/sync.rs` | `sync` on brains written in-process, through a local bare repo: daemon upkeep is not a change but agent work is, push refused with sessions open while the lock is held, symlinks in the repo checked out as plain files, `--repo` saved only once it clones, fix lines with `--home` |
+| `crates/daemon/tests/api.rs` | `/api` on a real daemon: 401/403 on every route, each route's answer and a bad input, SSE `call`/`session`/`note`/human `event` after real MCP calls and `stop` with a stream open, sync from the API pushes and refuses an import (409), `restore` (needs `--yes`, refuses bad names and a running daemon, snapshots first) |
+| `crates/brain/tests/human.rs` | Live events (calls, events, notes, sessions; none for a rolled-back write), human edits (version, event, audit, proposals after, clearing a flag, revert, forget/restore), human session end with digest, lists, paging and snapshots |
+| `crates/daemon/tests/sync.rs` | `sync` on brains written in-process, through a local bare repo: daemon upkeep is not a change but agent work is, work after a restore is never imported over, push refused with sessions open while the lock is held, symlinks in the repo checked out as plain files, `--repo` saved only once it clones, fix lines with `--home`, a mistyped import folder named before the running daemon |
 | `crates/shim/tests/proxy.rs` | The real `agentsuite-mcp` against a mock `/mcp` that checks sessions as rmcp does: proxying, wrong token, no daemon (an error, not a hang), a stopped daemon ends the session without an autostart, a restarted one ends it until a new `initialize` (nothing is sent without a session) |
+| `apps/desktop/src/lib/logic.test.ts` | vitest (`pnpm test`): live-stream rows, filters and the timeline cap, agent colors and formatting, the terminal (argument splitting, history, which commands stop the daemon, refusals before stopping it), API errors, config.toml edits |
+| `apps/desktop/src-tauri` unit tests | `cargo test` there: `/api` path check (the token never reaches `/mcp` or `/shutdown`), daemon lookup, `daemon.addr` trusted only under the lock, SSE parsing, CLI and HTTP errors as what + fix, Claude Desktop config merge/remove (only this install's entry for the uninstaller) and backups, the Run value in a throwaway key |
 
 Helpers in `tests/src/lib.rs` build `agentsuited` and `agentsuite-mcp` once per run into
 `<target>/agentsuite-bins` (a separate target dir, so the different feature unification of a

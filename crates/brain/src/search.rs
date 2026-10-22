@@ -80,16 +80,19 @@ impl Spread {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-enum Key {
+pub(crate) enum Key {
     Memory(i64),
     Entity(i64),
 }
 
+/// Every hit of a search, best first, with the mode it ran in and its query terms.
+pub(crate) struct Ranked {
+    pub hits: Vec<(Key, f64)>,
+    pub mode: &'static str,
+    pub terms: Vec<String>,
+}
+
 pub(crate) fn run(b: &Brain, _ctx: &Ctx, r: Search) -> Result<(Reply, String)> {
-    let terms = terms(&r.query);
-    if terms.is_empty() {
-        return Err(Error::invalid("query has no searchable words (letters or digits, 2+ chars)").fix(EXAMPLE));
-    }
     let limit = r.limit.unwrap_or(5).clamp(1, 25) as usize;
     let offset = match &r.cursor {
         None => 0,
@@ -97,6 +100,27 @@ pub(crate) fn run(b: &Brain, _ctx: &Ctx, r: Search) -> Result<(Reply, String)> {
             Error::invalid(format!("cursor '{c}' was not issued by brain_search; pass next_cursor from the previous response")).fix(EXAMPLE)
         })?,
     };
+    let Ranked { hits, mode, terms } = rank(b, &r)?;
+    let total = hits.len();
+    let page: Vec<(Key, f64)> = hits.into_iter().skip(offset).take(limit).collect();
+    let results = b.0.store.read(|c| render(c, &page, &terms))?;
+    let mut out = Map::new();
+    let n = results.len();
+    out.insert("results".into(), results.into());
+    out.insert("mode".into(), mode.into());
+    if offset + limit < total {
+        out.insert("next_cursor".into(), format!("o{}", offset + limit).into());
+    }
+    Ok((Reply::Json(Value::Object(out)), format!("brain_search \"{}\" -> {n} result{}", line(&r.query, 80), if n == 1 { "" } else { "s" })))
+}
+
+/// Ranks every candidate of both arms (at most 100 per arm and table) for `r`; paging is the
+/// caller's.
+pub(crate) fn rank(b: &Brain, r: &Search) -> Result<Ranked> {
+    let terms = terms(&r.query);
+    if terms.is_empty() {
+        return Err(Error::invalid("query has no searchable words (letters or digits, 2+ chars)").fix(EXAMPLE));
+    }
     let (mut mem_kinds, mut ent_kinds) = (Vec::new(), Vec::new());
     for k in r.kinds.iter().flatten() {
         if let Ok(m) = k.parse::<MemoryKind>() {
@@ -121,7 +145,7 @@ pub(crate) fn run(b: &Brain, _ctx: &Ctx, r: Search) -> Result<(Reply, String)> {
     let mode = if qvec.is_some() { "hybrid" } else { "keyword" };
     let fts = terms.iter().map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join(" OR ");
 
-    let (results, total) = b.0.store.read(|c| {
+    let hits = b.0.store.read(|c| {
         let entity = r.entity.as_deref().map(|e| util::resolve_entity(c, e)).transpose()?.map(|(id, _)| id);
         let near = |want: bool, table: &str| match (&qvec, want) {
             (Some(v), true) => b.0.vindex.knn(c, table, v, ARM_K as usize),
@@ -154,18 +178,9 @@ pub(crate) fn run(b: &Brain, _ctx: &Ctx, r: Search) -> Result<(Reply, String)> {
         }
         let mut ranked: Vec<(Key, f64)> = scores.into_iter().collect();
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        let total = ranked.len();
-        let page: Vec<(Key, f64)> = ranked.into_iter().skip(offset).take(limit).collect();
-        Ok((render(c, &page, &terms)?, total))
+        Ok(ranked)
     })?;
-    let mut out = Map::new();
-    let n = results.len();
-    out.insert("results".into(), results.into());
-    out.insert("mode".into(), mode.into());
-    if offset + limit < total {
-        out.insert("next_cursor".into(), format!("o{}", offset + limit).into());
-    }
-    Ok((Reply::Json(Value::Object(out)), format!("brain_search \"{}\" -> {n} results", line(&r.query, 80))))
+    Ok(Ranked { hits, mode, terms })
 }
 
 impl Arm {
@@ -435,7 +450,7 @@ fn words(q: &str) -> Vec<String> {
 }
 
 /// At most 200 chars of `text` (whitespace collapsed) around the first query term, else its start.
-fn snippet(text: &str, terms: &[String]) -> String {
+pub(crate) fn snippet(text: &str, terms: &[String]) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let chars: Vec<char> = flat.chars().collect();
     let n = chars.len();

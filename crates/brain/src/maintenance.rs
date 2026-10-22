@@ -6,6 +6,7 @@ use agentsuite_core::{ItemId, Result, fmt_ts, paths};
 use agentsuite_store::{db_err, rusqlite};
 use chrono::{Duration, NaiveDate, Utc};
 use rusqlite::{Connection, params};
+use serde_json::{Value, json};
 
 use crate::util::{self, Who, json_ids};
 use crate::{Brain, memory_embed_text, remember};
@@ -62,7 +63,7 @@ impl Brain {
             let tags = vec!["digest".to_string(), day.to_string()];
             let vec = self.0.embed.embed_one(memory_embed_text(&title, &text, &tags));
             let who = Who { agent: DAEMON.into(), session: None };
-            self.0.store.write(|tx| {
+            self.write(|tx| {
                 let id = remember::insert_digest(tx, &who, &title, &text, &tags, None)?;
                 match &vec {
                     Some(v) => self.put_vec(tx, "memory_vec", id, v)?,
@@ -77,8 +78,8 @@ impl Brain {
     }
 
     /// `snapshots/brain-<today>.db` once a day. Snapshots older than `snapshot_keep_days` are
-    /// deleted, the `pre-import-<time>.db` ones an import leaves too (each is a full brain), and
-    /// so are `.tmp` leftovers of copies killed mid-way (only finished copies get the final name).
+    /// deleted, the manual and `pre-import-<time>.db` ones too (each is a full brain), and so are
+    /// `.tmp` leftovers of copies killed mid-way (only finished copies get the final name).
     fn daily_snapshot(&self) -> Result<()> {
         let dir = paths::snapshots(&self.0.home);
         let today = Utc::now().date_naive();
@@ -92,8 +93,8 @@ impl Brain {
             let Some(name) = name.to_str() else { continue };
             let date = name
                 .strip_suffix(".db")
-                .and_then(|n| n.strip_prefix("brain-").or_else(|| n.strip_prefix("pre-import-")?.get(..10)))
-                .and_then(|d| d.parse::<NaiveDate>().ok());
+                .and_then(|n| n.strip_prefix("brain-").or_else(|| n.strip_prefix("pre-import-")))
+                .and_then(|n| n.get(..10)?.parse::<NaiveDate>().ok());
             if date.is_some_and(|d| d < oldest) || name.ends_with(".db.tmp") || name.ends_with(".db.tmp-journal") {
                 std::fs::remove_file(entry.path())?;
             }
@@ -101,11 +102,45 @@ impl Brain {
         Ok(())
     }
 
+    /// Snapshots the brain now, for the human: `{"name":"brain-<date>-manual-<HHMMSS>.db"}` (UTC)
+    /// in `snapshots/`, pruned like the daily ones.
+    pub fn snapshot_now(&self) -> Result<Value> {
+        self.human("api.snapshot", json!({}), |_| {
+            let name = Utc::now().format("brain-%Y-%m-%d-manual-%H%M%S.db").to_string();
+            self.0.store.snapshot(&paths::snapshots(&self.0.home).join(&name))?;
+            Ok(json!({"name": name}))
+        })
+    }
+
+    /// `{"snapshots":[{name, bytes, created_at, kind}]}`, newest first; `kind` is `daily`,
+    /// `manual` or `pre-import`, `created_at` the file's modification time.
+    pub fn snapshots(&self) -> Result<Value> {
+        let mut out: Vec<(String, Value)> = Vec::new();
+        let entries = match std::fs::read_dir(paths::snapshots(&self.0.home)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!({"snapshots": []})),
+            res => res?,
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let kind = match name.strip_suffix(".db") {
+                Some(n) if n.starts_with("pre-import-") => "pre-import",
+                Some(n) if n.starts_with("brain-") && n.contains("-manual-") => "manual",
+                Some(n) if n.starts_with("brain-") => "daily",
+                _ => continue,
+            };
+            let meta = entry.metadata()?;
+            let created = meta.modified().map(|t| fmt_ts(t.into())).unwrap_or_default();
+            out.push((created.clone(), json!({"name": name, "bytes": meta.len(), "created_at": created, "kind": kind})));
+        }
+        out.sort_by(|a, b| b.0.cmp(&a.0));
+        Ok(json!({"snapshots": out.into_iter().map(|(_, v)| v).collect::<Vec<_>>()}))
+    }
+
     /// Deletes rows soft-deleted more than `soft_delete_days` ago, with their vectors, versions
     /// and dangling links. Events stay.
     fn purge(&self) -> Result<()> {
         let cutoff = fmt_ts(Utc::now() - Duration::days(self.0.cfg.soft_delete_days.into()));
-        self.0.store.write(|tx| {
+        self.write(|tx| {
             let mems = ids(tx, "SELECT id FROM memories WHERE deleted_at < ?1", &cutoff)?;
             let ents = ids(tx, "SELECT id FROM entities WHERE deleted_at < ?1", &cutoff)?;
             if mems.is_empty() && ents.is_empty() {
@@ -142,13 +177,14 @@ fn ids(c: &Connection, sql: &str, arg: &str) -> Result<Vec<i64>> {
 }
 
 /// Mechanical digest of one UTC day: sessions, memories created, decisions. `None` if the day
-/// had no events but digests: a running daemon would otherwise digest its own digests forever.
+/// had no events but digests (a running daemon would otherwise digest its own digests forever),
+/// tool calls and notes.
 fn day_digest(c: &Connection, day: NaiveDate) -> Result<Option<String>> {
     let start = fmt_ts(day.and_hms_opt(0, 0, 0).expect("midnight").and_utc());
     let end = fmt_ts((day + Duration::days(1)).and_hms_opt(0, 0, 0).expect("midnight").and_utc());
     let events: i64 = c
         .query_row(
-            "SELECT count(*) FROM events WHERE ts >= ?1 AND ts < ?2 AND type NOT IN ('tool.called', 'digest.created')",
+            "SELECT count(*) FROM events WHERE ts >= ?1 AND ts < ?2 AND type NOT IN ('tool.called', 'note', 'digest.created')",
             [&start, &end],
             |r| r.get(0),
         )

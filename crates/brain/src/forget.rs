@@ -24,10 +24,10 @@ pub(crate) struct Forget {
 }
 
 /// State of one item before the call.
-struct Item {
+pub(crate) struct Item {
     id: ItemId,
-    found: bool,
-    deleted: bool,
+    pub found: bool,
+    pub deleted: bool,
     protected: bool,
     label: String,
     entity: Option<i64>,
@@ -55,7 +55,7 @@ pub(crate) fn run(b: &Brain, ctx: &mut Ctx, r: Forget) -> Result<(Reply, String)
     let budget = b.0.cfg.forgets_per_session;
     let who = Who::of(ctx);
     let used = ctx.forgets;
-    let (results, forgotten) = b.0.store.write(|tx| {
+    let (results, forgotten) = b.write(|tx| {
         let items = ids.iter().map(|&id| load(tx, id)).collect::<Result<Vec<_>>>()?;
         let mut results = Vec::new();
         let mut forgotten = 0u32;
@@ -105,7 +105,7 @@ pub(crate) fn run(b: &Brain, ctx: &mut Ctx, r: Forget) -> Result<(Reply, String)
     Ok((Reply::Json(json!({"results": results, "budget_left": budget.saturating_sub(ctx.forgets)})), summary))
 }
 
-fn load(c: &Connection, id: ItemId) -> Result<Item> {
+pub(crate) fn load(c: &Connection, id: ItemId) -> Result<Item> {
     let sql = match id {
         ItemId::Memory(_) => {
             "SELECT deleted_at IS NOT NULL, pinned = 1 OR source = 'human' OR created_by = ?2 OR updated_by = ?2,
@@ -129,7 +129,7 @@ fn load(c: &Connection, id: ItemId) -> Result<Item> {
 }
 
 /// Soft-deletes (`at` = now) or restores (`at` = None) one item and records the event.
-fn set_deleted(c: &Connection, it: &Item, at: Option<&str>, who: &Who, reason: &str) -> Result<()> {
+pub(crate) fn set_deleted(c: &Connection, it: &Item, at: Option<&str>, who: &Who, reason: &str) -> Result<()> {
     let (table, noun) = match it.id {
         ItemId::Memory(_) => ("memories", "memory"),
         ItemId::Entity(_) => ("entities", "entity"),

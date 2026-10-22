@@ -8,8 +8,18 @@ use agentsuite_tests::{Client, DaemonGuard, bins, call_tool, ok, ok_json, write_
 use rmcp::model::{GetPromptRequestParams, ReadResourceRequestParams, ResourceContents};
 use serde_json::{Value, json};
 
-const TOOLS: [&str; 9] =
-    ["session_start", "session_end", "brain_search", "brain_get", "brain_remember", "brain_link", "brain_forget", "timeline_query", "suite_help"];
+const TOOLS: [&str; 10] = [
+    "session_start",
+    "session_end",
+    "brain_search",
+    "brain_get",
+    "brain_remember",
+    "brain_link",
+    "brain_forget",
+    "timeline_query",
+    "session_note",
+    "suite_help",
+];
 const PROJECTS: [(&str, &str); 6] = [
     ("webapp", "beta; auth rework in progress"),
     ("billing-service", "live; migrating to Postgres 17"),
@@ -171,6 +181,7 @@ async fn typical_responses_fit_the_budget() {
         ("suite_help", json!({})),
         ("suite_help", json!({"tool": "brain_remember"})),
         ("brain_forget", json!({"ids": ["e21"], "reason": "conformance check cleanup"})),
+        ("session_note", json!({"text": "Checking that typical replies stay under 2 KB"})),
         ("session_end", json!({"summary": "Checked response sizes", "learned": ["Typical replies stay under 2 KB"], "next": ["Keep it that way"]})),
     ];
     let mut over = Vec::new();

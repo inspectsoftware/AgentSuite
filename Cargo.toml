@@ -9,6 +9,8 @@ members = [
   "crates/shim",
   "tests",
 ]
+# The desktop app (Tauri) has its own lockfile and target dir.
+exclude = ["apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"

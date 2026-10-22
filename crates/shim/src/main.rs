@@ -171,13 +171,21 @@ impl Shim {
         resolve_url(self.url_arg.as_deref(), &self.home)
     }
 
+    /// Whether requests may go out: `--url` names the daemon, or this home's daemon runs. Else
+    /// whatever listens at an old or default address is not it and must not get the token.
+    fn trusted(&self) -> bool {
+        self.url_arg.is_some() || running_addr(&self.home).is_some()
+    }
+
     fn log_path(&self) -> PathBuf {
         paths::logs(&self.home).join("agentsuited.log")
     }
 
     fn request(&self, method: Method, accept: &str, init: bool) -> RequestBuilder {
         let mut req = self.http.request(method, self.url()).header(ACCEPT, accept);
-        if let Some(token) = resolve_token(self.token_arg.as_deref(), &self.home) {
+        if self.trusted()
+            && let Some(token) = resolve_token(self.token_arg.as_deref(), &self.home)
+        {
             req = req.bearer_auth(token);
         }
         // `initialize` opens a new session, so it carries none.
@@ -234,6 +242,13 @@ impl Shim {
     /// and after a refused connection, unless that refusal ended the session. `Err` is a
     /// teaching message.
     async fn post(&self, body: String, init: bool) -> Result<Response, String> {
+        // The daemon is gone (stopped or killed): treated like a refused connection.
+        if self.up.load(Relaxed) && !self.trusted() {
+            self.up.store(false, Relaxed);
+            if !init && self.end_session() {
+                return Err(session_ended());
+            }
+        }
         if !self.up.load(Relaxed) {
             self.ensure_daemon().await?;
         }
@@ -277,9 +292,12 @@ impl Shim {
         result
     }
 
-    /// Whether anything answers HTTP there. A server that is not AgentSuite is reported by the
-    /// POST's own status; starting a daemon on a taken port would not help.
+    /// Whether this home's daemon (or `--url`) answers HTTP. A server that is not AgentSuite is
+    /// reported by the POST's own status; starting a daemon on a taken port would not help.
     async fn healthy(&self, wait: Duration) -> bool {
+        if !self.trusted() {
+            return false;
+        }
         let Ok(url) = Url::parse(&self.url()).and_then(|u| u.join("/health")) else {
             return false;
         };
@@ -302,8 +320,9 @@ impl Shim {
             if self.healthy(Duration::from_millis(300)).await {
                 return Ok(());
             }
+            // Exit 0 too: "already running" for another home that holds the address.
             if let Ok(Some(status)) = child.try_wait()
-                && !status.success()
+                && !self.healthy(Duration::from_secs(1)).await
             {
                 let what = format!("agentsuited exited at start ({status}); see {}", log.display());
                 return Err(teach(what, "run agentsuited in a terminal to see the error"));
@@ -444,7 +463,7 @@ impl Shim {
 
     /// Ends the MCP session now instead of leaving it to the daemon's idle timeout.
     async fn close_session(&self) {
-        if self.session.lock().unwrap().is_none() {
+        if self.session.lock().unwrap().is_none() || !self.trusted() {
             return;
         }
         let req = self.request(Method::DELETE, "application/json", false);
@@ -465,18 +484,32 @@ async fn write_stdout(mut lines: UnboundedReceiver<String>) {
     }
 }
 
-/// `--url`, else `http://<daemon.addr>/mcp` (written by the running daemon), else config
-/// `[server] bind`, else 127.0.0.1:7878.
+/// `--url`, else `http://<daemon.addr>/mcp` of the running daemon, else config `[server] bind`,
+/// else 127.0.0.1:7878 (only named in messages: see [`Shim::trusted`]).
 fn resolve_url(arg: Option<&str>, home: &Path) -> String {
     if let Some(url) = arg {
         return url.to_owned();
     }
-    let addr = std::fs::read_to_string(paths::daemon_addr(home))
-        .ok()
-        .map(|a| a.trim().to_owned())
-        .filter(|a| !a.is_empty())
-        .unwrap_or_else(|| config_bind(home));
+    let addr = running_addr(home).unwrap_or_else(|| config_bind(home));
     format!("http://{addr}/mcp")
+}
+
+/// `daemon.addr`, only while another process holds `daemon.lock` (the daemon of this home):
+/// after a crash the file stays, and another program may have taken that address since. Such a
+/// stale file is removed under the lock, so a daemon starting meanwhile never takes it for a
+/// running one (as the desktop app does).
+fn running_addr(home: &Path) -> Option<String> {
+    let lock = std::fs::OpenOptions::new().write(true).open(paths::lock(home)).ok()?;
+    match lock.try_lock() {
+        Err(std::fs::TryLockError::WouldBlock) => {}
+        Ok(()) => {
+            let _ = std::fs::remove_file(paths::daemon_addr(home));
+            return None;
+        }
+        Err(std::fs::TryLockError::Error(_)) => return None,
+    }
+    let addr = std::fs::read_to_string(paths::daemon_addr(home)).ok()?;
+    Some(addr.trim().to_owned()).filter(|a| !a.is_empty())
 }
 
 fn config_bind(home: &Path) -> String {
@@ -709,7 +742,14 @@ mod tests {
         assert_eq!(resolve_url(None, home), "http://127.0.0.1:7878/mcp");
         std::fs::write(paths::config(home), "[server]\nbind = \"127.0.0.1:9000\"\n").unwrap();
         assert_eq!(resolve_url(None, home), "http://127.0.0.1:9000/mcp");
+        // A daemon.addr counts only while the daemon holds the lock; a stale one is removed.
         std::fs::write(paths::daemon_addr(home), "127.0.0.1:5555\r\n").unwrap();
+        assert_eq!(running_addr(home), None, "no lock file: no daemon ever ran here");
+        let lock = std::fs::File::create(paths::lock(home)).unwrap();
+        assert_eq!(resolve_url(None, home), "http://127.0.0.1:9000/mcp");
+        assert!(!paths::daemon_addr(home).exists(), "the stale daemon.addr is removed");
+        std::fs::write(paths::daemon_addr(home), "127.0.0.1:5555\r\n").unwrap();
+        lock.try_lock().unwrap();
         assert_eq!(resolve_url(None, home), "http://127.0.0.1:5555/mcp");
         assert_eq!(resolve_url(Some("http://h:1/mcp"), home), "http://h:1/mcp");
         assert_eq!(bind_of("http://127.0.0.1:9000/mcp").as_deref(), Some("127.0.0.1:9000"));

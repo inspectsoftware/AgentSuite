@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::{forget, get, link, remember, search, session, timeline};
 
 /// Server instructions for MCP `initialize` (<= 600 chars).
-pub const INSTRUCTIONS: &str = "AgentSuite is this user's persistent shared brain: memories, projects, people and decisions shared by every AI on this computer. Knowledge lives here, not in you. 1) Call session_start first: it returns a briefing (who the user is, active projects, recent work, next steps left for you). 2) brain_search before re-deriving anything; brain_get for full text. 3) brain_remember durable facts and decisions as you go. 4) Call session_end with summary, learned, decided and next before you finish. suite_help explains any tool.";
+pub const INSTRUCTIONS: &str = "AgentSuite is this user's persistent shared brain: memories, projects, people and decisions shared by every AI on this computer. Knowledge lives here, not in you. 1) Call session_start first: it returns a briefing (who the user is, active projects, recent work, next steps left for you). 2) brain_search before re-deriving anything; brain_get for full text. 3) brain_remember durable facts and decisions as you go. 4) Call session_end with summary, learned, decided and next before you finish. session_note lets the human follow along live. suite_help explains any tool.";
 
 /// One tool as clients see it.
 #[derive(Debug, Clone)]
@@ -63,6 +63,7 @@ pub(crate) enum Req {
     Link(link::Link),
     Forget(forget::Forget),
     Timeline(timeline::Timeline),
+    Note(session::Note),
     Help(Help),
 }
 
@@ -184,6 +185,20 @@ pub fn tools() -> Vec<ToolDoc> {
             destructive: false,
         },
         ToolDoc {
+            name: "session_note",
+            title: "Note what you are doing",
+            description: concat!(
+                "Optional: one line on what you are doing or why, shown live to the human in the AgentSuite app. ",
+                "Not a memory and not in briefings; brain_remember what is worth keeping. Example: ",
+                r#"session_note({"text":"Checking whether sync handles open sessions"})"#
+            ),
+            example: session::NOTE_EXAMPLE,
+            help: HELP_NOTE,
+            input_schema: schema::<session::Note>(),
+            read_only: false,
+            destructive: false,
+        },
+        ToolDoc {
             name: "suite_help",
             title: "Help",
             description: concat!(
@@ -290,13 +305,24 @@ pub(crate) fn parse(tool: &str, args: Value) -> Result<Req> {
         "brain_link" => Req::Link(de(tool, args, example)?),
         "brain_forget" => Req::Forget(de(tool, args, example)?),
         "timeline_query" => Req::Timeline(de(tool, args, example)?),
+        "session_note" => Req::Note(de(tool, args, example)?),
         _ => Req::Help(de(tool, args, example)?),
     })
 }
 
-const TOOL_NAMES: [&str; 9] =
-    ["session_start", "session_end", "brain_search", "brain_get", "brain_remember", "brain_link", "brain_forget", "timeline_query", "suite_help"];
-const EXAMPLES: [&str; 9] = [
+const TOOL_NAMES: [&str; 10] = [
+    "session_start",
+    "session_end",
+    "brain_search",
+    "brain_get",
+    "brain_remember",
+    "brain_link",
+    "brain_forget",
+    "timeline_query",
+    "session_note",
+    "suite_help",
+];
+const EXAMPLES: [&str; 10] = [
     session::START_EXAMPLE,
     session::END_EXAMPLE,
     search::EXAMPLE,
@@ -305,6 +331,7 @@ const EXAMPLES: [&str; 9] = [
     link::EXAMPLE,
     forget::EXAMPLE,
     timeline::EXAMPLE,
+    session::NOTE_EXAMPLE,
     HELP_EXAMPLE,
 ];
 
@@ -426,7 +453,7 @@ At most 25 learned + decided items.
 - `session_end({"summary":"Fixed the login redirect loop","learned":["Auth uses JWT in httpOnly cookies",{"text":"Run tests with cargo nextest","kind":"howto","tags":["testing"]}],"decided":["Sessions last 7 days: matches the mobile app"],"next":["Add refresh tokens","Remove the old /auth/legacy route"]})`
 
 ## Common errors
-- `no session`: you already ended it, or never started one.
+- `no session`: you already ended it, never started one, or the human ended it in the app.
 - `write limit reached`: wait the stated seconds; batch facts into fewer items.
 - A bad item (empty text, kind digest) fails the whole call before anything is saved.
 "#;
@@ -552,7 +579,7 @@ const HELP_FORGET: &str = r#"Soft-deletes items with a reason. They disappear fr
 - `forget budget`: forget fewer items, or leave a note for the human.
 "#;
 
-const HELP_TIMELINE: &str = r#"The append-only event log, newest first. Event types: session.started, session.ended, memory.created, memory.updated, memory.merged, memory.proposed, memory.forgotten, memory.restored, decision.made, entity.created, entity.updated, entity.forgotten, entity.restored, link.created, link.updated, link.forgotten, link.restored, digest.created, tool.called (hidden unless listed in types).
+const HELP_TIMELINE: &str = r#"The append-only event log, newest first. Event types: session.started, session.ended, memory.created, memory.updated, memory.merged, memory.proposed, memory.forgotten, memory.restored, decision.made, entity.created, entity.updated, entity.forgotten, entity.restored, link.created, link.updated, link.forgotten, link.restored, digest.created, tool.called and note (both hidden unless listed in types).
 
 ## Parameters
 - `since` / `until`: YYYY-MM-DD or RFC 3339 (until is exclusive).
@@ -571,6 +598,22 @@ const HELP_TIMELINE: &str = r#"The append-only event log, newest first. Event ty
 ## Common errors
 - `'yesterday' is not a date`: use 2026-10-21.
 - `unknown event type`: use one of the types above.
+"#;
+
+const HELP_NOTE: &str = r#"Records one line of narration as a `note` event in your session: what you are doing or why. The human watching the AgentSuite app sees it live next to your tool calls. Optional, and cheap: notes are not memories, stay out of the briefing and digests, and timeline_query shows them only when asked (`types: ["note"]`). Counts toward the write limit.
+
+## Parameters
+- `text` (required, 1-500 chars): one line, e.g. what you are checking and why.
+
+## Response
+`{"ok":true}`
+
+## Examples
+- `session_note({"text":"Checking whether sync handles open sessions"})`
+- `session_note({"text":"Tests fail on Windows only; looking at path handling"})`
+
+## Common errors
+- `text must be 1-500 chars`: shorten it; put lasting findings in brain_remember instead.
 "#;
 
 const HELP_HELP: &str = r#"Docs for AgentSuite. Without arguments: the overview and tool list. With `tool`: that tool's parameters, defaults, response shape, examples and common errors. Needs no session.

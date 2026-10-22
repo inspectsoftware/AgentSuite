@@ -1,0 +1,38 @@
+[package]
+name = "agentsuite-desktop"
+description = "AgentSuite desktop app (Tauri): status, live activity, memories and settings"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+default-run = "AgentSuite"
+publish = false
+
+[[bin]]
+name = "AgentSuite"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.7", features = [] }
+
+[dependencies]
+agentsuite-core = { path = "../../../crates/core" }
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+# preserve_order: Claude Desktop's config is rewritten with its keys in the user's order.
+serde_json = { version = "1", features = ["preserve_order"] }
+tauri = { version = "2.12", features = [] }
+tauri-plugin-single-instance = "2.5"
+tokio = { version = "1", features = ["time", "sync"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

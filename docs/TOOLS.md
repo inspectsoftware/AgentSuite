@@ -14,6 +14,7 @@ Wire names use underscores; the spec's dotted names map 1:1 and are accepted too
 | [`brain_link`](#brain_link) | `brain.link` | no | no |
 | [`brain_forget`](#brain_forget) | `brain.forget` | no | yes |
 | [`timeline_query`](#timeline_query) | `timeline.query` | yes | no |
+| [`session_note`](#session_note) | `session.note` | no | no |
 | [`suite_help`](#suite_help) | `suite.help` | yes | no |
 
 ## session_start
@@ -90,7 +91,7 @@ At most 25 learned + decided items.
 - `session_end({"summary":"Fixed the login redirect loop","learned":["Auth uses JWT in httpOnly cookies",{"text":"Run tests with cargo nextest","kind":"howto","tags":["testing"]}],"decided":["Sessions last 7 days: matches the mobile app"],"next":["Add refresh tokens","Remove the old /auth/legacy route"]})`
 
 ### Common errors
-- `no session`: you already ended it, or never started one.
+- `no session`: you already ended it, never started one, or the human ended it in the app.
 - `write limit reached`: wait the stated seconds; batch facts into fewer items.
 - A bad item (empty text, kind digest) fails the whole call before anything is saved.
 
@@ -306,10 +307,10 @@ Events newest first: sessions, memories created/updated/merged, decisions, entit
 | `limit` | integer 1-50 |  | Default 10, max 50. |
 | `session` | string |  | Session id (s5). |
 | `since` | string |  | From this time (YYYY-MM-DD or RFC 3339). |
-| `types` | string[] |  | Event types, e.g. ["memory.created","decision.made"]; tool.called only when listed. |
+| `types` | string[] |  | Event types, e.g. ["memory.created","decision.made"]; tool.called and note only when listed. |
 | `until` | string |  | Before this time. |
 
-The append-only event log, newest first. Event types: session.started, session.ended, memory.created, memory.updated, memory.merged, memory.proposed, memory.forgotten, memory.restored, decision.made, entity.created, entity.updated, entity.forgotten, entity.restored, link.created, link.updated, link.forgotten, link.restored, digest.created, tool.called (hidden unless listed in types).
+The append-only event log, newest first. Event types: session.started, session.ended, memory.created, memory.updated, memory.merged, memory.proposed, memory.forgotten, memory.restored, decision.made, entity.created, entity.updated, entity.forgotten, entity.restored, link.created, link.updated, link.forgotten, link.restored, digest.created, tool.called and note (both hidden unless listed in types).
 
 ### Parameters
 - `since` / `until`: YYYY-MM-DD or RFC 3339 (until is exclusive).
@@ -328,6 +329,31 @@ The append-only event log, newest first. Event types: session.started, session.e
 ### Common errors
 - `'yesterday' is not a date`: use 2026-10-21.
 - `unknown event type`: use one of the types above.
+
+## session_note
+
+**Note what you are doing** · spec name `session.note`
+
+Optional: one line on what you are doing or why, shown live to the human in the AgentSuite app. Not a memory and not in briefings; brain_remember what is worth keeping. Example: session_note({"text":"Checking whether sync handles open sessions"})
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `text` | string | yes | What you are doing or why, one line (max 500 chars). |
+
+Records one line of narration as a `note` event in your session: what you are doing or why. The human watching the AgentSuite app sees it live next to your tool calls. Optional, and cheap: notes are not memories, stay out of the briefing and digests, and timeline_query shows them only when asked (`types: ["note"]`). Counts toward the write limit.
+
+### Parameters
+- `text` (required, 1-500 chars): one line, e.g. what you are checking and why.
+
+### Response
+`{"ok":true}`
+
+### Examples
+- `session_note({"text":"Checking whether sync handles open sessions"})`
+- `session_note({"text":"Tests fail on Windows only; looking at path handling"})`
+
+### Common errors
+- `text must be 1-500 chars`: shorten it; put lasting findings in brain_remember instead.
 
 ## suite_help
 

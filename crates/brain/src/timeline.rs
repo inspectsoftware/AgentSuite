@@ -13,7 +13,7 @@ use crate::{Brain, Reply};
 pub(crate) const EXAMPLE: &str = r#"timeline_query({"since":"2026-10-20","entity":"webapp","limit":10})"#;
 
 /// Every event type the brain records.
-pub(crate) const EVENT_TYPES: [&str; 19] = [
+pub(crate) const EVENT_TYPES: [&str; 20] = [
     "session.started",
     "session.ended",
     "memory.created",
@@ -33,6 +33,7 @@ pub(crate) const EVENT_TYPES: [&str; 19] = [
     "link.restored",
     "digest.created",
     "tool.called",
+    "note",
 ];
 
 #[derive(Deserialize, JsonSchema)]
@@ -48,7 +49,7 @@ pub(crate) struct Timeline {
     pub entity: Option<String>,
     /// Session id (s5).
     pub session: Option<String>,
-    /// Event types, e.g. ["memory.created","decision.made"]; tool.called only when listed.
+    /// Event types, e.g. ["memory.created","decision.made"]; tool.called and note only when listed.
     pub types: Option<Vec<String>>,
     /// Default 10, max 50.
     #[schemars(range(min = 1, max = 50))]
@@ -98,7 +99,7 @@ pub(crate) fn run(b: &Brain, r: Timeline) -> Result<(Reply, String)> {
             }
             cond(" AND type IN (SELECT value FROM json_each(?))", Sql::Text(Value::from(types.to_vec()).to_string()));
         }
-        _ => sql += " AND type <> 'tool.called'",
+        _ => sql += " AND type NOT IN ('tool.called', 'note')",
     }
     sql += " ORDER BY id DESC LIMIT ?";
     args.push(Sql::Integer(limit + 1));
@@ -133,5 +134,5 @@ pub(crate) fn run(b: &Brain, r: Timeline) -> Result<(Reply, String)> {
     if more && let Some((last, _)) = events.last() {
         out["next_cursor"] = format!("b{last}").into();
     }
-    Ok((Reply::Json(out), format!("timeline_query -> {} events", events.len())))
+    Ok((Reply::Json(out), format!("timeline_query -> {} event{}", events.len(), if events.len() == 1 { "" } else { "s" })))
 }

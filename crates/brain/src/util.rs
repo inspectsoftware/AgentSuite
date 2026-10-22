@@ -1,10 +1,11 @@
 //! Helpers shared by the tools: provenance, timeline events, version snapshots, name lookups.
 
-use agentsuite_core::{Error, ItemId, Result, now, parse_ts, truncate};
+use agentsuite_core::{Error, HUMAN, ItemId, Result, now, parse_ts, truncate};
 use agentsuite_store::{db_err, rusqlite};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
+use crate::live::{self, LiveEvent};
 use crate::{Brain, Ctx};
 
 /// Who is acting: the agent and its session (provenance for every write and event).
@@ -17,9 +18,16 @@ impl Who {
     pub fn of(ctx: &Ctx) -> Self {
         Self { agent: ctx.agent_id.clone().unwrap_or_default(), session: ctx.session_id }
     }
+
+    /// The person who owns the brain, editing in the desktop app: no session.
+    pub fn human() -> Self {
+        Self { agent: HUMAN.into(), session: None }
+    }
 }
 
-/// Appends a timeline event. `summary` is squeezed to one line of at most 160 chars.
+/// Appends a timeline event. `summary` is squeezed to one line of at most 160 chars. Every
+/// event but `tool.called` and `note` (sent live on their own) is queued as a live `event`,
+/// sent when the write commits.
 pub(crate) fn event(
     c: &Connection,
     who: &Who,
@@ -29,24 +37,26 @@ pub(crate) fn event(
     summary: &str,
     data: Option<&Value>,
 ) -> Result<i64> {
+    let (ts, summary, item) = (now(), line(summary, 160), item.map(|i| i.to_string()));
     c.prepare_cached(
         "INSERT INTO events(ts, type, agent_id, session_id, item_id, entity_id, summary, data)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )
-    .and_then(|mut st| {
-        st.execute(params![
-            now(),
-            ty,
-            who.agent,
-            who.session,
-            item.map(|i| i.to_string()),
-            entity,
-            line(summary, 160),
-            data.map(Value::to_string)
-        ])
-    })
+    .and_then(|mut st| st.execute(params![ts, ty, who.agent, who.session, item, entity, summary, data.map(Value::to_string)]))
     .map_err(db_err)?;
-    Ok(c.last_insert_rowid())
+    let id = c.last_insert_rowid();
+    if !matches!(ty, "tool.called" | "note") {
+        live::defer(LiveEvent::Event {
+            ts,
+            id: format!("t{id}"),
+            event: ty.to_string(),
+            agent: who.agent.clone(),
+            session: who.session.map(|s| format!("s{s}")),
+            item,
+            summary,
+        });
+    }
+    Ok(id)
 }
 
 /// Copies memory `id` as JSON into `memory_versions` before it changes.

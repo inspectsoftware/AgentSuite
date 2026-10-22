@@ -199,7 +199,9 @@ looked like "both changed". `sync-state.json` keeps the highest event id at the 
 sync counts only later events an agent caused (not `tool.called`, `session.started`,
 `digest.created` or the end of an auto-closed session). The events table is append-only and
 every agent write logs one, so this misses nothing an agent did; diffing two exports would cost
-an export of the old commit per sync.
+an export of the old commit per sync. A restore or import rewinds that table (a restored brain
+reuses event ids), so both delete `sync-state.json`: the next sync with a brain on both sides
+then asks for `--prefer` instead of importing over the work done since.
 
 **Sync refuses to push while the daemon runs with sessions open.** The push would carry those
 sessions half-done, and how they end (summary, learned, next) would stay on this device. With
@@ -242,3 +244,108 @@ text, so title and snippet carried the same words twice (~30% of a typical respo
 starts the daemon on the first MCP connection, and a model load from cache takes ~200 ms, so
 an agent's first searches landed in keyword-only mode. During a first-run download (no cache)
 searches do not wait.
+
+## 2026-10-22 — Desktop app: viewer API and live events
+
+**Live `event`s are sent after the commit, queued per thread.** `util::event` sees only a
+connection, so it queues the event in a thread-local list that `Brain::write` sends once the
+transaction commits and drops when it fails. A rolled-back write (a `brain_link` whose second
+link is bad) never shows up in the app. Every brain write goes through `Brain::write`; the
+embedding backfill, which writes no events, is the one that does not.
+
+**Notes are their own event type, hidden like `tool.called`.** `session_note` records a `note`
+event and no `tool.called` (the note is the record). Notes stay out of the briefing, digests,
+entity pages, `timeline_query` (unless asked) and sync's change count: narration, not
+knowledge. MCP does not expose a model's private reasoning; the app shows every call with its
+arguments and result, plus these notes.
+
+**A session the human ends has `end_kind = 'human'` (schema migration 2).** SQLite cannot change
+a CHECK constraint, so the sessions table is rebuilt. Exports from this build say schema v2, and
+an older build refuses to import them with "update AgentSuite". It closes like an auto-close
+(digest when the session did anything), and sync counts it as upkeep like one.
+
+**A human edit makes the memory the human's.** It sets `updated_by = human`, so the existing
+poisoning guard turns agents' later changes into proposals. An edit never changes `source`: the
+API has no way to vouch for untrusted text. A revert restores the old version's `source` with its
+text, so untrusted text never comes back as trusted.
+
+**Only the human's writes are audited.** The app polls status and lists every few seconds;
+auditing reads would bury the agents' calls in `audit.log`.
+
+**Viewer API errors are `{"error","fix"}`, not RFC 9457 problem details.** That is the app's
+contract (`docs/DESKTOP.md`); the public `/v1` API of Phase 2 keeps problem details.
+
+**Memories and entities page by offset; sessions and the timeline by id.** Offset paging can skip
+or repeat a row when the list changes between pages; keyset cursors on `(updated_at, id)` if
+that shows in the app. The app skips ids it already lists, so a repeat never breaks the list; a
+skipped row shows on the next refresh.
+
+**Sync from the API only pushes.** An import replaces `brain.db`, which the running daemon holds
+open, so `POST /api/sync` answers 409 with "stop the daemon, then agentsuited sync" (the app
+runs that as a CLI command with the daemon stopped).
+
+**Event streams end when the daemon stops.** axum's graceful shutdown waits for open responses,
+and an SSE stream never finishes, so `agentsuited stop` would time out while the app is open. A
+`watch` channel ends the streams on shutdown.
+
+**`PUT /api/config` checks the embedding model as well as the TOML.** A config saved from the
+app must never stop the daemon from starting; a bad `bind` still does, and the error says how to
+fix it.
+
+## 2026-10-23 — Desktop app and installer
+
+**Tauri 2 + SvelteKit, and the Rust side holds the token.** The app is a 4 MB exe on the
+system WebView2, where Electron would ship a browser. Every daemon call goes through a Rust
+command that adds the bearer token, so script injected into the webview (say, through rendered
+memory text) cannot read it, and the daemon's Origin guard stays as strict as for `/mcp`.
+
+**`daemon.addr` is trusted only while `daemon.lock` is held.** A killed daemon leaves
+`daemon.addr` behind, and whatever binds that port next would get the token from the app or the
+shim (and could answer an agent's tool calls). Both now send nothing unless another process holds
+the lock, and delete a stale file under it, so a starting daemon never mistakes it for a running
+one. Checking `/health` is not enough: anything can answer it.
+
+**`session_end` is one transaction that needs an open session.** A human could end a session in
+the app while the agent's `session_end` was running; the agent's summary then overwrote the
+human's end, and its learned items were saved into a closed session. Now the closing UPDATE needs
+`ended_at IS NULL` and everything rolls back if it changes nothing. Every close bumps a counter,
+so the agent's next call is refused at once, not after the 30 s touch interval.
+
+**Git from the daemon never prompts.** The daemon has no console, so a credential prompt would
+open a stray window or wait forever. When stdin is not a terminal, git runs with
+`CREATE_NO_WINDOW`, `GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=never`, and fails with the usual
+fix line. `agentsuited sync` in a terminal still prompts there. An SSH key with a passphrase and
+no agent can still block; `BatchMode` would override the user's `core.sshCommand`.
+
+**The app sends only the fields the human changed, with no version check.** A full-form save
+reverted an agent's change to another field. A version check (409) would also refuse the
+common case, a title edit while an agent fixed the text. The app is single-instance and warns
+when the memory changes while the form is open, so two humans racing on one field cannot happen.
+
+**The app terminal checks before it stops the daemon.** Stopping ends every agent's MCP session,
+so an import or restore that the CLI would refuse must not cost that: `--yes` and the snapshot
+name are checked first, and an import runs once quietly (the CLI reads the export's manifest
+before it takes the lock) and stops the daemon only when the CLI says it is in the way.
+
+**The Timeline view keeps at most 500 rows.** Live events keep arriving while it is open, and
+every row is a DOM node; the newest 500 keep it fast through a long session. "Load older" pages
+on from the oldest stored row that was cut. Live `call` and `note` rows carry no event id, so
+when only those were cut a page can skip their stored rows; adding the id to those events
+would fix that.
+
+**Setup ships the VC++ runtime next to the exes, not vc_redist.** `agentsuited` and
+`agentsuite-mcp` import `vcruntime140*.dll` and `msvcp140*.dll`; Windows loads them from the exe's
+folder first, so a per-user install needs no admin rights and no redistributable. The app
+(tauri-build) links the runtime statically.
+
+**Setup connects Claude only for per-user installs, and upgrades keep what Settings changed.**
+An all-users Setup runs elevated: running the user's `claude` or writing their config as admin
+is a privilege problem, and the uninstaller could not undo it as the original user. The Connect tasks start
+unticked on upgrades (`checkedonce`), and autostart starts unticked when Settings removed its
+Run value; an unticked task removes nothing.
+
+**Uninstall disconnects only this install's registrations, before it stops the daemon.**
+`--disconnect-claude-desktop` and `--disconnect-claude-code` compare the registered command
+with this install's `agentsuite-mcp.exe`, so another copy (a cargo install, a second install
+folder) keeps working. They run before `agentsuited stop`, because `claude mcp get`
+health-checks the server, which may start the daemon again.

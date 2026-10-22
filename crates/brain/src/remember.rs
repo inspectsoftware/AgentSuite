@@ -98,18 +98,6 @@ pub(crate) fn prepare(b: &Brain, ctx: &Ctx, r: Remember, example: &str) -> Resul
     if n > 16000 {
         return Err(Error::invalid(format!("text is {n} chars; max 16000. Split it into several focused memories")).fix(example));
     }
-    let title = match r.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        Some(t) if t.chars().count() > 200 => return Err(Error::invalid("title is longer than 200 chars").fix(example)),
-        Some(t) => line(t, 200),
-        None => default_title(&text),
-    };
-    if r.kind == Some(MemoryKind::Digest) {
-        return Err(Error::invalid("kind digest is reserved for digests the daemon writes; use fact, decision, lesson or howto").fix(example));
-    }
-    if let Some(i) = r.importance.filter(|i| !(1..=5).contains(i)) {
-        return Err(Error::invalid(format!("importance {i} is out of range 1-5")).fix(example));
-    }
-    let tags = r.tags.map(|t| util::clean_tags(&t, example)).transpose()?;
     let target = match r.id.as_deref().map(str::parse::<ItemId>).transpose()? {
         None => None,
         Some(ItemId::Memory(n)) => Some(n),
@@ -118,6 +106,25 @@ pub(crate) fn prepare(b: &Brain, ctx: &Ctx, r: Remember, example: &str) -> Resul
                 .fix(r#"brain_link({"entities":[{"id":"e7","name":"...","summary":"..."}]}) updates entities"#));
         }
     };
+    let title = match r.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) if t.chars().count() > 200 => return Err(Error::invalid("title is longer than 200 chars").fix(example)),
+        Some(t) => line(t, 200),
+        // An update by id keeps its title, like every other field it omits.
+        None => match target {
+            Some(id) => b.0.store.read(|c| {
+                c.query_row("SELECT title FROM memories WHERE id = ?1", [id], |r| r.get(0)).optional().map_err(db_err)
+            })?,
+            None => None,
+        }
+        .unwrap_or_else(|| default_title(&text)),
+    };
+    if r.kind == Some(MemoryKind::Digest) {
+        return Err(Error::invalid("kind digest is reserved for digests the daemon writes; use fact, decision, lesson or howto").fix(example));
+    }
+    if let Some(i) = r.importance.filter(|i| !(1..=5).contains(i)) {
+        return Err(Error::invalid(format!("importance {i} is out of range 1-5")).fix(example));
+    }
+    let tags = r.tags.map(|t| util::clean_tags(&t, example)).transpose()?;
     let entity = match r.entity {
         Some(e) => Some(b.0.store.read(|c| util::resolve_entity(c, &e))?.0),
         None => None,
@@ -149,42 +156,52 @@ struct Old {
     protected: bool,
 }
 
-/// Saves a prepared write: update by id, merge into a near-duplicate, propose a change to a
-/// protected memory, or create (flagged when it may contradict a pinned/human memory).
+/// Saves a prepared write in its own transaction (see [`save`]).
 pub(crate) fn apply(b: &Brain, who: &Who, p: Prepared) -> Result<Saved> {
+    // Searched outside the writer lock.
+    let near = b.0.store.read(|c| near(b, c, &p))?;
+    b.write(|tx| save(b, tx, who, &p, &near))
+}
+
+/// Saves a prepared write in `tx`, given its [`near`] memories: update by id, merge into a
+/// near-duplicate, propose a change to a protected memory, or create (flagged when it may
+/// contradict a pinned/human memory).
+pub(crate) fn save(b: &Brain, tx: &Connection, who: &Who, p: &Prepared, near: &[Near]) -> Result<Saved> {
     let kind = p.kind.unwrap_or(MemoryKind::Fact);
-    let near = match &p.vec {
-        Some(v) if p.target.is_none() => b.0.store.read(|c| neighbours(b, c, v))?,
-        _ => Vec::new(),
-    };
-    let saved = b.0.store.write(|tx| {
-        let (old, sim) = match p.target {
-            Some(id) => (Some(load(tx, id)?), None),
-            None if p.dedupe => match duplicate(tx, &p, kind, &near)? {
-                Some((id, sim)) => (Some(load(tx, id)?), sim),
-                None => (None, None),
-            },
+    let (old, sim) = match p.target {
+        Some(id) => (Some(load(tx, id)?), None),
+        None if p.dedupe => match duplicate(tx, p, kind, near)? {
+            Some((id, sim)) => (Some(load(tx, id)?), sim),
             None => (None, None),
-        };
-        let saved = match old {
-            Some(old) if old.protected => propose(tx, who, &p, &old)?,
-            Some(old) => change(tx, who, &p, &old, sim)?,
-            None => create(tx, who, &p, kind, &near)?,
-        };
-        match &p.vec {
-            Some(v) if util::has_table(tx, "memory_vec")? => b.put_vec(tx, "memory_vec", saved.id, v)?,
-            _ => {
-                b.drop_vec(tx, "memory_vec", saved.id)?;
-                b.0.backfill_due.store(true, Ordering::SeqCst);
-            }
+        },
+        None => (None, None),
+    };
+    let saved = match old {
+        Some(old) if old.protected => propose(tx, who, p, &old)?,
+        Some(old) => change(tx, who, p, &old, sim)?,
+        None => create(tx, who, p, kind, near)?,
+    };
+    match &p.vec {
+        Some(v) if util::has_table(tx, "memory_vec")? => b.put_vec(tx, "memory_vec", saved.id, v)?,
+        _ => {
+            b.drop_vec(tx, "memory_vec", saved.id)?;
+            b.0.backfill_due.store(true, Ordering::SeqCst);
         }
-        Ok(saved)
-    })?;
+    }
     Ok(saved)
 }
 
+/// Memories close to a new write: merge candidates and the ones its reply names. None for an
+/// update by id.
+pub(crate) fn near(b: &Brain, c: &Connection, p: &Prepared) -> Result<Vec<Near>> {
+    match &p.vec {
+        Some(v) if p.target.is_none() => neighbours(b, c, v),
+        _ => Ok(Vec::new()),
+    }
+}
+
 /// A live memory close to the one being written.
-struct Near {
+pub(crate) struct Near {
     id: i64,
     sim: f32,
     kind: String,
@@ -403,7 +420,7 @@ fn label(p: &Prepared) -> String {
 }
 
 /// First line, cut at the first sentence end, at most 80 chars.
-fn default_title(text: &str) -> String {
+pub(crate) fn default_title(text: &str) -> String {
     let first = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
     let end = first.char_indices().find(|&(i, ch)| matches!(ch, '.' | '!' | '?') && first[i + 1..].starts_with(' ')).map(|(i, _)| i);
     line(end.map_or(first, |e| &first[..e]), 80)

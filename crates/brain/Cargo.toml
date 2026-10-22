@@ -14,6 +14,8 @@ ort.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Only the broadcast channel for live events; the brain itself is synchronous.
+tokio = { version = "1.54", default-features = false, features = ["sync"] }
 tracing.workspace = true
 
 [dev-dependencies]

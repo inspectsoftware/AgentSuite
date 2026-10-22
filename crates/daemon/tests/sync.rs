@@ -127,6 +127,31 @@ fn daemon_upkeep_is_not_a_change_but_agent_work_is() {
 }
 
 #[test]
+fn work_after_a_restore_is_never_imported_over() {
+    let Some(remote) = remote() else { return };
+    let (repo, git) = (remote.url.as_str(), remote.env.as_slice());
+    let (a, b) = (home(), home());
+    work(a.path(), "The CI cache is keyed on Cargo.lock", true);
+    let snap = brain(a.path()).snapshot_now().unwrap()["name"].as_str().unwrap().to_string();
+    work(a.path(), "Release notes live in CHANGELOG.md", true);
+    work(a.path(), "The docs site deploys from main", true);
+    let (ok, out) = run(a.path(), &["sync", "--repo", repo], git);
+    assert!(ok && out.contains("pushed"), "{out}");
+    let (ok, out) = run(b.path(), &["sync", "--repo", repo], git);
+    assert!(ok && out.contains("imported"), "{out}");
+    work(b.path(), "Device B moved CI to self-hosted runners", true);
+    let (ok, out) = run(b.path(), &["sync"], git);
+    assert!(ok && out.contains("pushed"), "{out}");
+
+    // The restored brain reuses event ids below the last sync's mark; the work after it counts.
+    let (ok, out) = run(a.path(), &["restore", &snap, "--yes"], &[]);
+    assert!(ok, "{out}");
+    work(a.path(), "Device A pinned the toolchain to 1.99", true);
+    let (ok, out) = run(a.path(), &["sync"], git);
+    assert!(!ok && out.contains("restored") && out.contains("--prefer"), "{out}");
+}
+
+#[test]
 fn push_waits_for_open_sessions_while_the_daemon_runs() {
     let Some(remote) = remote() else { return };
     let (repo, git) = (remote.url.as_str(), remote.env.as_slice());
@@ -184,12 +209,18 @@ fn a_repo_is_saved_only_once_it_clones() {
 
 #[test]
 fn fix_lines_name_a_home_that_is_not_the_default() {
-    let (h, default) = (home(), tempfile::tempdir().unwrap());
+    let (h, default, exp) = (home(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fs::create_dir(exp.path().join("brain")).unwrap();
+    let manifest = r#"{"format":1,"schema_version":1,"exported_at":"t","host":"h","counts":{},"content_hash":"x"}"#;
+    fs::write(exp.path().join("brain").join("manifest.json"), manifest).unwrap();
     let _daemon = hold_lock(h.path());
-    let home = h.path().to_str().unwrap();
-    let (ok, out) = run(default.path(), &["--home", home, "import", "exp"], &[]);
-    let want = format!("fix: agentsuited --home \"{home}\" stop, then agentsuited --home \"{home}\" import exp");
+    let (home, exp) = (h.path().to_str().unwrap(), exp.path().to_str().unwrap());
+    let (ok, out) = run(default.path(), &["--home", home, "import", exp], &[]);
+    let want = format!("fix: agentsuited --home \"{home}\" stop, then agentsuited --home \"{home}\" import {exp}");
     assert!(!ok && out.contains(&want), "{out}");
-    let (ok, out) = run(h.path(), &["import", "exp"], &[]);
-    assert!(!ok && out.contains("fix: agentsuited stop, then agentsuited import exp"), "the default home needs no --home: {out}");
+    let (ok, out) = run(h.path(), &["import", exp], &[]);
+    assert!(!ok && out.contains(&format!("fix: agentsuited stop, then agentsuited import {exp}")), "the default home needs no --home: {out}");
+    // A mistyped folder is named before the running daemon is.
+    let (ok, out) = run(h.path(), &["import", "no-such-export", "--yes"], &[]);
+    assert!(!ok && out.contains("manifest.json") && !out.contains("stop"), "{out}");
 }

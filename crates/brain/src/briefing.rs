@@ -97,7 +97,7 @@ impl Brain {
                 let since = agentsuite_core::fmt_ts(today.and_hms_opt(0, 0, 0).expect("midnight").and_utc());
                 let mut out = format!("Daily review for {today}.\n");
                 let mut st = c
-                    .prepare("SELECT ts, agent_id, summary FROM events WHERE ts >= ?1 AND type <> 'tool.called' ORDER BY id DESC LIMIT 40")
+                    .prepare("SELECT ts, agent_id, summary FROM events WHERE ts >= ?1 AND type NOT IN ('tool.called', 'note') ORDER BY id DESC LIMIT 40")
                     .map_err(db_err)?;
                 let lines: Vec<String> = st
                     .query_map([since], |r| Ok(event_line(&r.get::<_, String>(0)?, r.get(1)?, &r.get::<_, String>(2)?)))
@@ -278,10 +278,10 @@ fn event_line(ts: &str, agent: Option<String>, summary: &str) -> String {
     format!("- {when} {}: {summary}", agent.unwrap_or_else(|| "system".into()))
 }
 
-/// The last 10 events, except `tool.called`, the caller's own session, and the creation of
+/// The last 10 events, except `tool.called`, notes, the caller's own session, and the creation of
 /// memories the Project section already lists (`listed`), which would only repeat it.
 fn recent(c: &Connection, out: &mut String, session: Option<i64>, listed: &[String], budget: usize) -> Result<()> {
-    const SKIP: &str = "type <> 'tool.called' AND (?1 IS NULL OR session_id IS NOT ?1)
+    const SKIP: &str = "type NOT IN ('tool.called', 'note') AND (?1 IS NULL OR session_id IS NOT ?1)
         AND NOT (type IN ('memory.created', 'decision.made') AND coalesce(item_id, '') IN (SELECT value FROM json_each(?2)))";
     let listed = serde_json::to_string(listed)?;
     let mut st = c.prepare_cached(&format!("SELECT id, ts, agent_id, summary FROM events WHERE {SKIP} ORDER BY id DESC LIMIT 10")).map_err(db_err)?;
@@ -398,7 +398,7 @@ fn entity_page(c: &Connection, id: i64) -> Result<String> {
         section(&mut out, "Links", &links, n, 1500, &format!(r#"brain_get({{"id":"e{id}","links":true}})"#));
     }
     let mut st = c
-        .prepare_cached("SELECT ts, agent_id, summary FROM events WHERE entity_id = ?1 AND type <> 'tool.called' ORDER BY id DESC LIMIT 10")
+        .prepare_cached("SELECT ts, agent_id, summary FROM events WHERE entity_id = ?1 AND type NOT IN ('tool.called', 'note') ORDER BY id DESC LIMIT 10")
         .map_err(db_err)?;
     let events: Vec<String> = st
         .query_map([id], |r| Ok(event_line(&r.get::<_, String>(0)?, r.get(1)?, &r.get::<_, String>(2)?)))

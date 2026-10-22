@@ -90,7 +90,7 @@ pub(crate) fn run(b: &Brain, ctx: &Ctx, r: Link) -> Result<(Reply, String)> {
         return Err(Error::invalid("link note is longer than 500 chars").fix(EXAMPLE));
     }
     let who = Who::of(ctx);
-    let (ents, links, reembed) = b.0.store.write(|tx| {
+    let (ents, links, reembed) = b.write(|tx| {
         let mut ents = Vec::new();
         let mut reembed = Vec::new();
         for e in &r.entities {
@@ -108,7 +108,8 @@ pub(crate) fn run(b: &Brain, ctx: &Ctx, r: Link) -> Result<(Reply, String)> {
         Ok((ents, links, reembed))
     })?;
     embed_entities(b, &reembed);
-    let summary = format!("brain_link {} entities, {} links", ents.len(), links.len());
+    let s = |n: usize| if n == 1 { "" } else { "s" };
+    let summary = format!("brain_link {} entit{}, {} link{}", ents.len(), if ents.len() == 1 { "y" } else { "ies" }, links.len(), s(links.len()));
     let mut out = serde_json::Map::new();
     if !ents.is_empty() {
         out.insert("entities".into(), ents.into());
@@ -297,7 +298,7 @@ pub(crate) fn embed_entities(b: &Brain, ids: &[i64]) {
             b.0.backfill_due.store(true, Ordering::SeqCst);
             return Ok(());
         };
-        b.0.store.write(|tx| {
+        b.write(|tx| {
             for ((id, _), v) in rows.iter().zip(&vecs) {
                 b.put_vec(tx, "entity_vec", *id, v)?;
             }
