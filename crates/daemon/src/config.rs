@@ -1,0 +1,193 @@
+//! `config.toml`: written from a commented template on first start, read on every start.
+
+use std::path::Path;
+
+use agentsuite_core::paths;
+use serde::{Deserialize, Serialize};
+
+/// Daemon settings. Missing keys take the defaults below; unknown keys are warned about.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub server: Server,
+    pub embedding: Embedding,
+    pub limits: Limits,
+    pub maintenance: Maintenance,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Server {
+    pub bind: String,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Embedding {
+    pub model: String,
+    pub idle_unload_secs: u64,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Limits {
+    pub writes_per_minute: u32,
+    pub forgets_per_session: u32,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Maintenance {
+    pub snapshot_keep_days: u32,
+    pub soft_delete_days: u32,
+    pub session_idle_minutes: u32,
+}
+
+impl Default for Server {
+    fn default() -> Self {
+        Self { bind: "127.0.0.1:7878".into() }
+    }
+}
+
+// Brain defaults are the single source; the sections below only regroup them.
+impl Default for Embedding {
+    fn default() -> Self {
+        let b = agentsuite_brain::Config::default();
+        Self { model: b.embedding_model, idle_unload_secs: b.embed_idle_unload_secs }
+    }
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        let b = agentsuite_brain::Config::default();
+        Self { writes_per_minute: b.writes_per_minute, forgets_per_session: b.forgets_per_session }
+    }
+}
+
+impl Default for Maintenance {
+    fn default() -> Self {
+        let b = agentsuite_brain::Config::default();
+        Self {
+            snapshot_keep_days: b.snapshot_keep_days,
+            soft_delete_days: b.soft_delete_days,
+            session_idle_minutes: b.session_idle_minutes,
+        }
+    }
+}
+
+const TEMPLATE: &str = r#"# AgentSuite daemon settings (agentsuited reads this at start).
+# Delete this file to get the defaults back.
+
+[server]
+# Where agentsuited listens. Keep it on loopback: /mcp also needs the bearer token in daemon.token.
+bind = "127.0.0.1:7878"
+
+[embedding]
+# "bge-small-en-v1.5" (local model, downloaded once into models/), "hash" (offline, no download)
+# or "none" (keyword search only).
+model = "bge-small-en-v1.5"
+# Unload the model after this many seconds unused, to keep idle RAM low.
+idle_unload_secs = 600
+
+[limits]
+# Write calls allowed per session per minute.
+writes_per_minute = 60
+# Items one session may forget.
+forgets_per_session = 5
+
+[maintenance]
+# Days to keep daily snapshots of brain.db.
+snapshot_keep_days = 30
+# Days before forgotten items are purged for good.
+soft_delete_days = 30
+# Open sessions idle this many minutes are closed with a digest.
+session_idle_minutes = 120
+"#;
+
+impl Config {
+    /// Reads `config.toml` under `home`, writing the commented template first if it is missing.
+    /// Unknown keys are logged and ignored; invalid TOML or wrong types are an error naming the
+    /// file, the line and the problem.
+    pub fn load(home: &Path) -> Result<Config, String> {
+        let path = paths::config(home);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::write(&path, TEMPLATE).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+                tracing::info!("wrote default {}", path.display());
+                TEMPLATE.to_string()
+            }
+            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        };
+        let invalid = |e: toml::de::Error| {
+            format!("invalid {}: {e}\nfix: correct that line, or delete the file to get the defaults back", path.display())
+        };
+        let table: toml::Table = toml::from_str(&text).map_err(invalid)?;
+        let known = toml::Table::try_from(Config::default()).expect("defaults serialize");
+        for key in unknown_keys(&table, &known, "") {
+            tracing::warn!("{}: unknown key '{key}' ignored", path.display());
+        }
+        toml::from_str(&text).map_err(invalid)
+    }
+
+    pub fn brain(&self) -> agentsuite_brain::Config {
+        agentsuite_brain::Config {
+            embedding_model: self.embedding.model.clone(),
+            embed_idle_unload_secs: self.embedding.idle_unload_secs,
+            writes_per_minute: self.limits.writes_per_minute,
+            forgets_per_session: self.limits.forgets_per_session,
+            snapshot_keep_days: self.maintenance.snapshot_keep_days,
+            soft_delete_days: self.maintenance.soft_delete_days,
+            session_idle_minutes: self.maintenance.session_idle_minutes,
+        }
+    }
+}
+
+/// Dotted paths of keys in `t` that `known` (the serialized defaults) does not have.
+fn unknown_keys(t: &toml::Table, known: &toml::Table, prefix: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (k, v) in t {
+        let path = format!("{prefix}{k}");
+        match (v, known.get(k)) {
+            (_, None) => out.push(path),
+            (toml::Value::Table(sub), Some(toml::Value::Table(ksub))) => out.extend(unknown_keys(sub, ksub, &format!("{path}."))),
+            _ => {}
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn template_matches_defaults_and_unknown_keys_are_found() {
+        assert_eq!(toml::from_str::<Config>(TEMPLATE).unwrap(), Config::default());
+        let known = toml::Table::try_from(Config::default()).unwrap();
+        assert!(unknown_keys(&toml::from_str(TEMPLATE).unwrap(), &known, "").is_empty());
+        let t: toml::Table = toml::from_str("top = 1\n[server]\nbind = \"x\"\nport = 2\n[extra]\na = 1").unwrap();
+        let mut found = unknown_keys(&t, &known, "");
+        found.sort();
+        assert_eq!(found, ["extra", "server.port", "top"]);
+    }
+
+    #[test]
+    fn load_writes_template_then_reports_bad_toml() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::load(dir.path()).unwrap();
+        assert_eq!(cfg, Config::default());
+        assert!(std::fs::read_to_string(paths::config(dir.path())).unwrap().starts_with("# AgentSuite"));
+
+        std::fs::write(paths::config(dir.path()), "[limits]\nwrites_per_minute = 5\n").unwrap();
+        let cfg = Config::load(dir.path()).unwrap();
+        assert_eq!((cfg.limits.writes_per_minute, cfg.server.bind.as_str()), (5, "127.0.0.1:7878"));
+
+        std::fs::write(paths::config(dir.path()), "[server\nbind = 1").unwrap();
+        let e = Config::load(dir.path()).unwrap_err();
+        assert!(e.contains("config.toml") && e.contains("line 1") && e.contains("fix:"), "{e}");
+        std::fs::write(paths::config(dir.path()), "[server]\nbind = 7878").unwrap();
+        let e = Config::load(dir.path()).unwrap_err();
+        assert!(e.contains("bind"), "{e}");
+    }
+}

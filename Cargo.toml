@@ -1,0 +1,55 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/core",
+  "crates/store",
+  "crates/brain",
+  "crates/mcp",
+  "crates/daemon",
+  "crates/shim",
+  "tests",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+
+[workspace.dependencies]
+agentsuite-core = { path = "crates/core" }
+agentsuite-store = { path = "crates/store" }
+agentsuite-brain = { path = "crates/brain" }
+agentsuite-mcp-server = { path = "crates/mcp" }
+
+anyhow = "1"
+axum = "0.8.9"
+base64 = "0.23"
+chrono = { version = "0.4.45", features = ["serde"] }
+criterion = "0.8"
+dirs = "7"
+fastembed = { version = "7.2", default-features = false, features = ["ort-download-binaries-rustls-tls", "hf-hub-rustls-tls"] }
+futures = "0.3"
+jsonschema = { version = "0.60", default-features = false }
+# Same exact version fastembed pins; only for the process-wide ONNX Runtime environment.
+ort = { version = "=2.0.0-rc.15", default-features = false }
+rand = "0.10"
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
+rmcp = { version = "3.6", features = ["server", "macros", "schemars", "transport-io", "transport-streamable-http-server", "transport-streamable-http-server-session"] }
+rusqlite = { version = "0.40", features = ["bundled"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlite-vec = "0.1.9"
+subtle = "2.6"
+sysinfo = "0.39"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1.54", features = ["full"] }
+toml = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

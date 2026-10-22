@@ -1,0 +1,50 @@
+//! Where the brain lives on disk. `AGENTSUITE_HOME` overrides everything (tests, portable installs).
+
+use std::path::{Path, PathBuf};
+
+/// `%APPDATA%\AgentSuite` on Windows, `~/.agentsuite` elsewhere, or `$AGENTSUITE_HOME`.
+pub fn home() -> PathBuf {
+    if let Some(h) = std::env::var_os("AGENTSUITE_HOME").filter(|h| !h.is_empty()) {
+        return PathBuf::from(h);
+    }
+    if cfg!(windows)
+        && let Some(d) = dirs::config_dir()
+    {
+        return d.join("AgentSuite");
+    }
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".agentsuite")
+}
+
+pub fn config(home: &Path) -> PathBuf {
+    home.join("config.toml")
+}
+
+pub fn db(home: &Path) -> PathBuf {
+    home.join("brain.db")
+}
+
+pub fn audit_log(home: &Path) -> PathBuf {
+    home.join("audit.log")
+}
+
+/// Bearer token the daemon requires on `/mcp`; the stdio shim reads it from here.
+pub fn token(home: &Path) -> PathBuf {
+    home.join("daemon.token")
+}
+
+/// `host:port` of the running daemon, written after it binds and removed on clean exit.
+pub fn daemon_addr(home: &Path) -> PathBuf {
+    home.join("daemon.addr")
+}
+
+pub fn snapshots(home: &Path) -> PathBuf {
+    home.join("snapshots")
+}
+
+pub fn models(home: &Path) -> PathBuf {
+    home.join("models")
+}
+
+pub fn logs(home: &Path) -> PathBuf {
+    home.join("logs")
+}

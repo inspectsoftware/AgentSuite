@@ -1,0 +1,20 @@
+[package]
+name = "agentsuite-brain"
+description = "Memory, entities, links, timeline, search and sessions: the AgentSuite service layer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agentsuite-core.workspace = true
+agentsuite-store.workspace = true
+chrono.workspace = true
+fastembed.workspace = true
+ort.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

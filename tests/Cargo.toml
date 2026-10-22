@@ -1,0 +1,27 @@
+[package]
+name = "agentsuite-tests"
+description = "End-to-end, conformance, security and performance checks for AgentSuite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+agentsuite-brain.workspace = true
+agentsuite-core.workspace = true
+agentsuite-store.workspace = true
+rmcp = { workspace = true, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+serde_json.workspace = true
+sysinfo.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true
+fastembed.workspace = true
+jsonschema.workspace = true
+reqwest.workspace = true
+
+[[bench]]
+name = "perf"
+harness = false
