@@ -5,7 +5,7 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -98,7 +98,7 @@ impl DaemonGuard {
 
     /// `daemon` on an existing home; returns once `daemon.addr` is written (the port is bound).
     pub fn start_in(daemon: &Path, home: &Path) -> Self {
-        let _ = std::fs::remove_file(home.join("daemon.addr"));
+        let _ = std::fs::remove_file(agentsuite_core::paths::daemon_addr(home));
         let mut child = spawn_daemon(daemon, home);
         let addr = wait_for_addr(home, Duration::from_secs(30), || {
             if let Ok(Some(status)) = child.try_wait() {
@@ -111,6 +111,20 @@ impl DaemonGuard {
 
     pub fn pid(&self) -> u32 {
         self.child.id()
+    }
+
+    /// Waits up to `limit` for the daemon to exit on its own (e.g. after `agentsuited stop`).
+    pub fn wait_exit(&mut self, limit: Duration) -> Option<ExitStatus> {
+        let until = Instant::now() + limit;
+        loop {
+            if let Some(status) = self.child.try_wait().expect("daemon status") {
+                return Some(status);
+            }
+            if Instant::now() >= until {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// `http://ip:port/mcp`.
@@ -154,10 +168,17 @@ pub fn spawn_daemon(daemon: &Path, home: &Path) -> Child {
         .expect("spawn agentsuited")
 }
 
+/// `agentsuited ARGS` (the debug build) for `home`, log filters cleared, ready to run.
+pub fn agentsuited(home: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new(&bins(false).daemon);
+    cmd.args(args).env("AGENTSUITE_HOME", home).env_remove("AGENTSUITE_LOG").env_remove("RUST_LOG").stdin(Stdio::null());
+    cmd
+}
+
 /// Polls `<home>/daemon.addr` until it is non-empty; `check` runs between polls (e.g. to fail
 /// fast when the process died).
 pub fn wait_for_addr(home: &Path, limit: Duration, mut check: impl FnMut()) -> String {
-    let file = home.join("daemon.addr");
+    let file = agentsuite_core::paths::daemon_addr(home);
     let until = Instant::now() + limit;
     loop {
         if let Ok(a) = std::fs::read_to_string(&file)

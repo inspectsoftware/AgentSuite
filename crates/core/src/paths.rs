@@ -37,6 +37,23 @@ pub fn daemon_addr(home: &Path) -> PathBuf {
     home.join("daemon.addr")
 }
 
+/// Locked (OS file lock) by the running daemon for its lifetime, so one daemon serves a home;
+/// `agentsuited import` takes it too, so it never swaps `brain.db` under a running daemon.
+pub fn lock(home: &Path) -> PathBuf {
+    home.join("daemon.lock")
+}
+
+/// Local clone of the brain data repo that `agentsuited sync` commits exports to.
+pub fn sync(home: &Path) -> PathBuf {
+    home.join("sync")
+}
+
+/// Repo, content hash and last event id of the last successful sync. Kept outside `brain.db`,
+/// so a sync that only pushes never writes the database of a running daemon.
+pub fn sync_state(home: &Path) -> PathBuf {
+    home.join("sync-state.json")
+}
+
 pub fn snapshots(home: &Path) -> PathBuf {
     home.join("snapshots")
 }

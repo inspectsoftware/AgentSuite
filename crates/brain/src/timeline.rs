@@ -51,6 +51,7 @@ pub(crate) struct Timeline {
     /// Event types, e.g. ["memory.created","decision.made"]; tool.called only when listed.
     pub types: Option<Vec<String>>,
     /// Default 10, max 50.
+    #[schemars(range(min = 1, max = 50))]
     pub limit: Option<u32>,
     /// next_cursor from the previous page.
     pub cursor: Option<String>,

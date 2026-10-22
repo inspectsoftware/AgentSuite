@@ -12,7 +12,8 @@ mapping is 1:1 and docs show both forms.
 **Ids are short typed rowids: `m42`, `e7`, `l3`, `t9`, `s5`.**
 ULIDs/UUIDs cost 10–20 tokens each and models copy them often. A one-letter prefix makes every
 id self-describing so `brain_get` takes any of them. AUTOINCREMENT prevents id reuse after purges.
-Cost: ids are not globally unique across brains (no sync is planned).
+Cost: ids are not globally unique across brains (sync moves one brain between devices; it never
+merges two).
 
 **One choke point: `Brain::call(ctx, tool, json)`.**
 Scope checks, rate limits, provenance, audit and timeline live there, so the Phase 2 REST
@@ -57,8 +58,9 @@ The spec requires approval for deleting more than 5 items; approvals arrive with
 (Phase 3). Until then the cap is enforced and the error says so. `restore: true` undoes a forget.
 
 **`next[]` from `session_end` is stored on the session, not as memories.**
-Next steps are work items, which become tasks in Phase 2. Until then the briefing shows the
-latest sessions' next steps under "Left for you".
+Next steps are work items, which become tasks in Phase 2. Until then the briefing shows, under
+"Left for you", each project's newest `next[]`, which replaces that project's earlier ones, so
+finished steps drop out instead of repeating in every briefing.
 
 **Digests are built mechanically.**
 The daemon has no LLM. Daily and auto-close digests list sessions, summaries, memories created
@@ -103,8 +105,9 @@ The vector arm still sees the whole query.
 **Vector hits with cosine ≤ 0 do not count.** Otherwise unrelated rows fill the results in
 `hash`/offline mode.
 
-**Dedupe merges only within the same trust class.** Untrusted text can never overwrite an
-agent's or the human's memory by being similar to it.
+**Dedupe merges only within the same trust class and the same entity.** Untrusted text can
+never overwrite an agent's or the human's memory by being similar to it, and a near-identical
+fact about another project (its test command, say) never overwrites that project's memory.
 
 **Untrusted titles never travel outside a wrapper.** Timeline summaries and entity pages show
 `[untrusted]`; the briefing and prompts leave such memories out. Only `brain_search` and
@@ -141,3 +144,101 @@ text mixes a 440-word domain vocabulary (mildly skewed: the commonest content wo
 of memories) with long-tail tokens (35k distinct terms in all). A first version drew every word
 from the 440 words, putting "build" in 83% of memories; that is what exposed the cost of
 high-frequency terms above.
+
+## 2026-10-22 — Device migration, from building it
+
+**One daemon per home, by an OS file lock.** `agentsuited` takes `daemon.lock`
+(`File::try_lock`) before anything else and keeps it until its process exits, so a background
+thread finishing a write can never race an import that `agentsuited stop` let through. The
+busy-port probe stays for a daemon of another home on the same port.
+
+**`stop` is an HTTP call, not a signal.** `POST /shutdown` behind the `/mcp` guard (token,
+Host, Origin) runs the same graceful shutdown as Ctrl+C on every OS; Windows has no SIGTERM
+for a detached process. `stop` then waits for the lock, which is the real "it is gone".
+
+**The content hash is a hash of a `sha256sum` listing.** Hashing the concatenated files
+would let a row move between tables without changing the hash. The listing form is also
+checkable by hand with `sha256sum` in the table order.
+
+**Sync state lives in `sync-state.json`, not in `brain.db`,** so a sync that only pushes never
+writes the database under a running daemon, and an import cannot carry another device's state.
+
+**Sync commits carry `.gitattributes` `* -text`.** Git for Windows enables `core.autocrlf`
+system-wide; without this a Windows checkout rewrote the JSONL line endings and every import
+failed its hash check. The test runs git with `autocrlf = true` for that reason.
+
+**Before pulling, the sync clone is reset to its upstream; without one it is cloned again.**
+The clone only ever holds exports. A failed push left a local commit that a later sync would
+have read as the repo's brain (a false "both changed"); a failed first push left a clone with
+no upstream. Both are regenerated from `brain.db`, so throwing them away loses nothing.
+
+**Sync commits as `AgentSuite <agentsuite@localhost>` when git has no identity.** A fresh
+device often has none, and these are machine commits; a configured identity is used as is.
+
+**Import recovers AUTOINCREMENT high-water marks from the timeline.** `sqlite_sequence` is a
+SQLite internal and is not exported, so after an import a new memory could take the id of one
+purged earlier that old events still name. Every creation is in `events.item_id`, so import
+sets each sequence to the highest id the table or the timeline has seen.
+
+**The CLI stays hand-parsed.** Four subcommands and five flags do not justify an argument
+parser crate; misplaced flags are rejected by name.
+
+## 2026-10-22 — From the Phase 1 review
+
+**Dedupe merges only near-identical text (cosine ≥ 0.97); 0.90–0.97 is reported, not merged.**
+bge-small scores different facts ("the staging database is reset on Sunday" vs "the production
+database ...", Alice vs Bob) at 0.93, as high as real paraphrases, and the old 0.92 threshold
+silently replaced the first fact. Rewordings of one fact measured 0.96–0.99; from 0.97 they still
+merge. A new
+memory within 0.90 of others is kept, and the reply lists them under `similar` with the calls
+that merge by hand: a duplicate costs a little noise, a wrong merge loses a fact.
+
+**What the daemon does on its own is not a change for sync.** A device left running closes
+idle sessions, writes digests and purges, which changed its export hash, so every switch
+looked like "both changed". `sync-state.json` keeps the highest event id at the last sync;
+sync counts only later events an agent caused (not `tool.called`, `session.started`,
+`digest.created` or the end of an auto-closed session). The events table is append-only and
+every agent write logs one, so this misses nothing an agent did; diffing two exports would cost
+an export of the old commit per sync.
+
+**Sync refuses to push while the daemon runs with sessions open.** The push would carry those
+sessions half-done, and how they end (summary, learned, next) would stay on this device. With
+no daemon running they are crash leftovers and the push goes ahead. Requiring a stopped daemon
+for every sync would also cover a session opened mid-push, but pushing works beside a running
+daemon (the export reads one consistent transaction), and only an import must replace the file.
+
+**Import keeps the vectors of rows it leaves unchanged.** Rebuilding all vectors after every
+import took ~40 min of all-core embedding at 100k memories with bge. The old brain's vectors
+are copied for memories and entities whose embedded text is unchanged (one pass over vec0's
+chunk tables, 3–4 s at 100k); the backfill embeds the rest.
+
+**Pre-import snapshots are pruned like the daily ones.** Each is a full copy of the brain and
+every sync that imports writes one; kept forever they would grow without bound.
+`snapshot_keep_days` covers both.
+
+**The shim does not restart the daemon under a live session.** After `agentsuited stop` an
+open client's next request used to autostart a new daemon, which took the home lock that the
+`import` or `sync` the user stopped it for needed, and could not serve the old MCP session
+anyway. A refused connection or a 404 while holding a session now ends the session in the
+shim, which answers with a teaching error until the client restarts and sends `initialize`.
+
+**A starting daemon waits for a lock held without `daemon.addr`.** That is an import or sync
+(seconds) or a daemon still opening the brain. Exiting at once made the shim report a failed
+start and remember it; waiting up to 60 s lets the next MCP client simply work afterwards.
+
+## 2026-10-22 — Connecting as an agent
+
+**Weighted reciprocal rank fusion.** Using the suite through the shim with the real bge model,
+"which port does the background service use?" ranked a tool-naming decision above the memory
+holding the port, because that decision shares the word "use" and plain RRF gives any arm's
+rank 1 the same credit. bge itself ranked the port memories first (0.57/0.53 vs 0.47). Keyword
+credit is now scaled by query-term coverage and vector credit by relative similarity. Still RRF,
+as the spec asks, but it no longer discards how good a match is.
+
+**Search results drop a title that repeats the snippet.** Most titles are derived from the
+text, so title and snippet carried the same words twice (~30% of a typical response).
+
+**Searches wait up to 1.5 s for a model that is loading from the local cache.** The shim
+starts the daemon on the first MCP connection, and a model load from cache takes ~200 ms, so
+an agent's first searches landed in keyword-only mode. During a first-run download (no cache)
+searches do not wait.

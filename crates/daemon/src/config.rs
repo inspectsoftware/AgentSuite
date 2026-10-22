@@ -13,6 +13,7 @@ pub struct Config {
     pub embedding: Embedding,
     pub limits: Limits,
     pub maintenance: Maintenance,
+    pub sync: SyncRepo,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -41,6 +42,13 @@ pub struct Maintenance {
     pub snapshot_keep_days: u32,
     pub soft_delete_days: u32,
     pub session_idle_minutes: u32,
+}
+
+/// `[sync]`: the private git repo `agentsuited sync` moves the brain through ("" = none yet).
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyncRepo {
+    pub repo: String,
 }
 
 impl Default for Server {
@@ -96,12 +104,17 @@ writes_per_minute = 60
 forgets_per_session = 5
 
 [maintenance]
-# Days to keep daily snapshots of brain.db.
+# Days to keep snapshots of brain.db (daily ones and the pre-import ones).
 snapshot_keep_days = 30
 # Days before forgotten items are purged for good.
 soft_delete_days = 30
 # Open sessions idle this many minutes are closed with a digest.
 session_idle_minutes = 120
+
+# [sync]
+# Private git repo that `agentsuited sync` moves the brain through between devices.
+# `agentsuited sync --repo URL` adds this section for you.
+# repo = "https://github.com/YOU/AgentSuite-brain"
 "#;
 
 impl Config {
@@ -141,6 +154,21 @@ impl Config {
             session_idle_minutes: self.maintenance.session_idle_minutes,
         }
     }
+}
+
+/// Appends `[sync] repo = "<repo>"` to `config.toml` when the file has no `[sync]` table yet,
+/// leaving everything else (comments included) as it was. Returns whether it wrote.
+pub fn save_sync_repo(home: &Path, repo: &str) -> Result<bool, String> {
+    let path = paths::config(home);
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let table: toml::Table = toml::from_str(&text).map_err(|e| format!("invalid {}: {e}", path.display()))?;
+    if table.contains_key("sync") {
+        return Ok(false);
+    }
+    let sep = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+    let text = format!("{text}{sep}\n[sync]\nrepo = {}\n", toml::Value::from(repo));
+    std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(true)
 }
 
 /// Dotted paths of keys in `t` that `known` (the serialized defaults) does not have.
@@ -189,5 +217,27 @@ mod tests {
         std::fs::write(paths::config(dir.path()), "[server]\nbind = 7878").unwrap();
         let e = Config::load(dir.path()).unwrap_err();
         assert!(e.contains("bind"), "{e}");
+    }
+
+    #[test]
+    fn sync_repo_is_appended_once_keeping_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        Config::load(dir.path()).unwrap();
+        let repo = r"C:\Users\me\brain.git";
+        assert!(save_sync_repo(dir.path(), repo).unwrap());
+        let text = std::fs::read_to_string(paths::config(dir.path())).unwrap();
+        assert!(text.starts_with(TEMPLATE), "{text}");
+        assert_eq!(Config::load(dir.path()).unwrap().sync.repo, repo);
+        assert!(!save_sync_repo(dir.path(), "https://example.com/other.git").unwrap(), "an existing [sync] is left alone");
+        assert_eq!(Config::load(dir.path()).unwrap().sync.repo, repo);
+
+        // No trailing newline; a hand-written [sync] without a repo also counts as present.
+        std::fs::write(paths::config(dir.path()), "# mine\n[server]\nbind = \"127.0.0.1:1\"").unwrap();
+        assert!(save_sync_repo(dir.path(), "https://github.com/me/brain").unwrap());
+        let cfg = Config::load(dir.path()).unwrap();
+        assert_eq!((cfg.sync.repo.as_str(), cfg.server.bind.as_str()), ("https://github.com/me/brain", "127.0.0.1:1"));
+        assert!(std::fs::read_to_string(paths::config(dir.path())).unwrap().starts_with("# mine\n"));
+        std::fs::write(paths::config(dir.path()), "[sync]\n").unwrap();
+        assert!(!save_sync_repo(dir.path(), "x").unwrap());
     }
 }

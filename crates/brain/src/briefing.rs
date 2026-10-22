@@ -34,12 +34,13 @@ impl Brain {
             };
             out += &mode;
             core(c, &mut out, 1500)?;
-            if let Some(p) = ctx.project_id {
-                project(c, &mut out, p, 1000)?;
-            }
+            let listed = match ctx.project_id {
+                Some(p) => project(c, &mut out, p, 1000)?,
+                None => Vec::new(),
+            };
             active_projects(c, &mut out, ctx.project_id, 700)?;
-            recent(c, &mut out, ctx.session_id, 1200)?;
-            left_for_you(c, &mut out, None, 800)?;
+            recent(c, &mut out, ctx.session_id, &listed, 1200)?;
+            left_for_you(c, &mut out, ctx.project_id, false, 800)?;
             out += HOW_TO;
             Ok(cap(out, BRIEFING_MAX))
         })
@@ -80,7 +81,7 @@ impl Brain {
                 self.0.store.read(|c| {
                     let (id, name) = util::resolve_entity(c, p)?;
                     let mut out = format!("Resume work on project {name} (e{id}).\n\n{}", entity_page(c, id)?);
-                    left_for_you(c, &mut out, Some(id), 1000)?;
+                    left_for_you(c, &mut out, Some(id), true, 1000)?;
                     out += &format!(
                         "\nWhat to do:
 1. If you have no session yet: session_start({{\"agent_name\":\"<your name>\",\"model\":\"<model id>\",\"project\":\"e{id}\"}}).
@@ -140,8 +141,8 @@ Example: {END_EXAMPLE}\n"
 }
 
 /// Appends `## title` and as many `lines` as fit in `budget` bytes; if any of `total` are left
-/// out, ends with `(+N more: <call>)`.
-fn section(out: &mut String, title: &str, lines: &[String], total: usize, budget: usize, more: &str) {
+/// out, ends with `(+N more: <call>)`. Returns how many lines it showed.
+fn section(out: &mut String, title: &str, lines: &[String], total: usize, budget: usize, more: &str) -> usize {
     let mut s = format!("\n## {title}\n");
     let reserve = more.len() + 24;
     let mut shown = 0;
@@ -157,6 +158,7 @@ fn section(out: &mut String, title: &str, lines: &[String], total: usize, budget
         s += &format!("(+{} more: {more})\n", total - shown);
     }
     out.push_str(&s);
+    shown
 }
 
 /// Final guard: cuts at a line break so the text never exceeds `max` bytes.
@@ -175,7 +177,7 @@ fn cap(mut s: String, max: usize) -> String {
 }
 
 /// Rows of `(line, total)` where the query yields a line and `count(*) OVER ()`.
-fn lines(c: &Connection, sql: &str, args: impl rusqlite::Params, f: impl Fn(&rusqlite::Row) -> rusqlite::Result<String>) -> Result<(Vec<String>, usize)> {
+fn lines(c: &Connection, sql: &str, args: impl rusqlite::Params, mut f: impl FnMut(&rusqlite::Row) -> rusqlite::Result<String>) -> Result<(Vec<String>, usize)> {
     let mut st = c.prepare_cached(sql).map_err(db_err)?;
     let mut total = 0usize;
     let rows: Vec<String> = st
@@ -208,21 +210,29 @@ fn core(c: &Connection, out: &mut String, budget: usize) -> Result<()> {
     Ok(())
 }
 
-fn project(c: &Connection, out: &mut String, id: i64, budget: usize) -> Result<()> {
+/// The focused project's status, summary and top memories. Returns the ids (`m7`) of the
+/// memories it showed.
+fn project(c: &Connection, out: &mut String, id: i64, budget: usize) -> Result<Vec<String>> {
     let row: Option<(String, String, Option<String>)> = c
         .query_row("SELECT name, summary, status FROM entities WHERE id = ?1 AND deleted_at IS NULL", [id], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .optional()
         .map_err(db_err)?;
-    let Some((name, summary, status)) = row else { return Ok(()) };
+    let Some((name, summary, status)) = row else { return Ok(Vec::new()) };
+    let mut ids = Vec::new();
     let (mut list, total) = lines(
         c,
         "SELECT id, kind, title, count(*) OVER () AS total FROM memories
          WHERE entity_id = ?1 AND deleted_at IS NULL AND source <> 'untrusted' AND review IS NULL AND kind <> 'digest'
          ORDER BY importance DESC, updated_at DESC LIMIT 12",
         [id],
-        |r| Ok(format!("- m{} {} ({})", r.get::<_, i64>(0)?, line(&r.get::<_, String>(2)?, 100), r.get::<_, String>(1)?)),
+        |r| {
+            let m = format!("m{}", r.get::<_, i64>(0)?);
+            let l = format!("- {m} {} ({})", line(&r.get::<_, String>(2)?, 100), r.get::<_, String>(1)?);
+            ids.push(m);
+            Ok(l)
+        },
     )?;
     let mut head = Vec::new();
     if let Some(s) = status.filter(|s| !s.is_empty()) {
@@ -233,8 +243,9 @@ fn project(c: &Connection, out: &mut String, id: i64, budget: usize) -> Result<(
     }
     let n = head.len();
     head.append(&mut list);
-    section(out, &format!("Project: {name} (e{id})"), &head, total + n, budget, &format!(r#"brain_search({{"query":"...","entity":"e{id}"}})"#));
-    Ok(())
+    let shown = section(out, &format!("Project: {name} (e{id})"), &head, total + n, budget, &format!(r#"brain_search({{"query":"...","entity":"e{id}"}})"#));
+    ids.truncate(shown.saturating_sub(n));
+    Ok(ids)
 }
 
 fn active_projects(c: &Connection, out: &mut String, current: Option<i64>, budget: usize) -> Result<()> {
@@ -267,14 +278,15 @@ fn event_line(ts: &str, agent: Option<String>, summary: &str) -> String {
     format!("- {when} {}: {summary}", agent.unwrap_or_else(|| "system".into()))
 }
 
-fn recent(c: &Connection, out: &mut String, session: Option<i64>, budget: usize) -> Result<()> {
-    let mut st = c
-        .prepare_cached(
-            "SELECT id, ts, agent_id, summary FROM events WHERE type <> 'tool.called' AND (?1 IS NULL OR session_id IS NOT ?1) ORDER BY id DESC LIMIT 10",
-        )
-        .map_err(db_err)?;
+/// The last 10 events, except `tool.called`, the caller's own session, and the creation of
+/// memories the Project section already lists (`listed`), which would only repeat it.
+fn recent(c: &Connection, out: &mut String, session: Option<i64>, listed: &[String], budget: usize) -> Result<()> {
+    const SKIP: &str = "type <> 'tool.called' AND (?1 IS NULL OR session_id IS NOT ?1)
+        AND NOT (type IN ('memory.created', 'decision.made') AND coalesce(item_id, '') IN (SELECT value FROM json_each(?2)))";
+    let listed = serde_json::to_string(listed)?;
+    let mut st = c.prepare_cached(&format!("SELECT id, ts, agent_id, summary FROM events WHERE {SKIP} ORDER BY id DESC LIMIT 10")).map_err(db_err)?;
     let rows: Vec<(i64, String)> = st
-        .query_map([session], |r| Ok((r.get(0)?, event_line(&r.get::<_, String>(1)?, r.get(2)?, &r.get::<_, String>(3)?))))
+        .query_map(params![session, listed], |r| Ok((r.get(0)?, event_line(&r.get::<_, String>(1)?, r.get(2)?, &r.get::<_, String>(3)?))))
         .map_err(db_err)?
         .collect::<rusqlite::Result<_>>()
         .map_err(db_err)?;
@@ -282,8 +294,8 @@ fn recent(c: &Connection, out: &mut String, session: Option<i64>, budget: usize)
     // Bounded count: exact up to 10k older events, which is all "+N more" needs.
     let older: i64 = c
         .query_row(
-            "SELECT count(*) FROM (SELECT 1 FROM events WHERE id < ?1 AND type <> 'tool.called' AND (?2 IS NULL OR session_id IS NOT ?2) LIMIT 10000)",
-            params![oldest, session],
+            &format!("SELECT count(*) FROM (SELECT 1 FROM events WHERE id < ?3 AND {SKIP} LIMIT 10000)"),
+            params![session, listed, oldest],
             |r| r.get(0),
         )
         .map_err(db_err)?;
@@ -293,24 +305,36 @@ fn recent(c: &Connection, out: &mut String, session: Option<i64>, budget: usize)
     Ok(())
 }
 
-/// Next steps left by the most recently ended sessions (optionally of one project).
-fn left_for_you(c: &Connection, out: &mut String, project: Option<i64>, budget: usize) -> Result<()> {
+/// The current handoff of each project: the `next` list of its most recently ended session
+/// that left one (a newer list replaces older ones, so finished steps drop out). Sessions
+/// without a project each count on their own. `focus` comes first; with `only`, it is the only
+/// project shown.
+// ponytail: looks at the 200 latest handoffs only (grouping all of them cost 26 ms at 20k
+// sessions); a project idle for longer drops out of the briefing but keeps its resume-project.
+fn left_for_you(c: &Connection, out: &mut String, focus: Option<i64>, only: bool, budget: usize) -> Result<()> {
     let mut st = c
         .prepare_cached(
-            "SELECT id, agent_id, ended_at, next FROM sessions
-             WHERE ended_at IS NOT NULL AND next IS NOT NULL AND next <> '[]' AND (?1 IS NULL OR project_id = ?1)
-             ORDER BY ended_at DESC LIMIT 8",
+            "SELECT s.id, s.agent_id, s.ended_at, s.next, e.name FROM (
+               SELECT id, agent_id, ended_at, next, project_id,
+                      row_number() OVER (PARTITION BY coalesce(project_id, -id) ORDER BY ended_at DESC, id DESC) AS nth
+               FROM (SELECT id, agent_id, ended_at, next, project_id FROM sessions
+                     WHERE ended_at IS NOT NULL AND next IS NOT NULL AND next <> '[]' AND (NOT ?2 OR project_id = ?1)
+                     ORDER BY ended_at DESC LIMIT 200)
+             ) s LEFT JOIN entities e ON e.id = s.project_id
+             WHERE s.nth = 1
+             ORDER BY coalesce(s.project_id = ?1, 0) DESC, s.ended_at DESC LIMIT 8",
         )
         .map_err(db_err)?;
-    let rows: Vec<(i64, String, String, String)> = st
-        .query_map([project], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+    let rows: Vec<(i64, String, String, String, Option<String>)> = st
+        .query_map(params![focus, only], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
         .map_err(db_err)?
         .collect::<rusqlite::Result<_>>()
         .map_err(db_err)?;
     let mut all = Vec::new();
-    for (sid, agent, ended, next) in rows {
+    for (sid, agent, ended, next, project) in rows {
+        let project = project.map(|p| format!("{} · ", line(&p, 60))).unwrap_or_default();
         for step in serde_json::from_str::<Vec<String>>(&next).unwrap_or_default() {
-            all.push(format!("- {} (s{sid} {agent}, {})", line(&step, 200), ended.get(5..10).unwrap_or(&ended)));
+            all.push(format!("- {} ({project}s{sid} {agent}, {})", line(&step, 200), ended.get(5..10).unwrap_or(&ended)));
         }
     }
     if all.is_empty() {

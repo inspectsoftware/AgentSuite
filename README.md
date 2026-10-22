@@ -15,6 +15,7 @@ connectors come in later phases; see [AGENTSUITE.md](AGENTSUITE.md).
   development with C++") on Windows, Xcode Command Line Tools on macOS, `gcc` or `clang` on Linux.
 - Internet access for the first build (crates and the ONNX Runtime library) and for the first
   daemon start (the ~35 MB embedding model, downloaded once). After that everything runs offline.
+- Git, only for `agentsuited sync` (moving the brain between devices).
 
 ## Build and install
 
@@ -41,6 +42,20 @@ curl http://127.0.0.1:7878/health        # {"service":"agentsuited","embedder":"
 The first start writes `config.toml` and `daemon.token` and begins the model download in the
 background; search runs in keyword mode (and says so) until the model is ready a few seconds
 later.
+
+## Stopping the daemon
+
+```sh
+agentsuited stop
+```
+
+It asks the daemon of your data folder to shut down (open sessions are closed with a digest)
+and waits up to 10 s until it has. If none is running it says so and exits 0. MCP clients that
+were connected lose their session: their AgentSuite tools answer `the MCP session ended` until
+you restart the client, which starts the daemon again (so restart them after an `import` or
+`sync` has finished). A newly started MCP client also starts it. One daemon serves one data
+folder: starting a second one prints `agentsuited is already running for this home (ADDR)` and
+exits.
 
 ## Connect Claude Desktop
 
@@ -82,6 +97,13 @@ claude mcp add --scope user --transport http agentsuite http://127.0.0.1:7878/mc
   --header "Authorization: Bearer $(cat ~/.agentsuite/daemon.token)"
 ```
 
+On Windows the data folder is `%APPDATA%\AgentSuite`. In PowerShell:
+
+```powershell
+claude mcp add --scope user --transport http agentsuite http://127.0.0.1:7878/mcp `
+  --header "Authorization: Bearer $(Get-Content $env:APPDATA\AgentSuite\daemon.token)"
+```
+
 Requests must use the host `127.0.0.1` or `localhost`, and browsers are refused (no `Origin`
 other than the daemon's own), so web pages cannot reach your brain. Clients that only speak
 stdio use `agentsuite-mcp`, which also takes `--url` and `--token`.
@@ -94,7 +116,7 @@ stdio use `agentsuite-mcp`, which also takes `--url` and `--token`.
 | `session_end` | Summary, learned facts, decisions and next steps before leaving |
 | `brain_search` | Hybrid keyword + semantic search over memories and entities |
 | `brain_get` | Full item by id (`m42`, `e7`, `l3`, `t9`, `s5`), with links and history |
-| `brain_remember` | Create or update a memory; near-duplicates are merged |
+| `brain_remember` | Create or update a memory; near-identical text is merged, similar memories are named in the reply |
 | `brain_link` | Create or update entities (projects, people, topics, ...) and links |
 | `brain_forget` | Soft delete with a reason (5 per session), or restore |
 | `timeline_query` | What happened, by time, agent, entity, session or type |
@@ -115,13 +137,99 @@ Arguments, examples, resources (`agentsuite://briefing`, `profile`, `project/{id
 | `config.toml` | Settings, written with comments on first start |
 | `daemon.token` | Bearer token for `/mcp` |
 | `daemon.addr` | Address of the running daemon |
+| `daemon.lock` | Locked by the running daemon (one daemon per data folder) |
 | `audit.log` | One JSON line per tool call (secrets redacted) |
-| `snapshots/` | Daily copies of `brain.db`, kept 30 days |
+| `snapshots/` | Daily copies of `brain.db` and the `pre-import-*.db` copies an import replaced, kept 30 days |
 | `models/` | Embedding model cache |
 | `logs/agentsuited.log` | Daemon output when the shim started it |
+| `sync/`, `sync-state.json` | Clone of your data repo and the state of the last `agentsuited sync` |
 
-Back up by copying the folder while the daemon is stopped, or take the latest file in
-`snapshots/`.
+Back up by copying the folder while the daemon is stopped, by `agentsuited export DIR`, or by
+taking the latest file in `snapshots/`.
+
+## Moving to a new device
+
+The code and the brain travel separately. The code is this repo; the brain goes to a second
+**private** repo that holds only exports of it (for example `YOU/AgentSuite-brain`, created
+empty on GitHub). Personal memory never goes into the code repo.
+
+### Set up a new device
+
+Install Rust (<https://rustup.rs>) and a C compiler (see Requirements), clone your code repo
+and run the setup script. It installs `agentsuited` and `agentsuite-mcp`; the switches add
+AgentSuite to Claude Desktop and Claude Code and pull your brain. Running it again is safe.
+
+Windows (PowerShell):
+
+```powershell
+git clone https://github.com/YOU/AgentSuite.git; cd AgentSuite
+powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -ClaudeDesktop -ClaudeCode -BrainRepo https://github.com/YOU/AgentSuite-brain
+```
+
+macOS and Linux:
+
+```sh
+git clone https://github.com/YOU/AgentSuite.git && cd AgentSuite
+bash scripts/setup.sh --claude-desktop --claude-code --brain-repo https://github.com/YOU/AgentSuite-brain
+```
+
+- `-ClaudeDesktop` / `--claude-desktop` adds `agentsuite` (full path to `agentsuite-mcp`) to
+  `claude_desktop_config.json`, creating it if needed and backing it up first; other servers
+  stay. On Windows this includes the Microsoft Store build's copy under
+  `%LOCALAPPDATA%\Packages\Claude_*`. Restart Claude Desktop afterwards.
+- `-ClaudeCode` / `--claude-code` runs `claude mcp add --scope user agentsuite -- agentsuite-mcp`
+  unless it is already registered.
+- `-BrainRepo URL` / `--brain-repo URL` runs `agentsuited sync --repo URL`.
+
+### Sync through your data repo
+
+```sh
+agentsuited sync --repo https://github.com/YOU/AgentSuite-brain   # first time; saved in config.toml
+agentsuited sync                                                  # from then on
+```
+
+Sync uses your `git` and its credentials (for GitHub: `gh auth login` or Git Credential
+Manager). It exports the brain, compares it with the repo's copy and with what the last sync
+saw, and then:
+
+| This brain | Data repo | `agentsuited sync` |
+| --- | --- | --- |
+| changed | unchanged or empty | commits the export and pushes it (while the daemon runs, only with no session open) |
+| unchanged or empty | changed | imports the repo's brain (needs `agentsuited stop` first) |
+| changed | changed | stops and lists what changed here; `--prefer local` pushes this brain on top (the other stays in git history, and sync prints how to get it back), `--prefer remote` imports the repo's after a snapshot of this one |
+
+What the daemon does on its own (closing idle sessions with a digest, daily digests, purging
+forgotten items) does not count as a change here, so a device that was only left running
+imports the repo's brain instead of refusing as if both had changed. The repo URL is saved in `config.toml` once the
+clone works, so a mistyped one is never saved.
+
+Sync moves one brain between devices; it does not merge two (ids would collide). Use one device
+at a time and sync when you switch:
+
+1. Old device: end your agents' sessions (or quit their MCP clients, or run `agentsuited stop`),
+   then `agentsuited sync` (pushes). It refuses while the daemon runs with a session open, and
+   names the sessions.
+2. New device: `agentsuited stop`, then `agentsuited sync` (imports), then restart your MCP
+   clients. The next one starts the daemon, which embeds what this device did not already have
+   (vectors are not exported; those of memories the import left unchanged are kept).
+
+### By hand
+
+Any folder works: a USB stick, a network share, a cloud drive.
+
+```sh
+agentsuited export D:/brain-export     # old device; fine while the daemon runs
+agentsuited stop                       # new device
+agentsuited import D:/brain-export     # add --yes to replace a brain that has memories
+```
+
+`D:/brain-export` is a USB stick on Windows; forward slashes work there in every shell (Git Bash
+drops an unquoted `\`). On macOS it would be something like `/Volumes/USB/brain-export`.
+
+An export is `brain/<table>.jsonl` (one JSON object per row: memories, entities, links,
+sessions, the timeline, versions, agents) plus `brain/manifest.json` with row counts and a
+content hash. Import refuses an export whose files do not match the hash, keeps every id, and
+saves the brain it replaces as `snapshots/pre-import-<time>.db` (kept like the daily snapshots).
 
 ## Configuration
 
@@ -134,9 +242,10 @@ Back up by copying the folder while the daemon is stopped, or take the latest fi
 | `embedding.idle_unload_secs` | `600` | Unload the model after this long unused (keeps idle RAM low) |
 | `limits.writes_per_minute` | `60` | Write calls per session per minute |
 | `limits.forgets_per_session` | `5` | Items one session may forget |
-| `maintenance.snapshot_keep_days` | `30` | Days of daily snapshots to keep |
+| `maintenance.snapshot_keep_days` | `30` | Days of snapshots (daily and pre-import) to keep |
 | `maintenance.soft_delete_days` | `30` | Days before forgotten items are purged |
 | `maintenance.session_idle_minutes` | `120` | Idle sessions are closed with a digest after this |
+| `sync.repo` | (none) | Private data repo for `agentsuited sync`; `sync --repo URL` sets it |
 
 Environment: `AGENTSUITE_HOME` (data folder), `AGENTSUITE_LOG` (log filter, e.g. `debug`),
 `AGENTSUITE_TOKEN` (shim token override), `AGENTSUITE_DAEMON_BIN` (daemon the shim starts).

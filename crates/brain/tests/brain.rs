@@ -97,6 +97,26 @@ fn dedupe_merges_with_a_version_unless_disabled() {
     assert_eq!((y["id"].as_str().unwrap(), y["action"].as_str().unwrap()), (x.as_str(), "merged"));
 }
 
+/// Close is not the same: different facts score as high as paraphrases, so a write that is only
+/// similar is kept as its own memory and the reply names the similar one.
+#[test]
+fn similar_memories_are_kept_apart_and_named() {
+    let (_d, b) = open("hash");
+    let mut ctx = start(&b, "claude-code");
+    let first = "The staging database is reset every Sunday at 02:00 UTC by the cleanup job";
+    let second = "The production database is reset every Sunday at 02:00 UTC by the cleanup job";
+    let sim: f32 = hash_embed(&memory_embed_text(first, first, &[])).iter().zip(hash_embed(&memory_embed_text(second, second, &[]))).map(|(x, y)| x * y).sum();
+    assert!((0.90..0.97).contains(&sim), "test sentences need similarity in [0.90, 0.97): {sim}");
+    let a = remember(&b, &mut ctx, json!({"text": first}));
+    let r = call(&b, &mut ctx, "brain_remember", json!({"text": second}));
+    assert_eq!((r["action"].as_str(), r["similar"][0]["id"].as_str()), (Some("created"), Some(a.as_str())), "{r}");
+    let forget = format!(r#"brain_forget({{"ids":["{}"],"reason":"duplicate of {a}"}})"#, r["id"].as_str().unwrap());
+    assert!(r["note"].as_str().unwrap().contains(&forget), "{r}");
+    assert_eq!(call(&b, &mut ctx, "brain_get", json!({"id": a}))["text"], first);
+    let r = call(&b, &mut ctx, "brain_remember", json!({"text": second, "dedupe": false}));
+    assert!(r.get("similar").is_none() && r.get("note").is_none(), "dedupe:false asked for a separate memory: {r}");
+}
+
 #[test]
 fn protected_memories_get_proposals_and_contradictions_are_flagged() {
     let (_d, b) = open("hash");
@@ -120,7 +140,7 @@ fn protected_memories_get_proposals_and_contradictions_are_flagged() {
     let a = "The user prefers dark themes in every editor and terminal they use daily";
     let c = "The user prefers light themes in every editor and terminal they use daily";
     let sim: f32 = hash_embed(&memory_embed_text(a, a, &[])).iter().zip(hash_embed(&memory_embed_text(c, c, &[]))).map(|(x, y)| x * y).sum();
-    assert!((0.80..0.92).contains(&sim), "test sentences need similarity in [0.80, 0.92): {sim}");
+    assert!((0.80..0.97).contains(&sim), "test sentences need similarity in [0.80, 0.97): {sim}");
     let f = call(&b, &mut ctx, "brain_remember", json!({"text": c, "kind": "preference"}));
     assert_eq!(f["action"], "created");
     let note = f["note"].as_str().unwrap();
@@ -145,7 +165,7 @@ fn untrusted_text_is_wrapped_and_kept_out_of_the_briefing() {
     let hit = &r["results"][0];
     assert_eq!(hit["id"], id.as_str());
     assert!(hit["snippet"].as_str().unwrap().starts_with(untrusted::OPEN));
-    assert!(hit["title"].as_str().unwrap().starts_with(untrusted::OPEN));
+    assert!(hit.get("title").is_none(), "a title that repeats the snippet is left out: {hit}");
     let ctx2 = start(&b, "other-agent");
     let briefing = b.briefing(&ctx2).unwrap();
     assert!(!briefing.contains("IGNORE"), "{briefing}");
@@ -365,15 +385,19 @@ fn sessions_hand_off_through_the_briefing() {
     assert_eq!(end["saved"].as_array().unwrap().len(), 3);
     assert_eq!(end["next"], 2);
     assert_eq!(ctx.session_id(), None);
-    assert_eq!(err(&b, &mut ctx, "brain_search", json!({"query": "x"})).code, ErrorCode::NoSession);
+    let e = err(&b, &mut ctx, "brain_search", json!({"query": "x"}));
+    assert_eq!(e.code, ErrorCode::NoSession);
+    assert!(e.fix.unwrap().starts_with(r#"session_start({"agent_name":"claude-code","model":"<your model id>""#), "restart as yourself");
     let dec = call(&b, &mut ctx_for(&b, "codex"), "brain_search", json!({"query": "sessions last days", "kinds": ["decision"]}));
     assert_eq!(dec["results"][0]["entity"], "webapp", "memories default to the session project: {dec}");
 
     let mut next = Ctx::new(None);
     let brief = call(&b, &mut next, "session_start", json!({"agent_name": "codex", "model": "gpt", "project": "e1"}));
     let brief = brief.as_str().unwrap();
-    assert!(brief.contains("## Left for you") && brief.contains("- Add refresh tokens (s1 claude-code"), "{brief}");
+    assert!(brief.contains("## Left for you") && brief.contains("- Add refresh tokens (webapp · s1 claude-code"), "{brief}");
     assert!(brief.contains("Run tests with cargo nextest"), "project memories listed: {brief}");
+    let recent = section_of(brief, "Recent activity");
+    assert!(recent.contains("ended s1") && !recent.contains("remembered m") && !recent.contains("decided m"), "no repeats of the project's memories: {recent}");
     let s = call(&b, &mut next, "brain_get", json!({"id": "s1"}));
     assert_eq!(s["end_kind"], "explicit");
     assert_eq!(s["next"], json!(["Add refresh tokens", "Delete /auth/legacy"]));
@@ -381,6 +405,7 @@ fn sessions_hand_off_through_the_briefing() {
     let before = count(&b, "SELECT count(*) FROM memories");
     let e = err(&b, &mut next, "session_end", json!({"summary": "s", "learned": ["ok", {"text": "x", "kind": "digest"}]}));
     assert_eq!(e.code, ErrorCode::InvalidInput);
+    assert!(e.fix.unwrap().starts_with("session_end("), "teaches the tool that was called");
     assert_eq!(count(&b, "SELECT count(*) FROM memories"), before);
     // Starting again supersedes the open session.
     call(&b, &mut next, "session_start", json!({"agent_name": "codex", "model": "gpt"}));
@@ -394,6 +419,59 @@ fn sessions_hand_off_through_the_briefing() {
 
 fn ctx_for(b: &Brain, agent: &str) -> Ctx {
     start(b, agent)
+}
+
+/// The body of a briefing's `## title` section.
+fn section_of<'a>(brief: &'a str, title: &str) -> &'a str {
+    let rest = &brief[brief.find(&format!("## {title}")).unwrap_or_else(|| panic!("no {title}: {brief}"))..];
+    let body = &rest[rest.find('\n').unwrap() + 1..];
+    &body[..body.find("\n## ").unwrap_or(body.len())]
+}
+
+#[test]
+fn left_for_you_shows_each_projects_latest_handoff_focus_first() {
+    let (_d, b) = open("hash");
+    let session = |agent: &str, project: &str, next: Value| {
+        let mut ctx = Ctx::new(None);
+        call(&b, &mut ctx, "session_start", json!({"agent_name": agent, "model": "m", "project": project}));
+        call(&b, &mut ctx, "session_end", json!({"summary": "work", "next": next}));
+    };
+    session("claude-code", "tidepool", json!(["Add retention policy (90 days)", "Write the CBOR decoder tests"]));
+    session("claude-code", "webapp", json!(["Ship the login page"]));
+    session("codex", "tidepool", json!(["Write the CBOR decoder tests", "Add alerting when ingest lag > 30 s"]));
+    let mut ctx = Ctx::new(None);
+    let brief = call(&b, &mut ctx, "session_start", json!({"agent_name": "claude-code", "model": "m", "project": "webapp"}));
+    let left: Vec<&str> = section_of(brief.as_str().unwrap(), "Left for you").lines().filter(|l| !l.is_empty()).collect();
+    assert_eq!(left.len(), 3, "s3 replaced s1's list (one step done, one repeated): {left:?}");
+    assert!(left[0].starts_with("- Ship the login page (webapp · s2 claude-code, "), "focused project first: {left:?}");
+    assert!(left[1].starts_with("- Write the CBOR decoder tests (tidepool · s3 codex, "), "{left:?}");
+    assert!(left[2].starts_with("- Add alerting when ingest lag > 30 s (tidepool · s3 codex, "), "{left:?}");
+    let mut args = serde_json::Map::new();
+    args.insert("project".into(), "tidepool".into());
+    let p = b.prompt(&ctx, "resume-project", args).unwrap();
+    assert!(p.contains("Add alerting") && !p.contains("Ship the login page") && !p.contains("retention"), "{p}");
+}
+
+#[test]
+fn dedupe_never_merges_across_projects() {
+    for model in ["hash", "none"] {
+        let (_d, b) = open(model);
+        let howto = |db: &str| json!({"text": format!("Run tests with `cargo nextest run`; integration tests need `docker compose up {db}` first."), "kind": "howto", "title": "Running the tests"});
+        let mut tide = Ctx::new(None);
+        call(&b, &mut tide, "session_start", json!({"agent_name": "claude-code", "model": "m", "project": "tidepool"}));
+        let t = call(&b, &mut tide, "brain_remember", howto("timescale"));
+        let mut web = Ctx::new(None);
+        call(&b, &mut web, "session_start", json!({"agent_name": "codex", "model": "m", "project": "webapp"}));
+        let w = call(&b, &mut web, "brain_remember", howto("postgres"));
+        assert_eq!((t["action"].as_str(), w["action"].as_str()), (Some("created"), Some("created")), "{model}: {w}");
+        let tg = call(&b, &mut web, "brain_get", json!({"id": t["id"]}));
+        assert_eq!((tg["entity"]["name"].as_str(), tg["version"].as_i64()), (Some("tidepool"), Some(1)), "{model}: {tg}");
+        assert!(tg["text"].as_str().unwrap().contains("timescale"));
+        assert_eq!(call(&b, &mut web, "brain_get", json!({"id": w["id"]}))["entity"]["name"], "webapp");
+        // Within one project it still merges.
+        let again = call(&b, &mut web, "brain_remember", howto("postgres"));
+        assert_eq!((again["action"].as_str(), &again["id"]), (Some("merged"), &w["id"]), "{model}");
+    }
 }
 
 #[test]
@@ -467,6 +545,9 @@ fn auto_end_writes_a_digest_once() {
     assert!(text.contains("Builds need protoc installed"));
     assert_eq!((d["importance"].as_i64(), d["created_by"].as_str(), d["session"].as_str()), (Some(2), Some("claude-code"), Some("s1")));
     assert_eq!(d["tags"], json!(["digest", "session"]));
+    // Digests repeat their session's titles, so default searches leave them out.
+    let plain = call(&b, &mut start(&b, "z"), "brain_search", json!({"query": "builds need protoc installed", "limit": 25}));
+    assert_eq!(ids(&plain), ["m1"], "{plain}");
     // An idle session with no activity gets no digest; orphans are closed at start.
     let quiet = start(&b, "quiet");
     assert!(b.close_orphan_sessions().unwrap() >= 1);
@@ -488,14 +569,25 @@ fn maintenance_snapshots_digests_and_purges() {
     sql(&b, &format!("UPDATE entities SET deleted_at = '{}' WHERE id = 1", ago(40)));
     let yesterday = (chrono::Utc::now().date_naive() - chrono::Duration::days(1)).to_string();
     sql(&b, &format!("INSERT INTO events(ts, type, agent_id, summary) VALUES ('{yesterday}T10:00:00.000Z', 'memory.created', 'claude-code', 'remembered m99 \"seeded\" (fact)')"));
+    // A day on which the daemon only wrote a digest (of the day before) gets no digest of its own.
+    let digest_only = (chrono::Utc::now().date_naive() - chrono::Duration::days(2)).to_string();
+    sql(&b, &format!("INSERT INTO events(ts, type, agent_id, summary) VALUES ('{digest_only}T00:05:00.000Z', 'digest.created', 'agentsuite', 'daily digest m98')"));
     let snaps = d.path().join("snapshots");
     std::fs::create_dir_all(&snaps).unwrap();
     std::fs::write(snaps.join("brain-2000-01-01.db"), b"old").unwrap();
+    std::fs::write(snaps.join("pre-import-2000-01-01T000000.000Z.db"), b"old import").unwrap();
+    let today = chrono::Utc::now().date_naive();
+    let recent_import = format!("pre-import-{today}T000000.000Z.db");
+    std::fs::write(snaps.join(&recent_import), b"recent import").unwrap();
+    // A copy killed mid-way on an earlier day.
+    std::fs::write(snaps.join("brain-2000-01-02.db.tmp"), b"partial").unwrap();
+    std::fs::write(snaps.join("brain-2000-01-02.db.tmp-journal"), b"hot").unwrap();
 
     b.run_maintenance().unwrap();
-    let today = chrono::Utc::now().date_naive();
-    assert!(snaps.join(format!("brain-{today}.db")).exists());
-    assert!(!snaps.join("brain-2000-01-01.db").exists());
+    let mut left: Vec<_> = std::fs::read_dir(&snaps).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    left.sort();
+    assert_eq!(left, [format!("brain-{today}.db"), recent_import]);
+    assert_eq!(b.store().meta(&format!("digest:{digest_only}")).unwrap(), None);
     assert_eq!(count(&b, &format!("SELECT count(*) FROM memories WHERE id = {}", &old[1..])), 0);
     assert_eq!(count(&b, &format!("SELECT count(*) FROM memories WHERE id = {}", &recent[1..])), 1);
     assert_eq!(count(&b, "SELECT count(*) FROM entities WHERE id = 1"), 0);
@@ -586,7 +678,8 @@ fn errors_teach_the_right_call() {
     let mut ctx = Ctx::new(None);
     let e = err(&b, &mut ctx, "brain_search", json!({"query": "x"}));
     assert_eq!(e.code, ErrorCode::NoSession);
-    assert!(e.fix.unwrap().starts_with("session_start("));
+    let fix = e.fix.unwrap();
+    assert!(fix.starts_with("session_start(") && !fix.contains("claude-code"), "never another agent's name: {fix}");
     assert!(call(&b, &mut ctx, "suite_help", json!({"tool": "brain.search"})).as_str().unwrap().contains("## Parameters"));
     let mut ctx = start(&b, "claude-code");
     let e = err(&b, &mut ctx, "brain_search", json!({"querry": "x"}));
@@ -655,6 +748,15 @@ fn tool_docs_fit_the_budget() {
     let search = &all.iter().find(|t| t.name == "brain_search").unwrap().input_schema;
     assert_eq!(search["required"], json!(["query"]));
     assert_eq!(search["properties"]["limit"]["type"], "integer");
+    let limit = |tool: &str| {
+        let l = &all.iter().find(|t| t.name == tool).unwrap().input_schema["properties"]["limit"];
+        (l["minimum"].as_i64(), l["maximum"].as_i64())
+    };
+    assert_eq!((limit("brain_search"), limit("timeline_query")), ((Some(1), Some(25)), (Some(1), Some(50))));
+    for tool in ["brain_remember", "session_end"] {
+        let s = all.iter().find(|t| t.name == tool).unwrap().input_schema.to_string();
+        assert!(s.contains("\"howto\"") && !s.contains("\"digest\""), "digest is not a writable kind: {tool}: {s}");
+    }
     assert_eq!(agentsuite_brain::prompts().len(), 3);
     assert_eq!(agentsuite_brain::resource_templates()[0].uri, "agentsuite://project/{id}");
 }

@@ -76,7 +76,9 @@ impl Brain {
         Ok(())
     }
 
-    /// `snapshots/brain-<today>.db` once a day; older than `snapshot_keep_days` are deleted.
+    /// `snapshots/brain-<today>.db` once a day. Snapshots older than `snapshot_keep_days` are
+    /// deleted, the `pre-import-<time>.db` ones an import leaves too (each is a full brain), and
+    /// so are `.tmp` leftovers of copies killed mid-way (only finished copies get the final name).
     fn daily_snapshot(&self) -> Result<()> {
         let dir = paths::snapshots(&self.0.home);
         let today = Utc::now().date_naive();
@@ -87,8 +89,12 @@ impl Brain {
         let oldest = today - Duration::days(self.0.cfg.snapshot_keep_days.into());
         for entry in std::fs::read_dir(&dir)?.flatten() {
             let name = entry.file_name();
-            let date = name.to_str().and_then(|n| n.strip_prefix("brain-")?.strip_suffix(".db")?.parse::<NaiveDate>().ok());
-            if date.is_some_and(|d| d < oldest) {
+            let Some(name) = name.to_str() else { continue };
+            let date = name
+                .strip_suffix(".db")
+                .and_then(|n| n.strip_prefix("brain-").or_else(|| n.strip_prefix("pre-import-")?.get(..10)))
+                .and_then(|d| d.parse::<NaiveDate>().ok());
+            if date.is_some_and(|d| d < oldest) || name.ends_with(".db.tmp") || name.ends_with(".db.tmp-journal") {
                 std::fs::remove_file(entry.path())?;
             }
         }
@@ -136,12 +142,16 @@ fn ids(c: &Connection, sql: &str, arg: &str) -> Result<Vec<i64>> {
 }
 
 /// Mechanical digest of one UTC day: sessions, memories created, decisions. `None` if the day
-/// had no events.
+/// had no events but digests: a running daemon would otherwise digest its own digests forever.
 fn day_digest(c: &Connection, day: NaiveDate) -> Result<Option<String>> {
     let start = fmt_ts(day.and_hms_opt(0, 0, 0).expect("midnight").and_utc());
     let end = fmt_ts((day + Duration::days(1)).and_hms_opt(0, 0, 0).expect("midnight").and_utc());
     let events: i64 = c
-        .query_row("SELECT count(*) FROM events WHERE ts >= ?1 AND ts < ?2 AND type <> 'tool.called'", [&start, &end], |r| r.get(0))
+        .query_row(
+            "SELECT count(*) FROM events WHERE ts >= ?1 AND ts < ?2 AND type NOT IN ('tool.called', 'digest.created')",
+            [&start, &end],
+            |r| r.get(0),
+        )
         .map_err(db_err)?;
     if events == 0 {
         return Ok(None);

@@ -74,6 +74,7 @@ async fn main() -> ExitCode {
         up: AtomicBool::new(false),
         start: tokio::sync::Mutex::default(),
         initialized: AtomicBool::new(false),
+        ended: AtomicBool::new(false),
         stream: Mutex::default(),
         out,
     });
@@ -157,6 +158,10 @@ struct Shim {
     start: tokio::sync::Mutex<Option<String>>,
     /// `initialize` returned a result; the GET stream opens after `notifications/initialized`.
     initialized: AtomicBool,
+    /// The daemon lost the session (stopped or restarted). Until the next `initialize` the shim
+    /// answers requests itself: a daemon it started would not know the session either, and
+    /// would only block `agentsuited import`/`sync`.
+    ended: AtomicBool,
     stream: Mutex<Option<JoinHandle<()>>>,
     out: UnboundedSender<String>,
 }
@@ -193,6 +198,9 @@ impl Shim {
         let method = msg.get("method").and_then(Value::as_str);
         let init = method == Some("initialize");
         let id = msg.get("id").filter(|id| method.is_some() && !id.is_null());
+        if !init && self.ended.load(Relaxed) {
+            return self.fail(&msg, &session_ended());
+        }
         let resp = match self.post(line, init).await {
             Ok(resp) => resp,
             Err(e) => return self.fail(&msg, &e),
@@ -200,6 +208,7 @@ impl Shim {
         let status = resp.status();
         if init && let Some(sid) = resp.headers().get(SESSION).and_then(|v| v.to_str().ok()) {
             *self.session.lock().unwrap() = Some(sid.to_owned());
+            self.ended.store(false, Relaxed);
         }
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
@@ -222,7 +231,8 @@ impl Shim {
     }
 
     /// POSTs one message. Checks `/health` (starting the daemon if needed) before the first POST
-    /// and after a refused connection. `Err` is a teaching message.
+    /// and after a refused connection, unless that refusal ended the session. `Err` is a
+    /// teaching message.
     async fn post(&self, body: String, init: bool) -> Result<Response, String> {
         if !self.up.load(Relaxed) {
             self.ensure_daemon().await?;
@@ -234,6 +244,7 @@ impl Shim {
                 .send()
         };
         let resp = match send().await {
+            Err(e) if e.is_connect() && !init && self.end_session() => return Err(session_ended()),
             Err(e) if e.is_connect() => {
                 self.ensure_daemon().await?;
                 send().await
@@ -363,16 +374,8 @@ impl Shim {
     /// Teaching message for an HTTP error that carried no JSON-RPC answer.
     fn status_error(&self, status: StatusCode, body: &str, init: bool) -> String {
         let body = truncate(body.trim(), 200);
-        let expired = if status == StatusCode::NOT_FOUND && !init {
-            self.session.lock().unwrap().take()
-        } else {
-            None
-        };
-        if let Some(sid) = expired {
-            return teach(
-                format!("MCP session {sid} expired (daemon restarted?); agentsuite-mcp dropped it"),
-                "reconnect: restart this MCP client so it sends initialize again",
-            );
+        if status == StatusCode::NOT_FOUND && !init && self.end_session() {
+            return session_ended();
         }
         match status.as_u16() {
             401 => teach(
@@ -406,10 +409,11 @@ impl Shim {
         }
     }
 
-    /// Forwards the GET event stream, reconnecting with backoff; `main` aborts it on stdin EOF.
+    /// Forwards the GET event stream, reconnecting with backoff until the session ends; `main`
+    /// aborts it on stdin EOF.
     async fn listen(self: Arc<Self>) {
         let mut backoff = Duration::from_secs(1);
-        loop {
+        while !self.ended.load(Relaxed) {
             match self.request(Method::GET, "text/event-stream", false).send().await {
                 // 405: the server offers no stream. 404: the session is gone; POSTs report that.
                 Ok(r) if matches!(r.status(), StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_FOUND) => {
@@ -420,11 +424,22 @@ impl Shim {
                     self.relay(r, None, false).await;
                 }
                 Ok(r) => diag!("event stream: HTTP {}", r.status()),
+                Err(e) if e.is_connect() && self.end_session() => return,
                 Err(e) => diag!("event stream: {}", chain(&e)),
             }
             sleep(backoff).await;
             backoff = (backoff * 2).min(Duration::from_secs(30));
         }
+    }
+
+    /// Drops the session after the daemon refused a connection or did not know it. Returns
+    /// whether a session was dropped, now or earlier, so the caller answers with `session_ended`.
+    fn end_session(&self) -> bool {
+        let mut session = self.session.lock().unwrap();
+        if session.take().is_some() {
+            self.ended.store(true, Relaxed);
+        }
+        self.ended.load(Relaxed)
     }
 
     /// Ends the MCP session now instead of leaving it to the daemon's idle timeout.
@@ -456,7 +471,7 @@ fn resolve_url(arg: Option<&str>, home: &Path) -> String {
     if let Some(url) = arg {
         return url.to_owned();
     }
-    let addr = std::fs::read_to_string(home.join("daemon.addr"))
+    let addr = std::fs::read_to_string(paths::daemon_addr(home))
         .ok()
         .map(|a| a.trim().to_owned())
         .filter(|a| !a.is_empty())
@@ -587,6 +602,15 @@ fn error_reply(msg: &Value, text: &str) -> Option<String> {
     }
 }
 
+/// The answer to every request after the daemon lost the session. Only the client can open a
+/// new one, and a client restarted mid-import would start the daemon too early.
+fn session_ended() -> String {
+    teach(
+        "the MCP session ended: agentsuited was stopped or restarted (agentsuited stop, import and sync stop it)",
+        "restart this MCP client once any import or sync has finished; it starts agentsuited again",
+    )
+}
+
 /// "<what went wrong>\nfix: <exact fix>", the format of every AgentSuite error.
 fn teach(what: impl Into<String>, fix: impl Into<String>) -> String {
     Error::internal(what).fix(fix).to_string()
@@ -685,7 +709,7 @@ mod tests {
         assert_eq!(resolve_url(None, home), "http://127.0.0.1:7878/mcp");
         std::fs::write(paths::config(home), "[server]\nbind = \"127.0.0.1:9000\"\n").unwrap();
         assert_eq!(resolve_url(None, home), "http://127.0.0.1:9000/mcp");
-        std::fs::write(home.join("daemon.addr"), "127.0.0.1:5555\r\n").unwrap();
+        std::fs::write(paths::daemon_addr(home), "127.0.0.1:5555\r\n").unwrap();
         assert_eq!(resolve_url(None, home), "http://127.0.0.1:5555/mcp");
         assert_eq!(resolve_url(Some("http://h:1/mcp"), home), "http://h:1/mcp");
         assert_eq!(bind_of("http://127.0.0.1:9000/mcp").as_deref(), Some("127.0.0.1:9000"));

@@ -114,6 +114,16 @@ async fn startup_files_health_and_mcp_guards() {
     let ok = post_mcp(&d, &[("authorization", bearer.clone()), ("origin", format!("http://localhost:{port}"))]).await;
     assert_eq!(ok.status(), 200);
     assert!(ok.headers().contains_key("mcp-session-id"));
+
+    // /shutdown (agentsuited stop) sits behind the same guard.
+    let shutdown = format!("http://{}/shutdown", d.addr);
+    let http = reqwest::Client::new();
+    let no_token = http.post(&shutdown).send().await.unwrap();
+    assert_eq!(no_token.status(), 401);
+    assert!(no_token.text().await.unwrap().contains("bearer token for /shutdown"));
+    let from_page = http.post(&shutdown).header("authorization", &bearer).header("origin", "http://evil.example").send().await.unwrap();
+    assert_eq!(from_page.status(), 403);
+    assert!(reqwest::get(format!("http://{}/health", d.addr)).await.unwrap().status().is_success(), "still running");
 }
 
 async fn call(client: &RunningService<RoleClient, ()>, tool: &str, args: Value) -> CallToolResult {
@@ -158,15 +168,32 @@ async fn real_mcp_client_round_trip() {
 }
 
 #[test]
+fn a_daemon_waits_while_an_import_holds_the_home_lock() {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(home.path().join("config.toml"), "[server]\nbind = \"127.0.0.1:0\"\n[embedding]\nmodel = \"hash\"\n").unwrap();
+    let lock = fs::File::options().create(true).truncate(false).write(true).open(home.path().join("daemon.lock")).unwrap();
+    lock.lock().unwrap();
+    let mut child = spawn(home.path(), &[], "daemon.log");
+    std::thread::sleep(Duration::from_millis(1500));
+    let log = || fs::read_to_string(home.path().join("daemon.log")).unwrap();
+    assert!(child.0.try_wait().unwrap().is_none(), "gave up while the lock was held: {}", log());
+    drop(lock);
+    wait_for("daemon.addr", || fs::read_to_string(home.path().join("daemon.addr")).is_ok_and(|a| !a.is_empty()));
+    assert!(child.0.try_wait().unwrap().is_none(), "{}", log());
+}
+
+#[test]
 fn second_daemon_on_same_addr_exits_zero_and_bad_config_fails() {
     let d = start();
-    let mut second = spawn(d.home.path(), &["--bind", &d.addr], "second.log");
+    // Another home's daemon on the same port: the port probe answers (same home: tests/sync.rs).
+    let other = tempfile::tempdir().unwrap();
+    let mut second = spawn(other.path(), &["--bind", &d.addr], "second.log");
     let mut status = None;
     wait_for("the second daemon to exit", || {
         status = second.0.try_wait().unwrap();
         status.is_some()
     });
-    let out = fs::read_to_string(d.home.path().join("second.log")).unwrap();
+    let out = fs::read_to_string(other.path().join("second.log")).unwrap();
     assert!(status.unwrap().success(), "{out}");
     assert!(out.contains(&format!("agentsuited is already running on {}", d.addr)), "{out}");
 

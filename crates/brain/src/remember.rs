@@ -9,7 +9,7 @@ use agentsuite_store::{db_err, rusqlite};
 use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::util::{self, Who, line};
 use crate::{Brain, Ctx, Reply, memory_embed_text};
@@ -17,7 +17,12 @@ use crate::{Brain, Ctx, Reply, memory_embed_text};
 pub(crate) const EXAMPLE: &str =
     r#"brain_remember({"text":"The API allows 100 requests/min per key","kind":"fact","tags":["api"],"entity":"webapp"})"#;
 
-const DEDUPE_SIM: f32 = 0.92;
+/// Merge threshold. High on purpose: bge-small scores different facts ("the staging database is
+/// reset on Sunday" vs "the production database ...") at 0.93, as high as real paraphrases, and
+/// a wrong merge silently replaces a fact. Only near-identical text merges.
+const DEDUPE_SIM: f32 = 0.97;
+/// Close but not merged: the reply names these memories, and the writer decides.
+const SIMILAR_SIM: f32 = 0.90;
 const CONTRADICT_SIM: f32 = 0.80;
 
 #[derive(Deserialize, JsonSchema)]
@@ -63,42 +68,48 @@ pub(crate) struct Saved {
     pub id: i64,
     pub action: &'static str,
     pub note: Option<String>,
+    /// `{id, title, similarity}` of close memories a new one was kept apart from.
+    pub similar: Vec<Value>,
 }
 
 pub(crate) fn run(b: &Brain, ctx: &Ctx, r: Remember) -> Result<(Reply, String)> {
-    let p = prepare(b, ctx, r)?;
+    let p = prepare(b, ctx, r, EXAMPLE)?;
     let s = apply(b, &Who::of(ctx), p)?;
     let mut out = Map::new();
     out.insert("id".into(), format!("m{}", s.id).into());
     out.insert("action".into(), s.action.into());
+    if !s.similar.is_empty() {
+        out.insert("similar".into(), s.similar.into());
+    }
     if let Some(n) = s.note {
         out.insert("note".into(), n.into());
     }
     Ok((Reply::Json(Value::Object(out)), format!("brain_remember m{} {}", s.id, s.action)))
 }
 
-/// Validates a write and resolves its entity, without changing anything.
-pub(crate) fn prepare(b: &Brain, ctx: &Ctx, r: Remember) -> Result<Prepared> {
+/// Validates a write and resolves its entity, without changing anything. `example` is the
+/// calling tool's example, shown in teaching errors.
+pub(crate) fn prepare(b: &Brain, ctx: &Ctx, r: Remember, example: &str) -> Result<Prepared> {
     let text = r.text.trim().to_string();
     if text.is_empty() {
-        return Err(Error::invalid("text is empty").fix(EXAMPLE));
+        return Err(Error::invalid("text is empty").fix(example));
     }
     let n = text.chars().count();
     if n > 16000 {
-        return Err(Error::invalid(format!("text is {n} chars; max 16000. Split it into several focused memories")).fix(EXAMPLE));
+        return Err(Error::invalid(format!("text is {n} chars; max 16000. Split it into several focused memories")).fix(example));
     }
     let title = match r.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        Some(t) if t.chars().count() > 200 => return Err(Error::invalid("title is longer than 200 chars").fix(EXAMPLE)),
+        Some(t) if t.chars().count() > 200 => return Err(Error::invalid("title is longer than 200 chars").fix(example)),
         Some(t) => line(t, 200),
         None => default_title(&text),
     };
     if r.kind == Some(MemoryKind::Digest) {
-        return Err(Error::invalid("kind digest is reserved for digests the daemon writes; use fact, decision, lesson or howto").fix(EXAMPLE));
+        return Err(Error::invalid("kind digest is reserved for digests the daemon writes; use fact, decision, lesson or howto").fix(example));
     }
     if let Some(i) = r.importance.filter(|i| !(1..=5).contains(i)) {
-        return Err(Error::invalid(format!("importance {i} is out of range 1-5")).fix(EXAMPLE));
+        return Err(Error::invalid(format!("importance {i} is out of range 1-5")).fix(example));
     }
-    let tags = r.tags.map(|t| util::clean_tags(&t, EXAMPLE)).transpose()?;
+    let tags = r.tags.map(|t| util::clean_tags(&t, example)).transpose()?;
     let target = match r.id.as_deref().map(str::parse::<ItemId>).transpose()? {
         None => None,
         Some(ItemId::Memory(n)) => Some(n),
@@ -177,9 +188,20 @@ struct Near {
     id: i64,
     sim: f32,
     kind: String,
+    title: String,
+    entity: Option<i64>,
     untrusted: bool,
     /// Pinned or human-written, trusted and not flagged: a contradiction target.
     protected: bool,
+}
+
+impl Near {
+    /// Same kind, trust class and entity as the write: a candidate to merge into. The entity
+    /// must match so a near-identical fact about another project (its test command, say) never
+    /// overwrites that project's memory.
+    fn alike(&self, p: &Prepared, kind: MemoryKind) -> bool {
+        self.kind == kind.as_str() && self.untrusted == (p.source == "untrusted") && self.entity == p.entity.or(p.default_entity)
+    }
 }
 
 /// Up to 10 nearest live memories, closest first.
@@ -187,44 +209,42 @@ fn neighbours(b: &Brain, c: &Connection, v: &[f32]) -> Result<Vec<Near>> {
     let hits = b.0.vindex.knn(c, "memory_vec", v, 10)?;
     let mut st = c
         .prepare_cached(
-            "SELECT id, kind, source, (pinned = 1 OR source = 'human') AND review IS NULL AND source <> 'untrusted'
+            "SELECT id, kind, title, entity_id, source, (pinned = 1 OR source = 'human') AND review IS NULL AND source <> 'untrusted'
              FROM memories WHERE id IN (SELECT value FROM json_each(?1)) AND deleted_at IS NULL",
         )
         .map_err(db_err)?;
-    let mut rows: HashMap<i64, (String, String, bool)> = st
-        .query_map([util::json_ids(hits.iter().map(|h| h.0))], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))
+    let mut rows: HashMap<i64, (String, String, Option<i64>, String, bool)> = st
+        .query_map([util::json_ids(hits.iter().map(|h| h.0))], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))))
         .map_err(db_err)?
         .collect::<rusqlite::Result<_>>()
         .map_err(db_err)?;
     Ok(hits
         .into_iter()
         .filter_map(|(id, sim)| {
-            let (kind, source, protected) = rows.remove(&id)?;
-            Some(Near { id, sim, kind, untrusted: source == "untrusted", protected })
+            let (kind, title, entity, source, protected) = rows.remove(&id)?;
+            Some(Near { id, sim, kind, title, entity, untrusted: source == "untrusted", protected })
         })
         .collect())
 }
 
-/// A live memory of the same kind (and trust) that this write duplicates: cosine >= 0.92, or
-/// in keyword mode the same title. Digests never dedupe.
+/// A live memory of the same kind, trust and entity that this write duplicates: cosine >=
+/// [`DEDUPE_SIM`], or in keyword mode the same title. Digests never dedupe.
 fn duplicate(
     c: &Connection,
     p: &Prepared,
     kind: MemoryKind,
     near: &[Near],
 ) -> Result<Option<(i64, Option<f32>)>> {
-    let untrusted = p.source == "untrusted";
     if p.vec.is_some() {
-        return Ok(near
-            .iter()
-            .find(|n| n.sim >= DEDUPE_SIM && n.kind == kind.as_str() && n.untrusted == untrusted)
-            .map(|n| (n.id, Some(n.sim))));
+        return Ok(near.iter().find(|n| n.sim >= DEDUPE_SIM && n.alike(p, kind)).map(|n| (n.id, Some(n.sim))));
     }
+    let untrusted = p.source == "untrusted";
+    let entity = p.entity.or(p.default_entity);
     c.prepare_cached(
         "SELECT id FROM memories WHERE kind = ?1 AND title = ?2 COLLATE NOCASE AND deleted_at IS NULL
-         AND (source = 'untrusted') = ?3 ORDER BY id LIMIT 1",
+         AND (source = 'untrusted') = ?3 AND entity_id IS ?4 ORDER BY id LIMIT 1",
     )
-    .and_then(|mut st| st.query_row(params![kind.as_str(), p.title, untrusted], |r| r.get(0)).optional())
+    .and_then(|mut st| st.query_row(params![kind.as_str(), p.title, untrusted, entity], |r| r.get(0)).optional())
     .map(|id| id.map(|id| (id, None)))
     .map_err(db_err)
 }
@@ -291,7 +311,7 @@ fn change(c: &Connection, who: &Who, p: &Prepared, old: &Old, sim: Option<f32>) 
     util::event(c, who, ty, Some(ItemId::Memory(old.id)), entity, &format!("{verb} m{} {}", old.id, label(p)), None)?;
     let note = sim.map(|s| format!("near-duplicate (similarity {s:.2}); old text kept as version {}", old.version));
     let note = note.or_else(|| merge.then(|| format!("same title as m{}; old text kept as version {}", old.id, old.version)));
-    Ok(Saved { id: old.id, action: if merge { "merged" } else { "updated" }, note })
+    Ok(Saved { id: old.id, action: if merge { "merged" } else { "updated" }, note, similar: Vec::new() })
 }
 
 /// Saves a change to a pinned or human-written memory as a new, flagged proposal.
@@ -305,9 +325,12 @@ fn propose(c: &Connection, who: &Who, p: &Prepared, old: &Old) -> Result<Saved> 
         id,
         action: "proposed",
         note: Some(format!("m{} is pinned or human-written, so it was not changed; saved as proposal m{id} for the human to review", old.id)),
+        similar: Vec::new(),
     })
 }
 
+/// Saves a new memory. Close memories it could have been merged into are named in the reply
+/// (unless `dedupe:false` asked for a separate one), so the writer can merge by hand.
 fn create(c: &Connection, who: &Who, p: &Prepared, kind: MemoryKind, near: &[Near]) -> Result<Saved> {
     let conflict = near.iter().find(|n| n.protected && n.sim >= CONTRADICT_SIM);
     let review = conflict.map(|n| format!("may contradict m{}", n.id));
@@ -322,7 +345,22 @@ fn create(c: &Connection, who: &Who, p: &Prepared, kind: MemoryKind, near: &[Nea
     let note = conflict.map(|n| {
         format!("flagged: may contradict pinned/human memory m{} (similarity {:.2}); kept out of the core layer until the human reviews it", n.id, n.sim)
     });
-    Ok(Saved { id, action: "created", note })
+    let close: Vec<&Near> = near.iter().filter(|n| p.dedupe && n.sim >= SIMILAR_SIM && n.alike(p, kind)).take(3).collect();
+    let keep_one = close.first().map(|n| {
+        format!(
+            r#"kept apart from the similar memories; if m{0} says the same, keep one: brain_remember({{"id":"m{0}","text":"..."}}) then brain_forget({{"ids":["m{id}"],"reason":"duplicate of m{0}"}})"#,
+            n.id
+        )
+    });
+    let note = [note, keep_one].into_iter().flatten().reduce(|a, b| format!("{a}; {b}"));
+    let similar = close
+        .iter()
+        .map(|n| {
+            let title = shown(&n.title, if n.untrusted { "untrusted" } else { "agent" });
+            json!({"id": format!("m{}", n.id), "title": title, "similarity": (f64::from(n.sim) * 100.0).round() / 100.0})
+        })
+        .collect();
+    Ok(Saved { id, action: "created", note, similar })
 }
 
 #[allow(clippy::too_many_arguments)]

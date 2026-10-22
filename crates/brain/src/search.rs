@@ -1,5 +1,10 @@
-//! `brain_search`: FTS5 keyword arm + sqlite-vec KNN arm, fused with reciprocal rank fusion,
-//! boosted by importance, recency and pinning.
+//! `brain_search`: FTS5 keyword arm + vector KNN arm, fused with weighted reciprocal rank
+//! fusion, boosted by importance, recency and pinning.
+//!
+//! Plain RRF gives every arm's rank 1 the same credit, so a memory that shares one incidental
+//! word with the query ("use") outranked the memory that semantically answers it. Each rank's
+//! credit is therefore weighted: keyword hits by the share of query terms they contain, vector
+//! hits by their similarity relative to the best and worst candidates.
 
 use std::collections::HashMap;
 
@@ -25,7 +30,7 @@ const SNIPPET: usize = 200;
 pub(crate) struct Search {
     /// Keywords or a question.
     pub query: String,
-    /// Only these kinds: memory (fact, decision, lesson, howto, profile, preference, focus, digest) or entity (project, person, topic, file, tool, environment).
+    /// Only these kinds: memory (fact, decision, lesson, howto, profile, preference, focus, digest) or entity (project, person, topic, file, tool, environment). Digests (auto-written session and daily logs) are searched only when listed.
     pub kinds: Option<Vec<String>>,
     /// Only memories carrying all these tags.
     pub tags: Option<Vec<String>>,
@@ -38,6 +43,7 @@ pub(crate) struct Search {
     /// Include entities (default true).
     pub include_entities: Option<bool>,
     /// Default 5, max 25.
+    #[schemars(range(min = 1, max = 25))]
     pub limit: Option<u32>,
     /// next_cursor from the previous page.
     pub cursor: Option<String>,
@@ -48,9 +54,29 @@ struct Arm {
     table: &'static str,
     fts: &'static str,
     bm25: &'static str,
-    vec: &'static str,
+    /// SQL for a row's searchable text, to count which query terms it contains.
+    text: &'static str,
     filter: String,
     args: Vec<Sql>,
+}
+
+/// Best and worst similarity among all vector candidates (memories and entities together, so a
+/// tiny entity table cannot make its nearest row look as good as the best memory).
+#[derive(Clone, Copy)]
+struct Spread {
+    top: f32,
+    floor: f32,
+}
+
+impl Spread {
+    fn of(sims: impl Iterator<Item = f32>) -> Self {
+        sims.fold(Self { top: f32::MIN, floor: f32::MAX }, |s, x| Self { top: s.top.max(x), floor: s.floor.min(x) })
+    }
+
+    /// 1 for the best candidate, 0 for the worst.
+    fn weight(self, sim: f32) -> f64 {
+        if self.top > self.floor { ((sim - self.floor) / (self.top - self.floor)) as f64 } else { 1.0 }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -90,29 +116,41 @@ pub(crate) fn run(b: &Brain, _ctx: &Ctx, r: Search) -> Result<(Reply, String)> {
     let agent = r.agent.as_deref().map(agentsuite_core::slug);
     let want_mem = any_kind || !mem_kinds.is_empty();
     let want_ent = r.include_entities.unwrap_or(true) && tags.is_empty() && (any_kind || !ent_kinds.is_empty());
+    b.0.embed.wait_if_loading(std::time::Duration::from_millis(1500));
     let qvec = b.0.embed.embed_one(r.query.clone());
     let mode = if qvec.is_some() { "hybrid" } else { "keyword" };
     let fts = terms.iter().map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join(" OR ");
 
     let (results, total) = b.0.store.read(|c| {
         let entity = r.entity.as_deref().map(|e| util::resolve_entity(c, e)).transpose()?.map(|(id, _)| id);
+        let near = |want: bool, table: &str| match (&qvec, want) {
+            (Some(v), true) => b.0.vindex.knn(c, table, v, ARM_K as usize),
+            _ => Ok(Vec::new()),
+        };
+        let (mem_near, ent_near) = (near(want_mem, "memory_vec")?, near(want_ent, "entity_vec")?);
+        let spread = Spread::of(mem_near.iter().chain(&ent_near).map(|(_, s)| *s));
         let mut scores: HashMap<Key, f64> = HashMap::new();
         if want_mem {
-            let mut arm = Arm::new("memories", "memories_fts", "5.0, 1.0, 2.0", "memory_vec");
+            let mut arm = Arm::new("memories", "memories_fts", "5.0, 1.0, 2.0", "x.title || ' ' || x.text || ' ' || x.tags");
             arm.add_in("x.kind", &mem_kinds);
+            // Digests repeat their session's titles and queries (forgotten ones included), so by
+            // default they would shadow the memories themselves.
+            if mem_kinds.is_empty() {
+                arm.filter += " AND x.kind <> 'digest'";
+            }
             if !tags.is_empty() {
                 arm.filter += " AND (SELECT count(DISTINCT value) FROM json_each(x.tags) WHERE value IN (SELECT value FROM json_each(?))) = ?";
                 arm.args.push(Sql::Text(Value::from(tags.clone()).to_string()));
                 arm.args.push(Sql::Integer(tags.len() as i64));
             }
             arm.add_common(entity.map(|e| ("x.entity_id", e)), agent.as_deref(), since.as_deref());
-            arm.score(b, c, &memory_fts(c, &terms, &fts)?, qvec.as_deref(), Key::Memory, &mut scores)?;
+            arm.score(c, &memory_fts(c, &terms, &fts)?, &terms, &mem_near, spread, Key::Memory, &mut scores)?;
         }
         if want_ent {
-            let mut arm = Arm::new("entities", "entities_fts", "5.0, 1.0", "entity_vec");
+            let mut arm = Arm::new("entities", "entities_fts", "5.0, 1.0", "x.name || ' ' || x.summary");
             arm.add_in("x.kind", &ent_kinds);
             arm.add_common(entity.map(|e| ("x.id", e)), agent.as_deref(), since.as_deref());
-            arm.score(b, c, &fts, qvec.as_deref(), Key::Entity, &mut scores)?;
+            arm.score(c, &fts, &terms, &ent_near, spread, Key::Entity, &mut scores)?;
         }
         let mut ranked: Vec<(Key, f64)> = scores.into_iter().collect();
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -131,8 +169,8 @@ pub(crate) fn run(b: &Brain, _ctx: &Ctx, r: Search) -> Result<(Reply, String)> {
 }
 
 impl Arm {
-    fn new(table: &'static str, fts: &'static str, bm25: &'static str, vec: &'static str) -> Self {
-        Self { table, fts, bm25, vec, filter: String::from(" AND x.deleted_at IS NULL"), args: Vec::new() }
+    fn new(table: &'static str, fts: &'static str, bm25: &'static str, text: &'static str) -> Self {
+        Self { table, fts, bm25, text, filter: String::from(" AND x.deleted_at IS NULL"), args: Vec::new() }
     }
 
     fn add_in(&mut self, col: &str, values: &[&str]) {
@@ -157,9 +195,19 @@ impl Arm {
         }
     }
 
-    /// Adds this arm's fused, boosted scores: keyword top-100 and vector top-100, both
-    /// filtered, ranked by RRF, then boosted per row.
-    fn score(&self, b: &Brain, c: &Connection, fts: &str, qvec: Option<&[f32]>, key: fn(i64) -> Key, scores: &mut HashMap<Key, f64>) -> Result<()> {
+    /// Adds this arm's fused, boosted scores: keyword top-100 and vector top-100 (`near`), both
+    /// filtered, fused by weighted RRF, then boosted per row.
+    #[allow(clippy::too_many_arguments)]
+    fn score(
+        &self,
+        c: &Connection,
+        fts: &str,
+        terms: &[String],
+        near: &[(i64, f32)],
+        spread: Spread,
+        key: fn(i64) -> Key,
+        scores: &mut HashMap<Key, f64>,
+    ) -> Result<()> {
         // Rank in FTS alone (joining every match to its row costs ~3x at 100k rows) and let the
         // batched lookup apply the filters. With filters, over-fetch; only if a selective filter
         // keeps too few of many matches, pay for the join that filters every match.
@@ -167,10 +215,7 @@ impl Arm {
         let top = if filtered { 10 * ARM_K } else { ARM_K };
         let sql = format!("SELECT rowid FROM {fts} WHERE {fts} MATCH ?1 ORDER BY bm25({fts}, {w}) LIMIT {top}", fts = self.fts, w = self.bm25);
         let mut keyword = query_ids(c, &sql, [Sql::Text(fts.into())])?;
-        let nearest: Vec<i64> = match qvec {
-            Some(v) => b.0.vindex.knn(c, self.vec, v, ARM_K as usize)?.into_iter().map(|(id, _)| id).collect(),
-            None => Vec::new(),
-        };
+        let nearest: Vec<i64> = near.iter().map(|(id, _)| *id).collect();
         let mut meta = self.meta(c, &keyword, &nearest)?;
         if filtered && keyword.len() as i64 == top && (keyword.iter().filter(|id| meta.contains_key(id)).count() as i64) < ARM_K {
             let sql = format!(
@@ -185,14 +230,11 @@ impl Arm {
             meta = self.meta(c, &keyword, &nearest)?;
         }
         let keyword: Vec<i64> = keyword.into_iter().filter(|id| meta.contains_key(id)).take(ARM_K as usize).collect();
-        let mut rrf: HashMap<i64, f64> = HashMap::new();
-        for list in [&keyword, &nearest] {
-            for (rank, id) in list.iter().filter(|id| meta.contains_key(id)).enumerate() {
-                *rrf.entry(*id).or_default() += 1.0 / (61.0 + rank as f64);
-            }
-        }
+        let cover = self.coverage(c, &keyword, terms)?;
+        let keyword: Vec<(i64, f64)> = keyword.into_iter().map(|id| (id, cover.get(&id).copied().unwrap_or(1.0))).collect();
+        let near: Vec<(i64, f32)> = near.iter().filter(|(id, _)| meta.contains_key(id)).copied().collect();
         let now = chrono::Utc::now();
-        for (id, s) in rrf {
+        for (id, s) in fuse(&keyword, &near, spread) {
             let (importance, pinned, updated) = &meta[&id];
             let age_days = parse_ts(updated).map_or(0.0, |t| (now - t).num_seconds().max(0) as f64 / 86400.0);
             let boost = (0.75 + 0.1 * *importance as f64) * (1.0 + 0.25 * 0.5f64.powf(age_days / 30.0)) * if *pinned { 1.2 } else { 1.0 };
@@ -219,6 +261,46 @@ impl Arm {
             .map_err(db_err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(db_err)
     }
+
+    /// Share of the query terms each keyword hit contains (at least one: FTS matched it).
+    fn coverage(&self, c: &Connection, ids: &[i64], terms: &[String]) -> Result<HashMap<i64, f64>> {
+        let sql = format!("SELECT x.id, {} FROM {} x WHERE x.id IN (SELECT value FROM json_each(?1))", self.text, self.table);
+        let mut st = c.prepare_cached(&sql).map_err(db_err)?;
+        let rows = st
+            .query_map([json_ids(ids.iter().copied())], |r| {
+                let words = words_all(&r.get::<_, String>(1)?);
+                let hit = terms.iter().filter(|t| words.iter().any(|w| same_stem(t, w))).count().max(1);
+                Ok((r.get(0)?, hit as f64 / terms.len() as f64))
+            })
+            .map_err(db_err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+    }
+}
+
+/// Weighted RRF over the ranked keyword hits (with their term coverage) and vector hits (with
+/// their similarity). Rows scoring zero (the worst vector candidate, no keyword hit) are dropped.
+fn fuse(keyword: &[(i64, f64)], near: &[(i64, f32)], spread: Spread) -> HashMap<i64, f64> {
+    let mut rrf: HashMap<i64, f64> = HashMap::new();
+    for (rank, (id, cover)) in keyword.iter().enumerate() {
+        *rrf.entry(*id).or_default() += cover / (61.0 + rank as f64);
+    }
+    for (rank, (id, sim)) in near.iter().enumerate() {
+        *rrf.entry(*id).or_default() += spread.weight(*sim) / (61.0 + rank as f64);
+    }
+    rrf.retain(|_, s| *s > 0.0);
+    rrf
+}
+
+/// Same word up to a short suffix ("name"/"names", "build"/"building"): a cheap stand-in for the
+/// porter stemming FTS5 matched with.
+fn same_stem(a: &str, b: &str) -> bool {
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    long.starts_with(short) && (long.len() == short.len() || (short.len() >= 3 && long.len() - short.len() <= 3))
+}
+
+/// Every lowercase word of `text`, unlike [`words`] not deduped or capped.
+fn words_all(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
 }
 
 /// The memory arm's FTS query without terms that match 10k+ rows and half the memories or
@@ -264,13 +346,13 @@ fn render(c: &Connection, page: &[(Key, f64)], terms: &[String]) -> Result<Vec<V
             let mut o = Map::new();
             o.insert("kind".into(), kind.into());
             let snip = snippet(&text, terms);
-            if source == "untrusted" {
-                o.insert("title".into(), untrusted::wrap(&title).into());
-                o.insert("snippet".into(), untrusted::wrap(&snip).into());
-            } else {
-                o.insert("title".into(), title.into());
-                o.insert("snippet".into(), snip.into());
+            // A title derived from the text is the snippet's own start: sending both doubles the tokens.
+            let title = (!snip.starts_with(title.trim_end_matches('…'))).then_some(title);
+            let wrap = |s: String| if source == "untrusted" { untrusted::wrap(&s) } else { s };
+            if let Some(t) = title {
+                o.insert("title".into(), wrap(t).into());
             }
+            o.insert("snippet".into(), wrap(snip).into());
             if let Some(e) = r.get::<_, Option<String>>(5)? {
                 o.insert("entity".into(), e.into());
             }
@@ -389,6 +471,45 @@ mod tests {
         assert_eq!(terms(&"w ".repeat(5)), Vec::<String>::new());
         let many: String = (0..40).map(|i| format!("word{i} ")).collect();
         assert_eq!(terms(&many).len(), 16);
+    }
+
+    /// Live case with bge-small: "which port does the background service use?" against m1/m4
+    /// (the daemon's port, no shared keyword), m2 (tool naming, shares only "use"), m3, m5. Plain
+    /// RRF ranked m2 first; weighted RRF must rank the port memories first.
+    #[test]
+    fn weak_keyword_hit_does_not_beat_the_semantic_answer() {
+        let near = [(4, 0.574f32), (1, 0.530), (2, 0.472), (5, 0.461), (3, 0.398)];
+        let spread = Spread::of(near.iter().map(|(_, s)| *s));
+        let ranked = |kw: &[(i64, f64)]| {
+            let mut v: Vec<_> = fuse(kw, &near, spread).into_iter().collect();
+            v.sort_by(|a, b| b.1.total_cmp(&a.1));
+            v.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+        };
+        // m2 contains 1 of the 4 query terms (port, background, service, use).
+        assert_eq!(ranked(&[(2, 0.25)]), [4, 1, 2, 5], "m3 (worst, no keyword hit) is dropped");
+        // Plain RRF (full keyword credit, flat vector credit) is what failed.
+        let plain = |kw: &[i64]| {
+            let mut s: HashMap<i64, f64> = HashMap::new();
+            kw.iter().enumerate().for_each(|(r, id)| *s.entry(*id).or_default() += 1.0 / (61.0 + r as f64));
+            near.iter().enumerate().for_each(|(r, (id, _))| *s.entry(*id).or_default() += 1.0 / (61.0 + r as f64));
+            s.into_iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0
+        };
+        assert_eq!(plain(&[2]), 2);
+        // A full keyword match on the semantic best stays first.
+        let near = [(2, 0.790f32), (4, 0.538), (1, 0.514)];
+        let mut v: Vec<_> = fuse(&[(2, 0.75)], &near, Spread::of(near.iter().map(|(_, s)| *s))).into_iter().collect();
+        v.sort_by(|a, b| b.1.total_cmp(&a.1));
+        assert_eq!(v[0].0, 2);
+    }
+
+    #[test]
+    fn stems_and_spread() {
+        assert!(same_stem("names", "name") && same_stem("build", "building") && same_stem("port", "port"));
+        assert!(!same_stem("port", "portability") && !same_stem("to", "tool"));
+        let s = Spread::of([0.574, 0.530, 0.398].into_iter());
+        assert_eq!(s.weight(0.574), 1.0);
+        assert_eq!(s.weight(0.398), 0.0);
+        assert_eq!(Spread::of([0.5].into_iter()).weight(0.5), 1.0);
     }
 
     #[test]

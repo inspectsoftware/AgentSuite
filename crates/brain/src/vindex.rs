@@ -176,30 +176,16 @@ fn sync(c: &Connection, table: &str, all: &mut HashMap<String, Codes>) -> Result
 fn build(c: &Connection, table: &str) -> Result<Codes> {
     let t = std::time::Instant::now();
     let mut idx = Codes::default();
-    let fast = (|| -> rusqlite::Result<bool> {
-        let mut st = c.prepare(&format!(
-            "SELECT c.validity, c.rowids, v.vectors FROM \"{table}_chunks\" c JOIN \"{table}_vector_chunks00\" v ON v.rowid = c.chunk_id"
-        ))?;
-        let mut rows = st.query([])?;
-        while let Some(r) = rows.next()? {
-            let (validity, ids, vectors): (Vec<u8>, Vec<u8>, Vec<u8>) = (r.get(0)?, r.get(1)?, r.get(2)?);
-            let n = ids.len() / 8;
-            if n == 0 || validity.len() * 8 != n || vectors.len() % (n * 4) != 0 {
-                return Ok(false);
-            }
-            let dims = vectors.len() / n / 4;
-            let mut v = vec![0f32; dims];
-            for i in (0..n).filter(|i| validity[i / 8] & (1 << (i % 8)) != 0) {
-                let id = i64::from_le_bytes(ids[i * 8..i * 8 + 8].try_into().expect("8 bytes"));
-                for (j, x) in v.iter_mut().enumerate() {
-                    let o = (i * dims + j) * 4;
-                    *x = f32::from_le_bytes(vectors[o..o + 4].try_into().expect("4 bytes"));
-                }
-                idx.put(id, &v);
-            }
-        }
-        Ok(true)
-    })()
+    let mut v = Vec::new();
+    let mut put = |idx: &mut Codes, id: i64, blob: &[u8]| {
+        v.clear();
+        v.extend(blob.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)));
+        idx.put(id, &v);
+    };
+    let fast = agentsuite_store::vec_chunks(c, "main", table, |id, blob| {
+        put(&mut idx, id, blob);
+        Ok(())
+    })
     .unwrap_or(false);
     if !fast {
         idx = Codes::default();
@@ -207,8 +193,7 @@ fn build(c: &Connection, table: &str) -> Result<Codes> {
         let mut rows = st.query([]).map_err(db_err)?;
         while let Some(r) = rows.next().map_err(db_err)? {
             let blob: Vec<u8> = r.get(1).map_err(db_err)?;
-            let v: Vec<f32> = blob.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
-            idx.put(r.get(0).map_err(db_err)?, &v);
+            put(&mut idx, r.get(0).map_err(db_err)?, &blob);
         }
     }
     tracing::info!("vector index for {table}: {} rows in {} ms", idx.ids.len(), t.elapsed().as_millis());

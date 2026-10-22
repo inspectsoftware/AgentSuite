@@ -41,7 +41,7 @@ pub(crate) struct End {
     /// Decisions made, with the reason (saved as kind decision).
     #[serde(default)]
     pub decided: Vec<Item>,
-    /// Concrete next steps for whoever continues.
+    /// Concrete next steps; they replace this project's earlier ones, so repeat any still open.
     #[serde(default)]
     pub next: Vec<String>,
 }
@@ -205,7 +205,7 @@ pub(crate) fn end(b: &Brain, ctx: &mut Ctx, r: End) -> Result<(Reply, String)> {
     let items = r.learned.into_iter().map(|i| i.into_remember(MemoryKind::Fact));
     let items = items.chain(r.decided.into_iter().map(|i| i.into_remember(MemoryKind::Decision)));
     // Validate everything before writing anything, so a bad item leaves no partial save.
-    let prepared = items.map(|m| remember::prepare(b, ctx, m)).collect::<Result<Vec<_>>>()?;
+    let prepared = items.map(|m| remember::prepare(b, ctx, m, END_EXAMPLE)).collect::<Result<Vec<_>>>()?;
     let who = Who::of(ctx);
     let saved = prepared.into_iter().map(|p| remember::apply(b, &who, p)).collect::<Result<Vec<_>>>()?;
     let ts = now();

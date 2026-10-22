@@ -45,6 +45,7 @@ pub struct Config {
     pub writes_per_minute: u32,
     /// Items one session may forget; more needs human approval (viewer, Phase 3).
     pub forgets_per_session: u32,
+    /// Snapshots in `snapshots/` (daily and pre-import) are deleted after this many days.
     pub snapshot_keep_days: u32,
     /// Soft-deleted rows are purged after this many days.
     pub soft_delete_days: u32,
@@ -146,6 +147,15 @@ struct Inner {
     /// Set when rows may lack vectors (startup, writes while the model was not ready).
     backfill_due: AtomicBool,
     background: AtomicBool,
+}
+
+/// The `session_start` call a session-less caller should make. Models copy `fix:` lines as
+/// written, so it names the caller's own agent and project when known, placeholders otherwise,
+/// never another agent's name.
+fn restart_fix(ctx: &Ctx) -> String {
+    let name = ctx.agent_id.as_deref().unwrap_or("<your name, e.g. codex>");
+    let project = ctx.project_id.map(|p| format!(r#","project":"e{p}""#)).unwrap_or_default();
+    format!(r#"session_start({{"agent_name":"{name}","model":"<your model id>"{project}}})"#)
 }
 
 const TOUCH_EVERY: Duration = Duration::from_secs(30);
@@ -290,8 +300,7 @@ impl Brain {
     /// `last_seen_at` at most every 30 s, which also notices sessions the daemon auto-closed.
     fn require_session(&self, ctx: &mut Ctx) -> Result<()> {
         let Some(sid) = ctx.session_id else {
-            return Err(Error::new(ErrorCode::NoSession, "no session: call session_start first")
-                .fix(r#"session_start({"agent_name":"claude-code","model":"claude-opus-4"})"#));
+            return Err(Error::new(ErrorCode::NoSession, "no session: call session_start first").fix(restart_fix(ctx)));
         };
         if ctx.last_touch.is_some_and(|t| t.elapsed() < TOUCH_EVERY) {
             return Ok(());
@@ -304,7 +313,7 @@ impl Brain {
         if open == 0 {
             ctx.session_id = None;
             return Err(Error::new(ErrorCode::NoSession, format!("session s{sid} was closed (idle or superseded); start a new one"))
-                .fix(r#"session_start({"agent_name":"claude-code","model":"claude-opus-4"})"#));
+                .fix(restart_fix(ctx)));
         }
         ctx.last_touch = Some(Instant::now());
         Ok(())
@@ -383,5 +392,18 @@ impl Brain {
             "entities": e,
             "sessions_open": s,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restart_fix_names_the_caller_not_claude_code() {
+        let fix = restart_fix(&Ctx::new(Some("codex-mcp-client/1".into())));
+        assert_eq!(fix, r#"session_start({"agent_name":"<your name, e.g. codex>","model":"<your model id>"})"#);
+        let ctx = Ctx { agent_id: Some("codex".into()), project_id: Some(4), ..Ctx::default() };
+        assert_eq!(restart_fix(&ctx), r#"session_start({"agent_name":"codex","model":"<your model id>","project":"e4"})"#);
     }
 }

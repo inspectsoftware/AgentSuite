@@ -14,6 +14,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction};
 /// Migrations by `PRAGMA user_version`. Append only; never edit a shipped entry.
 const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
 
+/// Schema version (`PRAGMA user_version`) this build migrates databases to.
+pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
+
 /// Readers kept idle in the pool; extra connections are opened on demand and dropped after use.
 const MAX_IDLE_READERS: usize = 4;
 
@@ -111,20 +114,55 @@ impl Store {
         Ok(true)
     }
 
-    /// Writes a consistent copy of the database to `dest` (used for daily snapshots).
+    /// Writes a consistent copy of the database to `dest` (daily and pre-import snapshots). It is
+    /// built as `<dest>.tmp` and renamed into place, so a kill or crash mid-copy never leaves a
+    /// partial file under the final name.
     pub fn snapshot(&self, dest: &Path) -> Result<()> {
         if let Some(dir) = dest.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let _ = std::fs::remove_file(dest);
-        let dest = dest.to_str().ok_or_else(|| Error::internal("snapshot path is not UTF-8"))?;
-        self.read(|c| c.execute("VACUUM INTO ?1", [dest]).map(|_| ()).map_err(db_err))
+        let dest_str = dest.to_str().ok_or_else(|| Error::internal("snapshot path is not UTF-8"))?;
+        let tmp = format!("{dest_str}.tmp");
+        // A copy killed earlier leaves the file and its hot journal; VACUUM INTO needs neither.
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(format!("{tmp}-journal"));
+        self.read(|c| c.execute("VACUUM INTO ?1", [&tmp]).map(|_| ()).map_err(db_err))?;
+        std::fs::rename(&tmp, dest)?;
+        Ok(())
     }
 }
 
 /// Packs an embedding for sqlite-vec (little-endian f32 blob).
 pub fn vec_blob(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|f| f.to_le_bytes()).collect()
+}
+
+/// Calls `f(rowid, vector as a vec_blob)` for every row of the vec0 table `schema.table`,
+/// reading sqlite-vec 0.1's chunk tables in one sequential pass: selecting through vec0 itself
+/// goes row by row, about a minute at 100k vectors. `Ok(false)` when the tables are not laid out
+/// that way (another sqlite-vec version), possibly after some calls to `f`.
+pub fn vec_chunks(c: &Connection, schema: &str, table: &str, mut f: impl FnMut(i64, &[u8]) -> Result<()>) -> Result<bool> {
+    let Ok(mut st) = c.prepare(&format!(
+        "SELECT c.validity, c.rowids, v.vectors FROM \"{schema}\".\"{table}_chunks\" c
+         JOIN \"{schema}\".\"{table}_vector_chunks00\" v ON v.rowid = c.chunk_id"
+    )) else {
+        return Ok(false);
+    };
+    let mut rows = st.query([]).map_err(db_err)?;
+    while let Some(r) = rows.next().map_err(db_err)? {
+        let (Ok(validity), Ok(ids), Ok(vectors)) = (r.get::<_, Vec<u8>>(0), r.get::<_, Vec<u8>>(1), r.get::<_, Vec<u8>>(2)) else {
+            return Ok(false);
+        };
+        let n = ids.len() / 8;
+        if n == 0 || validity.len() * 8 != n || vectors.len() % (n * 4) != 0 {
+            return Ok(false);
+        }
+        let size = vectors.len() / n;
+        for i in (0..n).filter(|i| validity[i / 8] & (1 << (i % 8)) != 0) {
+            f(i64::from_le_bytes(ids[i * 8..i * 8 + 8].try_into().expect("8 bytes")), &vectors[i * size..(i + 1) * size])?;
+        }
+    }
+    Ok(true)
 }
 
 fn connect(path: &Path) -> Result<Connection> {
@@ -263,8 +301,20 @@ mod tests {
         let (d, s) = temp_store();
         s.set_meta("k", "v").unwrap();
         let snap = d.path().join("snapshots").join("brain-2026-10-22.db");
+        // Leftovers of a copy killed mid-way, which must not survive or block the next one.
+        std::fs::create_dir_all(snap.parent().unwrap()).unwrap();
+        let tmp = d.path().join("snapshots").join("brain-2026-10-22.db.tmp");
+        std::fs::write(&tmp, b"partial").unwrap();
+        std::fs::write(d.path().join("snapshots").join("brain-2026-10-22.db.tmp-journal"), b"hot").unwrap();
         s.snapshot(&snap).unwrap();
+        let left: Vec<_> = std::fs::read_dir(snap.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["brain-2026-10-22.db"], "only the finished copy remains");
         let copy = Store::open(&snap).unwrap();
         assert_eq!(copy.meta("k").unwrap().as_deref(), Some("v"));
+        drop(copy);
+        // Snapshotting again replaces the file in place.
+        s.set_meta("k", "v2").unwrap();
+        s.snapshot(&snap).unwrap();
+        assert_eq!(Store::open(&snap).unwrap().meta("k").unwrap().as_deref(), Some("v2"));
     }
 }

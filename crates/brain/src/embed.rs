@@ -2,7 +2,7 @@
 //! thread and unloaded when idle, or the deterministic `hash` embedder for tests and offline use.
 
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Condvar, LazyLock, Mutex};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -20,7 +20,10 @@ const BGE_DIMS: usize = 384;
 pub const HASH_DIMS: usize = 384;
 
 const RETRY_AFTER: Duration = Duration::from_secs(600);
-const BATCH: usize = 64;
+/// Rows per embed call and per backfill page. Small on purpose: each call holds the embedder
+/// lock, and with padding to the longest row a 64-row call took ~1.5 s (searches wait behind
+/// it) and grew ONNX's arena to ~0.9 GB; 8 rows took ~150 ms, ~340 MB, and ran faster per row.
+const BATCH: usize = 8;
 
 enum Backend {
     Hash,
@@ -40,6 +43,8 @@ pub(crate) struct Embedder {
     cache_dir: PathBuf,
     // fastembed needs `&mut` to embed, so the model lives behind the lock.
     state: Mutex<State>,
+    /// Signalled when the background load finishes (ready or failed).
+    loaded: Condvar,
 }
 
 impl Embedder {
@@ -53,11 +58,29 @@ impl Embedder {
                     .fix(format!("set embedding_model = \"{BGE}\" (or \"hash\" / \"none\") in config.toml")));
             }
         };
-        Ok(Self { cache_dir, state: Mutex::new(state) })
+        Ok(Self { cache_dir, state: Mutex::new(state), loaded: Condvar::new() })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Ends a background load and wakes searches waiting for it.
+    fn finish_load(&self, st: State) {
+        *self.lock() = st;
+        self.loaded.notify_all();
+    }
+
+    /// Waits up to `max` for a model that is loading from the local cache (~200 ms), so the first
+    /// searches after the daemon starts are not keyword-only. A first-run download takes far
+    /// longer, so then it does not wait at all.
+    pub fn wait_if_loading(&self, max: Duration) {
+        // fastembed's (hf-hub's) cache layout for BGESmallENV15Q.
+        if !self.cache_dir.join("models--Qdrant--bge-small-en-v1.5-onnx-Q").exists() {
+            return;
+        }
+        let st = self.lock();
+        let _ = self.loaded.wait_timeout_while(st, max, |s| matches!(s, State::Loading));
     }
 
     /// Dimensions when the embedder is usable right after open (`hash`).
@@ -163,13 +186,11 @@ impl Brain {
         match load(&self.0.embed.cache_dir) {
             Ok(m) => match self.0.store.ensure_vectors(BGE, BGE_DIMS) {
                 Ok(_) => {
+                    // Build the vector index now so the first search does not pay for it, and
+                    // before the model counts as ready: once it does, an idle unload may drop
+                    // model and index, and a build after that would hold ~40 MB per 100k rows
+                    // with no model to use them.
                     self.0.vindex.clear();
-                    *self.0.embed.lock() = State::Ready { model: Backend::Fast(Box::new(m)), last_used: Instant::now() };
-                    self.0.backfill_due.store(true, Ordering::SeqCst);
-                    if let Err(e) = self.backfill() {
-                        tracing::warn!("embedding backfill: {e}");
-                    }
-                    // Build the vector index now so the first search does not pay for it.
                     let warm = self.0.store.read(|c| {
                         self.0.vindex.sync(c, "memory_vec")?;
                         self.0.vindex.sync(c, "entity_vec")
@@ -177,12 +198,17 @@ impl Brain {
                     if let Err(e) = warm {
                         tracing::warn!("vector index: {e}");
                     }
+                    self.0.embed.finish_load(State::Ready { model: Backend::Fast(Box::new(m)), last_used: Instant::now() });
+                    self.0.backfill_due.store(true, Ordering::SeqCst);
+                    if let Err(e) = self.backfill() {
+                        tracing::warn!("embedding backfill: {e}");
+                    }
                 }
-                Err(e) => *self.0.embed.lock() = State::Failed { msg: e.to_string(), at: Instant::now() },
+                Err(e) => self.0.embed.finish_load(State::Failed { msg: e.to_string(), at: Instant::now() }),
             },
             Err(msg) => {
                 tracing::warn!("embedding model failed to load: {msg}");
-                *self.0.embed.lock() = State::Failed { msg, at: Instant::now() };
+                self.0.embed.finish_load(State::Failed { msg, at: Instant::now() });
             }
         }
     }
@@ -204,7 +230,7 @@ impl Brain {
         }
     }
 
-    /// Embeds live memories and entities that have no vector, 64 at a time: embedding runs
+    /// Embeds live memories and entities that have no vector, `BATCH` at a time: embedding runs
     /// outside the writer lock, each batch is inserted in one short write.
     pub(crate) fn backfill(&self) -> Result<()> {
         if !self.0.backfill_due.swap(false, Ordering::SeqCst) {
