@@ -43,6 +43,9 @@ pub enum LiveEvent {
         agent: String,
         session: Option<String>,
         item: Option<String>,
+        /// The entity the event is filed under (`e7`): the project for sessions, tasks, files
+        /// and approvals, a memory's entity, the entity itself.
+        entity: Option<String>,
         summary: String,
     },
     /// `session_note`: an agent narrating its work.

@@ -1,6 +1,8 @@
-//! `brain_forget`: soft delete (restorable until purged) with a per-session budget.
+//! `brain_forget`: soft delete (restorable until purged) with a budget per agent and hour;
+//! beyond it, a `delete` approval for the human.
 
 use agentsuite_core::{Error, ErrorCode, HUMAN, ItemId, Result, now};
+use agentsuite_perms::approvals::{self, Filed};
 use agentsuite_store::{db_err, rusqlite};
 use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
@@ -33,7 +35,7 @@ pub(crate) struct Item {
     entity: Option<i64>,
 }
 
-pub(crate) fn run(b: &Brain, ctx: &mut Ctx, r: Forget) -> Result<(Reply, String)> {
+pub(crate) fn run(b: &Brain, ctx: &Ctx, r: Forget) -> Result<(Reply, String)> {
     if r.ids.is_empty() || r.ids.len() > 25 {
         return Err(Error::invalid("pass 1-25 ids").fix(EXAMPLE));
     }
@@ -54,8 +56,9 @@ pub(crate) fn run(b: &Brain, ctx: &mut Ctx, r: Forget) -> Result<(Reply, String)
     let restore = r.restore.unwrap_or(false);
     let budget = b.0.cfg.forgets_per_session;
     let who = Who::of(ctx);
-    let used = ctx.forgets;
-    let (results, forgotten) = b.write(|tx| {
+    // Err: the live ids of a forget beyond the budget and what was left of it (nothing written).
+    let done = b.write(|tx| {
+        let used = forgotten_lately(tx, &who.agent)?;
         let items = ids.iter().map(|&id| load(tx, id)).collect::<Result<Vec<_>>>()?;
         let mut results = Vec::new();
         let mut forgotten = 0u32;
@@ -71,20 +74,15 @@ pub(crate) fn run(b: &Brain, ctx: &mut Ctx, r: Forget) -> Result<(Reply, String)
                 };
                 results.push(json!({"id": it.id.to_string(), "result": res}));
             }
-            return Ok((results, 0));
+            return Ok(Ok((results, used)));
         }
         if let Some(p) = items.iter().find(|i| i.found && !i.deleted && i.protected) {
             return Err(Error::new(ErrorCode::Forbidden, format!("only the human can delete pinned or human-written items ({})", p.id))
                 .fix(r#"leave it; if it is wrong, brain_remember({"id":"...","text":"<correction>"}) saves a proposal for the human"#));
         }
-        let live = items.iter().filter(|i| i.found && !i.deleted).count() as u32;
-        let left = budget.saturating_sub(used);
-        if live > left {
-            return Err(Error::new(
-                ErrorCode::Forbidden,
-                format!("forget budget: {left} of {budget} items left this session and this call forgets {live}; bulk deletes need human approval (viewer, Phase 3)"),
-            )
-            .fix(format!("forget at most {left} now, or brain_remember a note asking the human to clean up")));
+        let live: Vec<String> = items.iter().filter(|i| i.found && !i.deleted).map(|i| i.id.to_string()).collect();
+        if live.len() as u32 > budget.saturating_sub(used) {
+            return Ok(Err((live, budget.saturating_sub(used))));
         }
         for it in &items {
             let res = match (it.found, it.deleted) {
@@ -98,11 +96,43 @@ pub(crate) fn run(b: &Brain, ctx: &mut Ctx, r: Forget) -> Result<(Reply, String)
             };
             results.push(json!({"id": it.id.to_string(), "result": res}));
         }
-        Ok((results, forgotten))
+        Ok(Ok((results, used + forgotten)))
     })?;
-    ctx.forgets += forgotten;
+    let (results, used) = done.map_err(|(live, left)| over_budget(b, ctx, &live, left, &reason))?;
     let summary = format!("brain_forget {} items{}", results.len(), if restore { " (restore)" } else { "" });
-    Ok((Reply::Json(json!({"results": results, "budget_left": budget.saturating_sub(ctx.forgets)})), summary))
+    Ok((Reply::Json(json!({"results": results, "budget_left": budget.saturating_sub(used)})), summary))
+}
+
+/// Items `agent` forgot in the last hour. The budget counts per agent, from the timeline, so a
+/// new session (or a daemon restart) does not reset it.
+fn forgotten_lately(c: &Connection, agent: &str) -> Result<u32> {
+    let since = agentsuite_core::fmt_ts(chrono::Utc::now() - chrono::Duration::hours(1));
+    c.prepare_cached(
+        "SELECT count(*) FROM events WHERE agent_id = ?1 AND ts > ?2 AND type IN ('memory.forgotten', 'entity.forgotten', 'link.forgotten')",
+    )
+    .and_then(|mut st| st.query_row(params![agent, since], |r| r.get(0)))
+    .map_err(db_err)
+}
+
+/// The refusal of a forget beyond the budget, after filing a `delete` approval: if the human
+/// approves it, the items are forgotten for the agent.
+fn over_budget(b: &Brain, ctx: &Ctx, live: &[String], left: u32, reason: &str) -> Error {
+    let head = format!(
+        "forget budget: {left} of {} items left this hour and this call forgets {}; more needs human approval",
+        b.0.cfg.forgets_per_session,
+        live.len()
+    );
+    let details = json!({"ids": live, "reason": reason});
+    match b.request_approval(ctx, approvals::DELETE, &live.join(","), reason, Some(&details)) {
+        Ok(Filed::Denied(id)) => Error::new(ErrorCode::Forbidden, format!("{head}, and the human denied forgetting these (a{id}) in the last 24 h"))
+            .fix(format!("leave them, or forget at most {left} now")),
+        Ok(f) => Error::new(
+            ErrorCode::Forbidden,
+            format!("{head}: approval a{} asks the human to forget all {} ({})", f.id(), live.len(), crate::access::how_to_approve(f.id())),
+        )
+        .fix(format!(r#"nothing to retry: they are forgotten if the human approves a{0}; brain_get({{"id":"a{0}"}}) shows the decision"#, f.id())),
+        Err(e) => e,
+    }
 }
 
 pub(crate) fn load(c: &Connection, id: ItemId) -> Result<Item> {

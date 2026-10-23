@@ -27,8 +27,8 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::{App, config, sync, transfer};
 
-type Shared = State<Arc<App>>;
-type Reply = std::result::Result<Json<Value>, ApiError>;
+pub(crate) type Shared = State<Arc<App>>;
+pub(crate) type Reply = std::result::Result<Json<Value>, ApiError>;
 
 pub(crate) fn routes() -> Router<Arc<App>> {
     Router::new()
@@ -49,6 +49,7 @@ pub(crate) fn routes() -> Router<Arc<App>> {
         .route("/api/sync", post(sync_now))
         .route("/api/config", get(get_config).put(put_config))
         .route("/api/log", get(log))
+        .route("/api/mirror/rebuild", post(mirror_rebuild))
 }
 
 /// A brain error as `{"error","fix"}` with the HTTP status of its code.
@@ -78,16 +79,16 @@ fn bad(what: &str, why: String) -> ApiError {
     Error::invalid(format!("bad {what}: {why}")).fix("send the fields docs/DESKTOP.md lists for this route").into()
 }
 
-fn query<T>(q: std::result::Result<Query<T>, QueryRejection>) -> std::result::Result<T, ApiError> {
+pub(crate) fn query<T>(q: std::result::Result<Query<T>, QueryRejection>) -> std::result::Result<T, ApiError> {
     q.map(|Query(q)| q).map_err(|e| bad("query", e.body_text()))
 }
 
-fn body<T>(b: std::result::Result<Json<T>, JsonRejection>) -> std::result::Result<T, ApiError> {
+pub(crate) fn body<T>(b: std::result::Result<Json<T>, JsonRejection>) -> std::result::Result<T, ApiError> {
     b.map(|Json(b)| b).map_err(|e| bad("body", e.body_text()))
 }
 
 /// Runs blocking work (SQLite, ONNX, git, files) off the async runtime.
-async fn blocking(f: impl FnOnce() -> Result<Value> + Send + 'static) -> Reply {
+pub(crate) async fn blocking(f: impl FnOnce() -> Result<Value> + Send + 'static) -> Reply {
     let res = tokio::task::spawn_blocking(f).await.map_err(|e| Error::internal(format!("API task failed: {e}")))?;
     Ok(Json(res?))
 }
@@ -142,6 +143,12 @@ async fn events(State(app): Shared) -> Sse<impl Stream<Item = std::result::Resul
         }
     });
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("ping"))
+}
+
+/// Writes every note of the Markdown mirror again from the brain (on the watcher's thread):
+/// `{notes, written, moved_away, removed, ms}`.
+async fn mirror_rebuild(State(app): Shared) -> Reply {
+    blocking(move || app.watcher.rebuild()).await
 }
 
 async fn sessions(State(app): Shared, q: std::result::Result<Query<SessionList>, QueryRejection>) -> Reply {

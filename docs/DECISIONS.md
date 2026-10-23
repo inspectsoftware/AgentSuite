@@ -197,7 +197,14 @@ that merge by hand: a duplicate costs a little noise, a wrong merge loses a fact
 idle sessions, writes digests and purges, which changed its export hash, so every switch
 looked like "both changed". `sync-state.json` keeps the highest event id at the last sync;
 sync counts only later events an agent caused (not `tool.called`, `session.started`,
-`digest.created` or the end of an auto-closed session). The events table is append-only and
+`digest.created` or the end of an auto-closed session), and not those that changed only rows
+that stay on the device (`task.released`, `approval.requested` and a denied
+`approval.decided`; an approved one may have granted a scope, which travels). Workspace files
+travel (see "Workspace files travel"), so `file.written` and `file.changed` count, and so does a
+file edited while no daemon watched: `sync-state.json` also keeps the hash of the workspace
+listing. Such a device then imports instead of refusing; those events leave its timeline with
+that import.
+The events table is append-only and
 every agent write logs one, so this misses nothing an agent did; diffing two exports would cost
 an export of the old commit per sync. A restore or import rewinds that table (a restored brain
 reuses event ids), so both delete `sync-state.json`: the next sync with a brain on both sides
@@ -349,3 +356,477 @@ Run value; an unticked task removes nothing.
 with this install's `agentsuite-mcp.exe`, so another copy (a cargo install, a second install
 folder) keeps working. They run before `agentsuited stop`, because `claude mcp get`
 health-checks the server, which may start the daemon again.
+
+## 2026-10-23 — CI on three OSes
+
+**macOS builds need macOS 13.4 and link clang's builtins (`.cargo/config.toml`).** ort's prebuilt
+ONNX Runtime is built for 13.4, so declaring rustc's default 11.0 promised support the binary
+lacks. Its CoreML code calls `___isPlatformVersionAtLeast`; std defines it as an internal symbol
+that release LTO drops, so release links fail (debug ones pass); `-fapple-link-rtlib` (ort's
+former documented fix) makes clang add `libclang_rt.osx.a`, which defines it. Raising the target
+alone cannot help: the calls are already compiled into the prebuilt objects.
+
+**An idle unload hands the freed heap back to the OS.** glibc (and macOS malloc) keep freed pages
+for reuse, so on Linux the daemon still held ~110 MB after dropping the model and index, against
+the < 80 MB idle target. `malloc_trim(0)` (glibc) and `malloc_zone_pressure_relief` (macOS) run
+right after the unload; Windows' heap already gave the memory back (66 MB).
+
+## 2026-10-23 — Phase 2: credentials, scopes and approvals
+
+**The bearer is resolved on every request, not once per MCP session.** The guard turns each
+request's token into a principal and the MCP adapter binds the connection's `Ctx` to it before
+every call. Revoking or expiring a credential therefore stops an open connection at its next
+request, and a request that carries another principal's token on someone else's MCP session
+cannot act as that session's agent. The cost is one indexed read per request (the owner token
+needs none). An SSE stream (`/v1/events`) is one request, so it re-checks its credential and its
+agent's brain:read before every event it would send and every 30 s while none come, and ends
+when either is gone: a revoked leaked key gets nothing more, not even until the next restart.
+
+**Unknown, revoked and expired tokens get one answer.** Telling a legitimate user "this key
+expired" would also tell whoever holds a leaked key that it once worked. The single 401 still
+teaches: it names `daemon.token` and where agent tokens and API keys are made, and says a revoked
+or expired one needs a new one; the app's credential list shows which. Secrets carry 256 random
+bits and are looked up by their sha256, so there is nothing to brute-force and no timing that
+depends on how much of a real secret a guess matches.
+
+**A credential's `prefix` is its kind marker plus the next 8 characters** (`as_key_1a2b3c4d`).
+The first 8 characters alone would be `as_key_` plus one, the same for nearly every key.
+
+**An API key `ci` is agent `key-ci`, and creating a key replaces that agent's permissions with
+its scopes.** The key's scopes are the agent's (PHASE2), so a new key of a revoked key's name
+must not inherit what the old one was granted through approvals. Agent tokens never carry
+scopes of their own: they act with the agent's, and creating one for a new agent registers it
+with the default scopes, as its first `session_start` would.
+
+**Credentials are device-local.** `export` does not carry `credentials` or `approvals` (like
+`daemon.token`, which never leaves the device): on a new device, create the tokens and keys
+again. An import or sync pull keeps this device's (see the Phase 2 tables decision), and so does
+a `restore`: a snapshot taken before a key was revoked must not bring it back (nor do the
+device's other own tables go back to the snapshot's; see the final pass). The scopes they
+relied on are in `permissions`, which does travel.
+
+**A missing scope is re-read before it fails, and the session touch re-reads scopes too.** The
+scope check used the scopes loaded at `session_start`, so an approval granted meanwhile would
+not have helped the retry the error tells the agent to make. On a miss the gate reads the
+agent's grants again; the 30 s touch does the same, so a revoked scope stops working within
+30 s instead of at the next session.
+
+**A request the human denied is not filed again for 24 h.** Dedupe "while pending" alone lets
+an agent that retries in a loop put the same request back in the queue right after every
+denial. The agent is told it was denied (`a7`) and to carry on without it. An expired request
+(the human did not answer) may be asked again: nobody said no.
+
+**Approving a delete forgets the items as the human.** PHASE2 says the human performs an
+approved delete from the app; approving it in the app is that act, so the approval does it in
+the same transaction (items still live; pinned or not, it is the human's call), recorded as
+`human` with the agent's reason and the approval id. The agent is told there is nothing to
+retry.
+
+**Approvals expire lazily.** A pending request past its 24 h reads as `expired` at once in every
+list and `brain_get`; the row is marked when the next request is filed or a decision is made.
+No timer, and nothing reads the stored status without going through those.
+
+**Per-key rate limits live in daemon memory.** A sliding minute per credential, counted before
+any brain work; a restart starts every window afresh, which only ever lets a key through
+sooner. Persisting them would cost a write per request.
+
+## 2026-10-23 — Phase 2: workspaces and tasks
+
+**A workspace is the slug of its project's name, and `project` need not be an entity yet.**
+`files:<slug>` is the scope and `workspaces/<slug>/` the folder, readable in Explorer. An id
+(`e7`) or the session's project resolves to the entity's name first. Cost: renaming the project
+entity moves its workspace to a new, empty folder (and scope) until the folder is renamed too.
+
+**`files_list` carries no etag.** PHASE2's Returns column has none, 64 hex chars per entry would
+double a listing, and replacing a file means reading it first anyway, which returns the etag.
+
+**Bad paths are refused, never repaired, with Windows' rules on every OS.** `..`, absolute,
+drive, UNC and `\\?\` paths, `:` (streams), device names (`CON`, `nul.txt`, `COM¹`), names
+ending in a dot or space (Windows strips them, so they alias another file), `<>"|?*` and control
+characters. A brain moves between devices; a name that is fine on Linux must not break on
+Windows. Then every existing part of the path is resolved (links, junctions) and the real path
+must stay inside the root; the index stores it as the disk spells it, so a link or another case
+never gives one file two keys.
+
+**A write renames a temp file into place, under the writer lock, after its rows.** Readers never
+see half a file, the etag check and the write cannot interleave with another writer, and a
+failed write rolls the index and version rows back with it. `append` needs no etag: appends are
+serialized, so none is lost. Versions keep whole previous contents; cost: a 10 MB log appended to
+often keeps up to 100 MB of history.
+
+**`files_search` re-indexes what changed itself.** The watcher misses whatever changed while the
+daemon was down; each search walks its workspace (capped at 10,000 entries) and re-reads files
+whose size or mtime changed, dropping vanished ones. Files written through `files_write` are
+already current.
+
+**Priority 1 is the most urgent.** The opposite of memory importance (5 = most important), but it
+is how task trackers count and how a model reads "P1".
+
+**`tasks_list` defaults to the session's project; `"*"` lists every project.** The same default as
+`files_*` and `tasks_update`; the briefing already lists tasks assigned to the agent anywhere.
+
+**A claim belongs to a session, not an agent.** Two windows of one agent are two workers, and a
+crashed session's leases die with its auto-close. Claiming an open task makes it `in_progress`;
+releasing changes no status, so `in_progress` without a live claim reads as "started, free to
+take". A renewal is not a timeline event; only claims and releases are.
+
+**A blocker note is added, not replaced, and anyone may add one.** `status: blocked` with only a
+`body` appends `Blocked (<agent>, <date>): <note>` under the task's text, so flagging someone
+else's claimed task never clobbers what they wrote. Any other edit of a claimed task is a
+Conflict naming the holder and when the lease ends.
+
+**`next[]` become open tasks, and a step that matches an open task reuses it.** Phase 1 taught
+"repeat any step still open"; that habit must not duplicate tasks. Migration 3 turns each
+project's latest Phase 1 handoff into tasks (the one change to `migration3.sql`), so what the
+briefing showed under "Left for you" stays there under "Open tasks". `sessions.next` is still
+stored.
+
+**The briefing's Inbox is one untrusted block, and showing it marks it seen.** The watcher's
+summaries carry file names from outside (a download can be named anything). The newest 5 are
+shown; older unseen ones are counted and readable with `brain_get`, then count as seen.
+
+**`suite_help`'s overview lists each tool's title, not its first sentence.** Seventeen first
+sentences passed 2 KB; the full descriptions are in every client's tool list anyway.
+
+## 2026-10-23 — Phase 2: the public REST API `/v1`
+
+**One route table drives the router, the OpenAPI document and the fix lines.** Each `/v1` route
+is a row naming its tool and where the arguments come from (path, query typed by the tool's
+schema, body, fixed). The OpenAPI request bodies are the brain's tool schemas minus what the URL
+gives, so REST, MCP, `suite_help` and `docs/TOOLS.md` still share one source. utoipa provides
+the 3.1 model and serialization; its derive macros are not used, because the request types are
+the brain's (schemars) and would have to be copied. (utoipa 5.5 does not compile without its
+default `macros` feature, so it is on.)
+
+**`POST /v1/call/{tool}` reaches what no resource route does.** Phase 2 is done when "a curl
+script can do everything an MCP client can", and the listed routes leave out forgetting entities
+and links, `brain_get` of events, sessions, approvals and inbox items, and (Phase 4) plugin
+tools. One generic route covers them with the same policy. `session_start` and `session_end`
+are refused there: they need the session table. `GET /v1/tasks/{id}` was added next to `PATCH`
+because a REST client will try it.
+
+**Fix lines become REST requests.** The brain teaches with MCP calls (`files_read({...})`); a
+curl user cannot run those. Each call in a fix is rewritten as the first route that can carry its
+arguments, falling back to `POST /v1/call/<tool> {args}`, so a fix is always a request one can
+send as written. A fix that is only an example (the tool's generic one, or the route's) becomes
+the route's example made into this request's: its own path parameters, and for a write `<name>`
+placeholders instead of the example's values. A fix that named `m42` or carried "reset every
+Saturday" was a runnable request against someone else's memory; one an AI follows literally
+must never write example data or touch a resource the caller did not name.
+
+**A `/v1` session belongs to the principal that opened it and lives in daemon memory.** The
+brain keeps a session's state in a `Ctx`; MCP has one per connection, REST one per session id.
+Naming another credential's session is a 404 (it says nothing about whether it exists), and so
+is a session from before a restart: the daemon closes those as orphans anyway. An MCP session
+cannot be used from `/v1`.
+
+**Agent tokens and API keys get one implicit session per credential; the owner names one.** A
+script with a key should not have to manage sessions to remember one fact. The owner token may
+act as any agent, so `/v1` cannot guess which; its error gives the `POST /v1/sessions` request.
+Implicit sessions record model `unknown` (HTTP does not say) and the `User-Agent` as client.
+`/v1` ends sessions a minute (at most half the limit, so a 1-minute limit still lets a session
+live between requests) before the brain's idle limit, so an implicit one is replaced between
+requests instead of being closed by maintenance under one. If the human ends an implicit
+session, one request fails and the next opens a new session: revoking the key is how to stop it.
+An implicit session builds no briefing (`Ctx::skip_briefing`): nobody reads it, and building
+one marks the agent's inbox seen, so the agent's next real briefing (MCP or `POST
+/v1/sessions`) would have lost the news.
+
+**`PUT /v1/files/...` takes the raw body, up to 10 MB.** HTTP clients send files, not JSON with
+base64, and PHASE2 caps only MCP writes at 1 MB, so REST contexts set `Ctx::allow_large_writes`.
+Without `If-Match` a PUT creates (409 if the file exists); with it, it replaces only that
+version, which is HTTP's own no-lost-update rule. `GET` answers `files_read`'s JSON, text wrapped
+as untrusted, not the raw bytes: file text is data whoever reads it, and the etag and paging come
+with it. A workspace file named exactly `search` at the root is read with `POST
+/v1/call/files_read` (the search route wins).
+
+**Status codes follow `/api`: `no_session` is 400.** 201 when a POST created something (a session,
+a task, `action: created`) and when a PUT created its file (no `If-Match`, no append: it can only
+create); a merge, a replace or an unchanged entity is 200. `If-Match: *` is refused: it would
+overwrite whatever is there, and replacing a file needs the version one read. A single-id
+`DELETE /v1/memories/{id}` or restore that did nothing is a 404 (no such id, as `GET` says) or a
+409 (restoring a live memory), so `curl -f` and `raise_for_status` notice; batches keep their
+per-item results through `POST /v1/call/brain_forget`. A method a path does not take is a 405
+and a body over its limit a 413 naming the limit, both problem details (type `invalid_input`).
+
+**`PATCH /v1/memories/{id}` keeps what it omits, the text included.** A REST client changing
+tags should not have to send the text back. `brain_remember` with an `id` takes no `text` to
+mean "keep it" (see the final pass), so the route sends only what the client sent; the stored
+text is read in the same write transaction, so a text edit landing meanwhile is never
+overwritten, and the memory keeps its trust.
+
+**`/v1/events` streams timeline events only, checked like a read.** `call`s carry other agents'
+arguments and results, and session start/end already arrive as `session.started`/`ended`. Types
+are checked against the brain's list (plus the spec's `plugin.loaded`, which Phase 4 will
+emit), so a typo fails instead of streaming nothing. A credential proves `brain:read` with
+a `timeline_query` in its session, and keeps proving it while the stream runs (see the bearer
+decision); the owner's programs already see everything on `/api/events`.
+`project` matches the entity an event is filed under, which live `event`s now carry (`entity`).
+
+**`/v1/openapi.json` and `/docs` need no token, and `/docs` is one offline page of our own.**
+Neither holds brain content, and a browser opening `/docs` sends no bearer. utoipa-swagger-ui
+downloads Swagger UI from GitHub at build time and the Scalar/Redoc/RapiDoc integrations load it
+from a CDN at run time; the spec asks for no CDN. The page (about 200 lines) lists every route
+with forms, keeps the token in the page only, renders replies with `textContent` (they can hold
+untrusted text) and has a CSP that allows connections to the daemon alone.
+
+**`docs/openapi.json` changes only with a CHANGELOG entry.** The test compares the committed file
+with the generated spec as JSON (line endings do not matter); `UPDATE_OPENAPI=1` rewrites it only
+when `CHANGELOG.md` has `## <version>` for the current version. Phase 2's routes are under 0.1.0,
+which was never released.
+
+**The curl demo approves its own scope request when run with `daemon.token`.** The demo agent has
+no `files:<project>` scope, so its first write files an approval. With the owner's token the
+script is the human's own program and calls `/api/approvals/aN/approve`, which shows the whole
+flow; with an API key it stops at the 403, whose detail names the approval and the
+`POST /api/approvals/aN/approve` that grants it (the app's Approvals view comes in Phase 3).
+
+## 2026-10-23 — Phase 2: watcher, inbox and the Markdown mirror
+
+**Frontmatter is read by a strict minimal parser, not a YAML crate.** `serde_yaml` is archived
+and its forks are young; notes need `key: value`, quoted scalars and lists, nothing more
+(`crates/watcher/src/frontmatter.rs`, ~150 lines). It reads what Obsidian's property editor writes
+(block lists, quoted links) and refuses the rest (nested maps, `|`/`>` blocks, anchors, duplicate
+keys) with the line number, so a note is never half understood. Values are written plain only when
+any YAML tool reads them back as the same text, else as JSON strings (valid YAML).
+
+**One thread does the watching, the batching and the mirror.** The mirror's writes and the
+human's edits to the same file can then never interleave. Own writes are recognized by content,
+never by timing: a workspace file whose size and mtime match `files_index` (else its sha256), a
+note whose sha256 matches `mirror_state`. No suppression windows to tune.
+
+**A batch closes after 5 s of quiet (at most 60 s), not 5 s after its first change.** A download
+or a `git checkout` still in progress would otherwise become several inbox items. Workspaces get
+one `file.changed` event per batch per project (files listed in its data, up to 50), not one per
+file, so a checkout of 300 files is one timeline line, matching its one inbox line.
+
+**External changes are attributed to `human`**, as PHASE2 says, though a build or git may have
+made them; the data names the files, not the process.
+
+**A note's title is its `# ` heading; its file name follows the title only while the mirror named
+it.** File names are lossy (60 chars, no `:`), so the heading carries the exact title. Renaming a
+note that was named after its title renames the item (Obsidian's inline title does exactly that).
+A new note the human made, or a note moved into a folder of theirs, stays where it is: moving a
+file away under an open editor would make the editor's next save a second memory.
+
+**Edits merge three ways, with the note's `version:` as the base.** Comparing a note with the
+current brain would undo every agent change made after the note was written, e.g. when the human
+only moved the file. The item at that version comes from its history, and only what the human
+changed against it is applied; when both changed the same field, the human wins (spec: human
+edits win). A note with unread changes is never overwritten; one that cannot be applied stays as
+the human left it until they fix it.
+
+**With a frontmatter, the note is the whole state of its editable fields.** Removing `tags`,
+`entity` or `status` clears them (what deleting a property in Obsidian means); `kind`, `importance`
+and `pinned` keep their value when absent. A note without frontmatter changes only heading and
+text. `id`, provenance and `version` are read-only; other keys (`aliases`, ...) are ignored and not
+kept when the mirror next writes the note. An entity's kind cannot change from its note (the app
+cannot either): an error, not silence.
+
+**Deleting more than 10 notes at once forgets nothing.** That is a folder moved, a sync tool or a
+slip far more often than intent; the notes are written again and the inbox says to use the app.
+Deleting `notes/` itself rewrites it. A deleted note's item is forgotten (soft, restorable); a note
+moved back out of `.trash` restores it. A copy of a note (same id, original still there) becomes a
+new memory.
+
+**A marker file says which brain the notes show.** `notes/.agentsuite-mirror.json` holds the
+latest event's id and time. If an `import`, `restore` or `sync` replaced the brain, reading the
+notes back at start would write the old brain's text over the new one; instead every note is
+written from the brain, and a rebuild moves stale notes that carry an id to `.trash/` (never
+deletes them). Notes without an id are the human's and are never moved or deleted.
+
+**Note edits go through the app's human operations.** One code path for the human: versioned,
+evented and audited (`api.memory.patch`, ...; forget and restore from a note as `notes.forget` /
+`notes.restore`). Each batch adds one `note_edited` inbox item, and each note that could not be
+applied one `note_invalid` item with the reason, so agents learn what the human changed and the
+human (in the app) why a note was not taken.
+
+**Untrusted memories are written raw**, marked `source: untrusted`: the vault is the human's view,
+and the inbox and briefing keep wrapping what reaches a model.
+
+**`mirror --rebuild` goes through the running daemon.** Only the watcher thread writes `notes/`
+while a daemon runs (`POST /api/mirror/rebuild`); without one the command takes the home lock and
+does it itself.
+
+**Configured folders report new files as `download` and nothing about removals.** "new in
+Downloads: report.pdf" is what an agent can act on; a cleaned-up folder is not. Browser and Office
+temp names are ignored, and so are `.git`-like folders and `node_modules` in workspaces.
+`[watcher] folders` takes absolute paths; a missing one is watched once it exists.
+
+`migration3.sql` was left as it is: `mirror_state (path, item_id, sha256)` and the inbox tables
+were enough (the merge base comes from `memory_versions`, not from stored note text).
+
+## 2026-10-23 — Phase 2: making the parts fit
+
+**`tests/tests/phase2.rs` proves "no lost update" by racing, not by taking turns.** Each round,
+the MCP agent (through the shim) and the `/v1` agent (API key) read the same etag and overwrite
+the file at the same moment (`tokio::join!`). Exactly one must win and the other get a Conflict;
+afterwards `file_versions` must hold every replaced content, in order, named by the agent that
+replaced it, and the disk the last winner's. A stale etag sent after the fact proves less: it
+cannot catch a check-then-write race between the two front doors.
+
+**The curl demo works with an agent token or API key.** Such a credential can only be its own
+agent, so the scripts leave `agent_name` to the daemon (`POST /v1/sessions` fills it in) instead
+of sending `curl-demo`, which was refused. The event tail sends the script's session header:
+without it an API key's stream opened an implicit session that stayed open, unused, until it
+idled out.
+
+**Tasks travel with the brain; the rest of Phase 2's tables stay on the device.** Handoffs
+became tasks in Phase 2, so an export without `tasks` would have dropped every "left for you" on
+a device move that Phase 1 carried (their history is in `memory_versions`, which travels too).
+`credentials` and `approvals` stay put (see the credentials decision), and so do leases, the
+inbox, `mirror_state` and the file versions; the workspace index is rebuilt from the files
+(which travel since the final pass). Staying on the device means an import keeps them: every
+sync pull is an import, and dropping them wiped this device's keys, file history and inbox each
+time. Import copies `credentials`, `approvals`, `locks`, `file_versions`, `inbox`,
+`inbox_seen` and `mirror_state` from the brain it replaces, plus a key's agent and grants when
+the export lacks that agent (when it has the agent, its grants win, so a revoked scope stays
+revoked). Approval, inbox and task ids join the sequences import recovers from the timeline. A manifest's `counts` names the tables its export
+holds, so Phase 1 exports still verify and import, and an export never names a table the brain
+does not have yet (a brain not yet opened by this build).
+
+**An import loads an export into the schema it was made with, then migrates.** `Store::open_at`
+creates `brain.db.import` at the export's `schema_version`; the rows go in; then `Store::open`
+runs the later migrations as an upgrade in place would have. So a Phase 1 export's latest
+handoffs become open tasks exactly as migration 3 converts a Phase 1 brain, and a future
+migration's data conversion applies to imports for free.
+
+**The human's approval decisions are inbox items** (`approval`, summary `approved a7: scope
+files:webapp for codex`). PHASE2 lists the kind; an agent whose session ended before the human
+decided would otherwise learn it only by retrying. The inbox is shared, so every agent's next
+briefing shows the decision once; that is also how the others learn who may now write a
+workspace.
+
+**A refused oversize body closes the connection.** When a `/v1` body is over its limit, axum
+stops reading and the rest stays on the socket; hyper then drops the connection after the
+problem reply, which said nothing about it, so a pooling client (reqwest, later the SDKs) sent its
+next request into a closing connection and failed (`rest.rs` did, under load). The reply now
+carries `Connection: close`.
+
+**The mirror's idle cost is measured, and cut to fit the 80 MB budget.** The bench measured idle
+RAM 3 s after a start on a home without notes, before the mirror had written any. Measured once
+the mirror holds all 100k notes (a restart that reads them back), the daemon idled at 94 MB with
+`hash` and 104 MB after a bge-small unload. Two changes bring that to about 48 MB and 71 MB: the
+mirror's in-memory record of what it wrote keeps one lowercased key, one path and the raw
+sha256 per note instead of two copies of the path and a hex string (47 MB → 28 MB at 100k), and
+once its pass over every note is done the watcher has SQLite drop the page caches that pass
+filled (`Store::release_memory`, `PRAGMA shrink_memory`). The bench now measures both idle
+targets with the mirror built; the first start's 100k-note write takes about two minutes there.
+
+## 2026-10-23 — Phase 2: from the security and agent-UX review (brain)
+
+**Budgets belong to the agent, not the session.** `session_start` is free, so per-session counters
+let a loop of new sessions forget without asking and write past the limit. The write limit is now
+per agent and rolling minute (in memory); the forget budget per agent and rolling hour, counted
+from the timeline's `*.forgotten` events, so a restart does not reset it either and a restore
+refunds nothing. `forgets_per_session` keeps its name in `config.toml`.
+
+**Reading brain content takes `brain:read` by every route.** MCP resources and prompts go through
+the read tools' gate (`Brain::view`): a credential needs its session and `brain:read`, and every
+read is recorded and audited like a tool call; the owner may still read them without a session.
+`session_start` without `brain:read` returns only its first line; naming a project that does not
+exist there needs `brain:write`, since it creates an entity.
+
+**A files call resolves its workspace once.** The scope check and the I/O share one resolution,
+so a rename in between cannot redirect the call. A read naming a project that is neither an
+entity nor a folder is not found instead of filing a scope request, and one agent may have at
+most 10 approval requests waiting: a loop over made-up names cannot bury the human's queue.
+
+**A write's temp file has a random name and is opened with `create_new`** (`tempfile`), so a link
+planted at a predictable name beside the file is never written through.
+
+**Indexing reads files outside the writer lock and commits 64 files (or 8 MB) at a time.** A big
+pass (a clone into a workspace, the first search) no longer stalls every agent's writes; a file
+that changed between its read and its transaction is left to whatever changed it. Search and
+glob listings skip hidden folders and `node_modules`, as the watcher does.
+
+**Outside file names stay out of event summaries.** `file.changed` says "3 files changed in
+webapp"; the names are in its data and in the inbox item, both returned wrapped as untrusted.
+Recent activity also leaves out what other sections carry (tasks created, claimed, released;
+files changed; approvals decided), so handoffs stay in view.
+
+**One unseen inbox item per workspace.** While no agent has seen the newest item and it is the
+same workspace's `files_changed`, the next batch joins it instead of adding one (PHASE2 says one
+per batch; a human saving every few seconds made dozens and pushed real news out of the five).
+
+**An agent may take over its own claim from an earlier session.** A killed client leaves its
+session open until the idle close, and its lease live; the same agent's next session gets a
+Conflict saying so, and `tasks_claim` with `takeover: true` moves the lease. Between agents a
+claim still belongs to its session. A claim that arrives as its session closes is refused, so no
+lease outlives its session.
+
+**Tasks show what they wait for, and `session_end` can close them.** `waits_for` (unfinished
+`depends_on`) on list rows, claims and briefing lines; claiming stays allowed, a dependency is
+advice. `session_end`'s `done: ["k3"]` sets finished tasks done under tasks_update's holder rule.
+An assignee who never started a session is kept (work may be assigned ahead) with a `note`.
+
+**`files_search` hits point where FTS5 matched**: the line with the most words `highlight()`
+marked, stems included, and its char `offset` for `files_read`. `files_read` takes `version` to
+recover what a write replaced; `if_match` without `mode` overwrites.
+
+**Scope refusals say how the human approves today** (`POST /api/approvals/aN/approve`, README),
+until the app's Approvals view (Phase 3). Without `brain:read` they offer no `brain_get` status
+check, which would be refused too.
+
+## 2026-10-23 — Phase 2: final pass
+
+**A restore keeps this device's own tables as they are now.** A snapshot holds the credentials
+of its day, so restoring one brought a revoked key back to life and dropped keys made since.
+Restore now replaces the snapshot's `credentials` with the current ones (and the agents and
+grants only they brought), and its approvals, leases, file versions, inbox, inbox marks and
+mirror state with the current ones too, exactly as import does (one list, `transfer::LOCAL`):
+those describe this device now (its workspaces, its notes, what the human was asked), not the
+day of the snapshot. The brain itself, grants included, is restored as it was, and the
+workspace index is rebuilt from the files, which a restore does not touch.
+
+**`session_idle_minutes` must be 1 or more.** 0 made `/v1` and the brain's upkeep end every
+session at once; `config.toml` with it is refused at start and on save, naming the fix.
+
+**The watcher's paths are checked against the workspace too**, not only the tools'. A path a
+watcher reports that resolves out of the workspace (inotify follows links) is never read and
+counts as gone, so a stale index row is dropped. The mirror's temp files get random names, as
+`files_write`'s do.
+
+**A `files_write` fix reads as the `PUT` that does it** on `/v1` (`PUT /v1/files/demo/a.md
+(body: the content; header If-Match: <etag>)`), not `POST /v1/call/files_write`, and
+`GET /v1/files/...` takes `version`.
+
+**An update by id keeps the memory's trust.** `brain_remember` with an `id` and no `untrusted`
+used to store the text as the agent's own, so retagging a memory copied from a web page made it
+trusted (briefing core, unwrapped). Omitted, `untrusted` now keeps its value like every other
+field; only `untrusted:false` vouches for the text. `PATCH /v1/memories/{id}` relies on it.
+
+**Workspace files travel with the brain.** Export format 2 adds `brain/workspaces/<project>/<path>`
+(byte for byte; the sync repo checks out with `-text`) and `brain/workspaces.jsonl`, one
+`{project, path, size, sha256}` line per file in path order, which the content hash covers, so
+an unchanged device exports the same hash as the one it imported from. What travels is what
+`files_search` sees: links are never followed, `.git`-like folders and `node_modules` stay (a
+repo checkout carries its own history), and so do files over 10 MB, which the manifest names in
+`skipped` and export and sync print. An import makes the workspaces match the export (sync moves
+one state between devices; it does not merge): every listed path is checked and its links
+resolved before anything changes, the files a device has that the export does not list are
+removed, changed ones replaced through a temp file, and what each held is first kept as a file
+version by `human` (who ran the import), readable with `files_read` `version`. Files that never
+travel stay as they are. Then `files_index` is rebuilt from the disk, so nothing an import wrote
+shows up as an outside change. Format 1 exports still import and leave the workspaces alone.
+A file edited while no daemon watched leaves no event, so `sync-state.json` keeps the hash of
+the workspace listing at the last sync; when both sides changed, a different hash here is a
+change ("workspace files changed") and sync asks for `--prefer` instead of importing over it.
+
+**`brain_remember` with an `id` may omit `text`.** Retagging or re-titling a memory should not
+need its text sent back, and a client that reads then writes back the text overwrites an edit
+made in between. Without `text`, the update keeps the stored one, read inside the write
+transaction (the embedding is computed outside the lock from the text read before it; if the
+text changed meanwhile, the backfill embeds the memory again). Creating still needs `text`,
+which the OpenAPI document states for `POST /v1/memories` (and `title` for `POST /v1/tasks`)
+through the route's `needs`.
+
+**Tags drop a leading `#`.** Obsidian and chat spell tags `#ops`; agents often copy that. Stored
+as `#ops` beside `ops` they split one tag in two for search filters. `norm_tag` (trim, drop
+leading `#`, lowercase) is the one rule, used by the tools, the desktop app's edits and the
+mirror reading a note back, so a note still reads back exactly the tags it was written with.
+
+**Every `/v1` route forwards every argument of its tool**, checked by a test over the route
+table: each tool argument comes from the path, the query, the body, a fixed value, or is left
+on purpose to the tool's other route (`omit`, or a short list such as `restore` on
+`DELETE /v1/memories/{id}`), so a new tool argument cannot silently miss its REST route.

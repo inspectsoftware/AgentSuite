@@ -1,8 +1,10 @@
-//! `agentsuited sync`: moves the brain between devices through a private git repo holding an
-//! export (see `transfer`), using the git CLI. Single-writer migration, not multi-master: ids
-//! are rowids, so two devices writing between syncs would collide. When both sides changed it
-//! stops unless told which one wins. What the daemon writes on its own (auto-closed sessions,
-//! digests, purges) is not a change: only the events agents cause count.
+//! `agentsuited sync`: moves the brain and the workspace files between devices through a
+//! private git repo holding an export (see `transfer`), using the git CLI. Single-writer
+//! migration, not multi-master: ids are rowids, so two devices writing between syncs would
+//! collide. When both sides changed it stops unless told which one wins. What the daemon writes
+//! on its own (auto-closed sessions, digests, purges) is not a change, nor is what changed only
+//! rows that stay on this device: only the events agents (and the human, in workspace files)
+//! cause in what travels count, and workspace files changed while no daemon watched.
 
 use std::io::IsTerminal;
 use std::path::Path;
@@ -45,6 +47,9 @@ struct State {
     /// Highest `events.id` of the brain synced: later events were written on this device since.
     #[serde(default)]
     last_event: i64,
+    /// The workspace files' listing hash then: files edited while no daemon ran leave no event.
+    #[serde(default)]
+    files_hash: String,
     synced_at: String,
 }
 
@@ -104,6 +109,13 @@ pub fn sync(home: &Path, repo: Option<String>, prefer: Option<Prefer>, push_only
             Some(Prefer::Remote) => Step::Import,
             None => {
                 let changes = state.as_ref().map(|s| changes_since(home, s.last_event)).transpose()?;
+                let files_changed = state.as_ref().zip(local.as_ref()).is_some_and(|(s, m)| s.files_hash != m.files_hash);
+                let changes = changes.map(|(n, mut first)| {
+                    if files_changed {
+                        first.insert(0, "workspace files changed".into());
+                    }
+                    (n + usize::from(files_changed), first)
+                });
                 // Only the daemon's upkeep here: the repo's brain loses nothing of this one.
                 if changes.as_ref().is_some_and(|(n, _)| *n == 0) {
                     Step::Import
@@ -114,9 +126,9 @@ pub fn sync(home: &Path, repo: Option<String>, prefer: Option<Prefer>, push_only
         },
     };
 
-    let (outcome, done, hash, mark) = match step {
+    let (outcome, done, synced, mark) = match step {
         Step::Nothing if r.is_none() => ("nothing", format!("nothing to sync yet: this brain and {repo} are both empty"), None, mark),
-        Step::Nothing => ("up_to_date", format!("up to date with {repo}"), l, mark),
+        Step::Nothing => ("up_to_date", format!("up to date with {repo}"), local.as_ref(), mark),
         Step::Push => {
             let m = local.as_ref().expect("only a local brain is pushed");
             // Without a daemon they are left over from a crash, and the next start closes them.
@@ -139,7 +151,15 @@ pub fn sync(home: &Path, repo: Option<String>, prefer: Option<Prefer>, push_only
                 .then(|| git_ok(&clone, &["rev-parse", "--short", "HEAD"], &restart(home)))
                 .transpose()?;
             publish(home, tmp.path(), m, &repo)?;
-            let mut done = format!("pushed this brain ({} memories, {} entities) to {repo}", m.count("memories"), m.count("entities"));
+            let mut done = format!(
+                "pushed this brain ({} memories, {} entities, {} workspace files) to {repo}",
+                m.count("memories"),
+                m.count("entities"),
+                m.count("workspaces")
+            );
+            if let Some(note) = m.skipped_note() {
+                done += &format!("\n{note}");
+            }
             if let Some(c) = replaced.as_deref().map(str::trim) {
                 done += &format!(
                     "\nthe repo's previous brain stays in its history as commit {c}; to get it back: git clone {repo} DIR, git -C DIR checkout {c}, {}, {}",
@@ -147,7 +167,7 @@ pub fn sync(home: &Path, repo: Option<String>, prefer: Option<Prefer>, push_only
                     agentsuited(home, "import DIR --yes")
                 );
             }
-            ("pushed", done, l, mark)
+            ("pushed", done, local.as_ref(), mark)
         }
         Step::Import if push_only => {
             return Err(Error::new(
@@ -165,11 +185,11 @@ pub fn sync(home: &Path, repo: Option<String>, prefer: Option<Prefer>, push_only
                 .fix(format!("{}, then {again} (the next MCP connection starts the daemon again)", agentsuited(home, "stop"))));
             };
             let done = transfer::import(home, &clone, true, &lock)?;
-            ("imported", format!("{done}\nfrom {repo}"), r, last_event(home)?)
+            ("imported", format!("{done}\nfrom {repo}"), remote.as_ref(), last_event(home)?)
         }
     };
-    if let Some(h) = hash {
-        let state = State { repo, content_hash: h.to_string(), last_event: mark, synced_at: now() };
+    if let Some(m) = synced {
+        let state = State { repo, content_hash: m.content_hash.clone(), last_event: mark, files_hash: m.files_hash.clone(), synced_at: now() };
         let file = paths::sync_state(home);
         std::fs::write(&file, serde_json::to_string_pretty(&state)? + "\n").map_err(io_err("write", &file, &writable))?;
     }
@@ -228,15 +248,17 @@ fn last_event(home: &Path) -> Result<i64> {
 /// How many events after `after` agents caused in the brain under `home`, and the first few of
 /// their summaries. The daemon's upkeep is left out: tool-call records, notes (narration) and
 /// session starts (a session that only read), sessions closed by the daemon or the human (as
-/// an auto-close) and digests. The events table is append-only,
-/// so every write an agent makes shows up here.
+/// an auto-close) and digests. So is what changed only rows that stay on this device (see
+/// `transfer::LOCAL`): leases, approval requests and denials. Workspace files travel, so their
+/// events count. The events table is append-only, so every write an agent makes shows up here.
 fn changes_since(home: &Path, after: i64) -> Result<(usize, Vec<String>)> {
     let c = transfer::read_only(&paths::db(home))?;
     let mut st = c
         .prepare(
             "SELECT summary, count(*) OVER () FROM events WHERE id > ?1
-               AND type NOT IN ('tool.called', 'note', 'session.started', 'digest.created')
+               AND type NOT IN ('tool.called', 'note', 'session.started', 'digest.created', 'task.released', 'approval.requested')
                AND NOT (type = 'session.ended' AND session_id IN (SELECT id FROM sessions WHERE end_kind IN ('auto', 'human')))
+               AND NOT (type = 'approval.decided' AND data ->> '$.status' = 'denied')
              ORDER BY id LIMIT 3",
         )
         .map_err(db_err)?;
@@ -345,4 +367,36 @@ fn git_ok(dir: &Path, args: &[&str], fix: &str) -> Result<String> {
         return Err(Error::internal(format!("git {} failed:\n{}", args.join(" "), why.trim())).fix(fix));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use agentsuite_store::Store;
+
+    use super::*;
+
+    #[test]
+    fn only_what_travels_is_a_change() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::open(&paths::db(home.path())).unwrap();
+        store
+            .write(|tx| {
+                tx.execute_batch(
+                    r#"INSERT INTO events(ts, type, agent_id, summary, data) VALUES
+                         ('t', 'file.changed', 'human', '1 file changed in webapp', NULL),
+                         ('t', 'file.written', 'codex', 'wrote webapp/plan.md', NULL),
+                         ('t', 'approval.requested', 'codex', 'asks scope files:x', NULL),
+                         ('t', 'approval.decided', 'human', 'denied a1: scope files:y for codex', '{"status":"denied"}'),
+                         ('t', 'task.released', 'codex', 'released k1 (released)', NULL),
+                         ('t', 'approval.decided', 'human', 'approved a2: scope files:x for codex', '{"status":"approved"}'),
+                         ('t', 'memory.created', 'codex', 'saved m1', NULL);"#,
+                )
+                .map_err(db_err)
+            })
+            .unwrap();
+        drop(store);
+        let (n, first) = changes_since(home.path(), 0).unwrap();
+        let want = ["1 file changed in webapp", "wrote webapp/plan.md", "approved a2: scope files:x for codex"].map(String::from);
+        assert_eq!((n, first), (4, want.to_vec()), "workspace files travel, and a granted scope is in permissions, which travels too");
+    }
 }

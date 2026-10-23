@@ -8,7 +8,7 @@ use agentsuite_tests::{Client, DaemonGuard, bins, call_tool, ok, ok_json, write_
 use rmcp::model::{GetPromptRequestParams, ReadResourceRequestParams, ResourceContents};
 use serde_json::{Value, json};
 
-const TOOLS: [&str; 10] = [
+const TOOLS: [&str; 17] = [
     "session_start",
     "session_end",
     "brain_search",
@@ -17,6 +17,13 @@ const TOOLS: [&str; 10] = [
     "brain_link",
     "brain_forget",
     "timeline_query",
+    "files_read",
+    "files_write",
+    "files_list",
+    "files_search",
+    "tasks_list",
+    "tasks_update",
+    "tasks_claim",
     "session_note",
     "suite_help",
 ];
@@ -96,6 +103,25 @@ fn seed(home: &Path) {
         call(&mut ctx, "brain_remember", json!({"text": text, "kind": kinds[i % 8], "tags": tags, "importance": 1 + i % 5, "entity": project, "dedupe": false}));
     }
     call(&mut ctx, "session_end", json!({"summary": "Seeded the brain", "next": ["Check the briefing size"]}));
+    // The conformance agent may use billing-service's workspace, which holds a few files.
+    let mut ctx = Ctx::new(Some("seed/1".into()));
+    call(&mut ctx, "session_start", json!({"agent_name": "conformance", "model": "seed-model", "project": "billing-service"}));
+    b.store()
+        .write(|tx| {
+            tx.execute("INSERT INTO permissions VALUES ('conformance', 'files:billing-service', 'human', 't')", [])
+                .map(drop)
+                .map_err(agentsuite_store::db_err)
+        })
+        .unwrap();
+    for (path, text) in [
+        ("README.md", "# billing-service\nInvoices, payments and the Postgres 17 migration.\n"),
+        ("docs/cutover.md", "# Cutover\n1. Dry run on staging.\n2. Freeze writes, migrate, verify row counts.\n3. Roll back if p95 latency doubles.\n"),
+        ("src/retry.rs", "// Retries with exponential backoff, capped at 30 s.\npub fn backoff(attempt: u32) -> u64 { (1 << attempt.min(5)) * 1000 }\n"),
+    ] {
+        call(&mut ctx, "files_write", json!({"path": path, "text": text}));
+    }
+    call(&mut ctx, "tasks_update", json!({"title": "Dry-run the billing cutover on staging", "priority": 1}));
+    call(&mut ctx, "session_end", json!({"summary": "Seeded the workspace"}));
 }
 
 /// A daemon on a seeded home plus a client with an open session.
@@ -181,6 +207,14 @@ async fn typical_responses_fit_the_budget() {
         ("suite_help", json!({})),
         ("suite_help", json!({"tool": "brain_remember"})),
         ("brain_forget", json!({"ids": ["e21"], "reason": "conformance check cleanup"})),
+        ("files_list", json!({})),
+        ("files_read", json!({"path": "docs/cutover.md"})),
+        ("files_write", json!({"path": "notes/conformance.md", "text": "Typical replies stay under 2 KB.\n"})),
+        ("files_search", json!({"query": "rollback latency backoff"})),
+        ("tasks_list", json!({})),
+        ("tasks_update", json!({"title": "Keep replies under 2 KB", "priority": 2})),
+        ("tasks_claim", json!({"id": "k1"})),
+        ("brain_get", json!({"id": "k1"})),
         ("session_note", json!({"text": "Checking that typical replies stay under 2 KB"})),
         ("session_end", json!({"summary": "Checked response sizes", "learned": ["Typical replies stay under 2 KB"], "next": ["Keep it that way"]})),
     ];

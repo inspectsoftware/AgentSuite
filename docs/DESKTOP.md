@@ -37,7 +37,7 @@ subscribers lose old events, never block the brain). `LiveEvent` serializes with
 | type | fields | when |
 | --- | --- | --- |
 | `call` | `ts, agent, session, tool, args` (redacted like audit.log, strings ≤ 200 chars), `ok, error` (code or null), `ms, bytes, summary` (the tool.called summary), `preview` (reply text, ≤ 1,500 chars, untrusted parts still wrapped) | every `Brain::call`, after it finishes |
-| `event` | `ts, id` (`t9`), `event` (type), `agent, session, item, summary` | every timeline event written (memory.created, session.started, digest.created, …), except tool.called (already a `call`) |
+| `event` | `ts, id` (`t9`), `event` (type), `agent, session, item, entity` (`e7`: the project or entity it is filed under, or null), `summary` | every timeline event written (memory.created, session.started, digest.created, …), except tool.called (already a `call`) |
 | `note` | `ts, agent, session, text` | `session_note` |
 | `session` | `ts, session, agent, model, purpose, state` (`started` / `ended`), `end_kind` | session start/end (explicit, auto, human) |
 
@@ -82,12 +82,24 @@ scope checks or forget budget, and are versioned, evented and audited like any o
 | GET `/api/config` | | `{path, text}` (raw config.toml) |
 | PUT `/api/config` | `{text}` | `{saved: true, restart_required: true}`; invalid TOML → 400 naming line and column |
 | GET `/api/log` | `lines` (≤ 2000, default 300) | `{path, lines: [..]}` tail of `logs/agentsuited.log` |
+| GET `/api/credentials` | | `{credentials: [{id, kind: "agent" \| "api_key", name, agent, prefix, scopes, rate_limit_per_min, created_at, expires_at, last_used_at, revoked_at, status: "active" \| "expired" \| "revoked"}]}` newest first; `id` is a number, `scopes` the agent's current grants, never a secret |
+| POST `/api/credentials` | `{kind: "agent", agent, name?, expires_at?, rate_limit_per_min?}` or `{kind: "api_key", name, scopes: [..], expires_at?, rate_limit_per_min? (default 120)}` | the row plus `secret` (`as_agt_…` / `as_key_…`) and `note`: the only time the secret is shown. An API key acts as agent `key-<name>` with exactly its scopes; an agent token registers its agent (brain:read, brain:write) if new. A live credential's name is unique per kind (409) |
+| POST `/api/credentials/{id}/revoke` | | the row, `status: "revoked"`; requests with it get 401 at once |
+| GET `/api/approvals` | `status` (pending, approved, denied, expired), `limit` (≤ 100, default 50), `cursor` | `{approvals: [{id: "a7", kind: "scope" \| "delete", agent, session, subject, reason, details, status, created_at, expires_at, decided_at, decided_by}], next_cursor}` newest first; a delete's `details` is `{ids, reason}` |
+| POST `/api/approvals/{id}/approve` | | `{id, status: "approved", kind, agent, subject}`; a scope is granted to the agent; a delete forgets its items as `human` and adds `results: [{id, result}]` |
+| POST `/api/approvals/{id}/deny` | | `{id, status: "denied", kind, agent, subject}`; the same request is not filed again for 24 h |
+| POST `/api/mirror/rebuild` | | `{notes, written, moved_away, removed, ms}`: every note of the Markdown mirror (`notes/`) written again from the brain, on the watcher's thread; notes carrying an id that are not their item's current note move to `notes/.trash/` (what `agentsuited mirror --rebuild` calls while the daemon runs) |
 | POST `/shutdown` | | (exists) |
+
+Agent tokens and API keys are refused on every `/api` route and `/shutdown` (403); they work on
+`/mcp` and `/v1` only. Approval requests and decisions arrive live as `event`s
+`approval.requested` / `approval.decided` (item `a7`).
 
 New CLI subcommand: `agentsuited restore <snapshot-name> [--yes]`: needs the home lock (daemon
 stopped), snapshots the current brain as `pre-import-…`, replaces `brain.db` with the snapshot
-and deletes `sync-state.json` (as `import` does), so the next sync asks before replacing either
-brain.
+(keeping this device's keys, approvals, task claims, file versions, inbox and mirror state as
+they are now) and deletes `sync-state.json` (as `import` does), so the next sync asks before
+replacing either brain.
 
 ## The app (`apps/desktop`)
 

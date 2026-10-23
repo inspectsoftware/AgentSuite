@@ -227,6 +227,7 @@ impl Brain {
     pub(crate) fn unload_if_idle(&self) {
         if self.0.embed.unload_if_idle(Duration::from_secs(self.0.cfg.embed_idle_unload_secs)) {
             self.0.vindex.clear();
+            release_freed_heap();
         }
     }
 
@@ -287,6 +288,27 @@ impl Brain {
             })?;
             after = last;
         }
+    }
+}
+
+/// Returns the heap that an unload just freed to the OS. glibc and macOS malloc keep freed pages
+/// for reuse, so on Linux an unloaded model still held ~110 MB of RSS (Windows' heap gave it back).
+fn release_freed_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        // SAFETY: glibc's malloc_trim takes no pointers and is thread-safe.
+        unsafe { malloc_trim(0) };
+    }
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: a null zone means every zone, and goal 0 means as much as possible.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
     }
 }
 

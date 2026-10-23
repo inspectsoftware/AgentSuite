@@ -14,6 +14,7 @@ pub struct Config {
     pub limits: Limits,
     pub maintenance: Maintenance,
     pub sync: SyncRepo,
+    pub watcher: Watcher,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -49,6 +50,13 @@ pub struct Maintenance {
 #[serde(default)]
 pub struct SyncRepo {
     pub repo: String,
+}
+
+/// `[watcher]`: folders watched besides the workspaces and the notes.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Watcher {
+    pub folders: Vec<String>,
 }
 
 impl Default for Server {
@@ -98,9 +106,9 @@ model = "bge-small-en-v1.5"
 idle_unload_secs = 600
 
 [limits]
-# Write calls allowed per session per minute.
+# Write calls one agent may make per rolling minute.
 writes_per_minute = 60
-# Items one session may forget.
+# Items one agent may forget per rolling hour; beyond it a forget waits for your approval.
 forgets_per_session = 5
 
 [maintenance]
@@ -108,8 +116,14 @@ forgets_per_session = 5
 snapshot_keep_days = 30
 # Days before forgotten items are purged for good.
 soft_delete_days = 30
-# Open sessions idle this many minutes are closed with a digest.
+# Open sessions idle this many minutes are closed with a digest (1 or more).
 session_idle_minutes = 120
+
+[watcher]
+# Folders to watch besides the project workspaces (always watched). New and changed files there
+# show up in the next agent's briefing under Inbox. Absolute paths, e.g.
+# folders = ['C:\Users\you\Downloads']
+folders = []
 
 # [sync]
 # Private git repo that `agentsuited sync` moves the brain through between devices.
@@ -140,7 +154,17 @@ impl Config {
         for key in unknown_keys(&table, &known, "") {
             tracing::warn!("{}: unknown key '{key}' ignored", path.display());
         }
-        toml::from_str(&text).map_err(invalid)
+        let cfg: Config = toml::from_str(&text).map_err(invalid)?;
+        cfg.check().map_err(|e| format!("invalid {}: {e}", path.display()))?;
+        Ok(cfg)
+    }
+
+    /// Values TOML types cannot rule out, each refused with the line that fixes it.
+    fn check(&self) -> Result<(), String> {
+        if self.maintenance.session_idle_minutes == 0 {
+            return Err("[maintenance] session_idle_minutes = 0 would close every session at once\nfix: session_idle_minutes = 120 (any value from 1)".into());
+        }
+        Ok(())
     }
 
     pub fn brain(&self) -> agentsuite_brain::Config {
@@ -161,6 +185,7 @@ impl Config {
 /// from starting.
 pub fn validate(text: &str) -> Result<(), String> {
     let cfg: Config = toml::from_str(text).map_err(|e| e.to_string())?;
+    cfg.check()?;
     // Embedder::new in agentsuite-brain accepts these.
     let models = ["bge-small-en-v1.5", "hash", "none"];
     if !models.contains(&cfg.embedding.model.as_str()) {
@@ -230,6 +255,10 @@ mod tests {
         std::fs::write(paths::config(dir.path()), "[server]\nbind = 7878").unwrap();
         let e = Config::load(dir.path()).unwrap_err();
         assert!(e.contains("bind"), "{e}");
+        std::fs::write(paths::config(dir.path()), "[maintenance]\nsession_idle_minutes = 0").unwrap();
+        let e = Config::load(dir.path()).unwrap_err();
+        assert!(e.contains("session_idle_minutes = 0") && e.contains("fix:"), "{e}");
+        assert!(validate("[maintenance]\nsession_idle_minutes = 0").is_err() && validate("[maintenance]\nsession_idle_minutes = 1").is_ok());
     }
 
     #[test]

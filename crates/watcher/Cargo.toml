@@ -1,0 +1,21 @@
+[package]
+name = "agentsuite-watcher"
+description = "File watcher, inbox batching and the Markdown mirror (notes/) for AgentSuite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agentsuite-brain.workspace = true
+agentsuite-core.workspace = true
+notify.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+# The mirror's temp files: random names opened with create_new.
+tempfile.workspace = true
+# Only to read the brain's live-event channel.
+tokio = { version = "1.54", default-features = false, features = ["sync"] }
+tracing.workspace = true
+
+[dev-dependencies]
+agentsuite-store.workspace = true

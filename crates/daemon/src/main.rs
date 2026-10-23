@@ -1,8 +1,10 @@
 //! agentsuited: owns `brain.db` and serves the brain over MCP (Streamable HTTP) on loopback,
-//! plus the viewer API (`/api`) for the desktop app. Its commands stop a running daemon and
+//! plus the viewer API (`/api`) for the desktop app and the public REST API (`/v1`, crate
+//! `agentsuite-api`). Its commands stop a running daemon and
 //! export, import, sync or restore the brain.
 
 mod api;
+mod auth;
 mod config;
 mod sync;
 mod transfer;
@@ -18,23 +20,20 @@ use std::time::{Duration, Instant};
 use agentsuite_brain::Brain;
 use agentsuite_core::{Error, ErrorCode, paths};
 use agentsuite_mcp_server::AgentSuiteServer;
-use axum::extract::{Request, State};
-use axum::http::{StatusCode, header};
-use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::extract::State;
+use axum::middleware;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use serde_json::Value;
-use subtle::ConstantTimeEq;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, watch};
 
 const USAGE: &str = "usage: agentsuited [--bind ADDR] [--home DIR]
        agentsuited stop | export DIR | import DIR [--yes] | sync [--repo URL] [--prefer local|remote]
-       agentsuited restore SNAPSHOT [--yes]
+       agentsuited restore SNAPSHOT [--yes] | mirror --rebuild
        agentsuited --version | --help
 
 Runs the AgentSuite daemon: the shared brain for every AI on this computer, served over MCP
@@ -46,16 +45,20 @@ One daemon per data directory: a second one says where the first runs and exits.
 
 Commands (each takes --home):
   stop         stop the daemon of this data directory (waits up to 10 s for it to finish)
-  export DIR   write the brain to DIR/brain/: one JSON-lines file per table and manifest.json.
-               Works while the daemon runs. Embeddings are not exported.
-  import DIR   replace this brain with the export in DIR. The daemon must be stopped. The old
-               brain.db is snapshotted to snapshots/ first; --yes is needed when it holds
-               memories or entities. Vectors of rows the import leaves unchanged are kept; the
-               daemon embeds the rest.
-  sync         move the brain between devices through a private git repo (--repo URL, saved
-               to config.toml [sync] once it clones): pushes this brain when only it changed
-               (no session may be open while the daemon runs), imports the repo's when only
-               that changed (daemon stopped). What the daemon writes on its own (auto-closed
+  export DIR   write the brain to DIR/brain/: one JSON-lines file per table, manifest.json,
+               and the workspace files (up to 10 MB each; .git-like folders, node_modules and
+               links stay behind). Works while the daemon runs. Embeddings are not exported.
+  import DIR   replace this brain and the workspace files with the export in DIR. The daemon
+               must be stopped. The old brain.db is snapshotted to snapshots/ first; --yes is
+               needed when it holds memories or entities. What a replaced or removed workspace
+               file held is kept as a file version. Vectors of rows the import leaves unchanged
+               are kept; the daemon embeds the rest. This device's API keys, agent tokens,
+               approvals, task claims, file versions, inbox and mirror state are kept as they
+               are (they are never exported).
+  sync         move the brain and the workspace files between devices through a private git
+               repo (--repo URL, saved to config.toml [sync] once it clones): pushes this
+               brain when only it changed (no session may be open while the daemon runs),
+               imports the repo's when only that changed (daemon stopped). What the daemon writes on its own (auto-closed
                sessions, digests) is not a change. Single-writer migration, not multi-master:
                use one device at a time and sync when you switch. When both changed it stops;
                --prefer local (push this brain on top of the repo's history) or --prefer remote
@@ -63,7 +66,13 @@ Commands (each takes --home):
   restore SNAPSHOT
                replace this brain with snapshots/SNAPSHOT (a file name, e.g.
                brain-2026-10-22.db). The daemon must be stopped. The current brain.db is
-               snapshotted first; --yes is needed when it holds memories or entities.
+               snapshotted first; --yes is needed when it holds memories or entities. This
+               device's API keys, agent tokens, approvals, task claims, file versions, inbox
+               and mirror state stay as they are now (revoked keys stay revoked); the workspace
+               files are not touched.
+  mirror --rebuild
+               write every note of the Markdown mirror (notes/) again from the brain, edits
+               not read back yet included. Through the running daemon, or on its own.
 
 Logging: AGENTSUITE_LOG or RUST_LOG filter (default info), to stderr.";
 
@@ -74,6 +83,7 @@ enum Cmd {
     Import(PathBuf),
     Sync,
     Restore(String),
+    MirrorRebuild,
 }
 
 struct Args {
@@ -87,7 +97,7 @@ struct Args {
 
 /// `Ok(None)` when `--help`/`--version` already answered.
 fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
-    let (mut bind, mut home, mut yes, mut repo, mut prefer) = (None, None, false, None, None);
+    let (mut bind, mut home, mut yes, mut repo, mut prefer, mut rebuild) = (None, None, false, None, None, false);
     let mut words = Vec::new();
     while let Some(a) = it.next() {
         let mut value = || it.next().ok_or_else(|| format!("{a} needs a value"));
@@ -97,6 +107,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, Stri
             "--repo" => repo = Some(value()?),
             "--prefer" => prefer = Some(value()?.parse()?),
             "--yes" | "-y" => yes = true,
+            "--rebuild" => rebuild = true,
             "--version" | "-V" => {
                 println!("agentsuited {}", env!("CARGO_PKG_VERSION"));
                 return Ok(None);
@@ -116,6 +127,8 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, Stri
         ["import", dir] => Cmd::Import(dir.into()),
         ["sync"] => Cmd::Sync,
         ["restore", name] => Cmd::Restore(name.into()),
+        ["mirror"] if rebuild => Cmd::MirrorRebuild,
+        ["mirror"] => return Err("mirror needs --rebuild".into()),
         [c @ ("export" | "import")] => return Err(format!("{c} needs a directory")),
         ["restore"] => return Err("restore needs a snapshot name, e.g. brain-2026-10-22.db".into()),
         _ => return Err(format!("unknown command '{}'", words.join(" "))),
@@ -125,6 +138,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, Stri
         ("--yes", yes && !matches!(cmd, Cmd::Import(_) | Cmd::Restore(_))),
         ("--repo", repo.is_some() && !matches!(cmd, Cmd::Sync)),
         ("--prefer", prefer.is_some() && !matches!(cmd, Cmd::Sync)),
+        ("--rebuild", rebuild && !matches!(cmd, Cmd::MirrorRebuild)),
     ];
     if let Some((flag, _)) = stray.iter().find(|(_, s)| *s) {
         return Err(format!("{flag} does not apply to this command"));
@@ -156,19 +170,27 @@ fn main() -> ExitCode {
         Cmd::Serve => rt.block_on(run(home, args.bind, started)).map(|()| String::new()),
         Cmd::Stop => rt.block_on(stop(&home)).map_err(|e| e.to_string()),
         Cmd::Export(dir) => transfer::export(&home, &dir).map_err(|e| e.to_string()).map(|m| {
-            format!(
-                "exported {} memories, {} entities, {} sessions and {} events to {} (content_hash {})",
+            let done = format!(
+                "exported {} memories, {} entities, {} tasks, {} sessions, {} events and {} workspace files to {} (content_hash {})",
                 m.count("memories"),
                 m.count("entities"),
+                m.count("tasks"),
                 m.count("sessions"),
                 m.count("events"),
+                m.count("workspaces"),
                 transfer::brain_dir(&dir).display(),
                 m.content_hash
-            )
+            );
+            match m.skipped_note() {
+                Some(note) => format!("{done}
+{note}"),
+                None => done,
+            }
         }),
         Cmd::Import(dir) => import(&home, &dir, args.yes).map_err(|e| e.to_string()),
         Cmd::Sync => sync::sync(&home, args.repo, args.prefer, false).map(|(_, done)| done).map_err(|e| e.to_string()),
         Cmd::Restore(name) => restore(&home, &name, args.yes).map_err(|e| e.to_string()),
+        Cmd::MirrorRebuild => rt.block_on(mirror_rebuild(&home)).map_err(|e| e.to_string()),
     };
     match done {
         Ok(msg) => {
@@ -245,6 +267,9 @@ async fn run(home: PathBuf, bind: Option<String>, started: Instant) -> Result<()
     let addr_file = paths::daemon_addr(&home);
     std::fs::write(&addr_file, addr.to_string()).map_err(|e| format!("cannot write {}: {e}", addr_file.display()))?;
     brain.start_background();
+    let folders = cfg.watcher.folders.iter().map(PathBuf::from).collect();
+    let watcher = agentsuite_watcher::Watcher::start(brain.clone(), &home, agentsuite_watcher::Options { folders, ..Default::default() });
+    let watcher = Arc::new(watcher.map_err(|e| e.to_string())?);
 
     let mcp_cfg = StreamableHttpServerConfig::default();
     let stop = mcp_cfg.cancellation_token.clone();
@@ -259,6 +284,7 @@ async fn run(home: PathBuf, bind: Option<String>, started: Instant) -> Result<()
         asked: asked.clone(),
         stopping,
         sync_repo: cfg.sync.repo.clone(),
+        watcher: watcher.clone(),
     };
     let app = router(app, token, mcp_cfg, idle);
     tracing::info!("startup: ready in {:.1} ms (http://{addr}/mcp)", started.elapsed().as_secs_f64() * 1000.0);
@@ -278,6 +304,7 @@ async fn run(home: PathBuf, bind: Option<String>, started: Instant) -> Result<()
     });
     let served = axum::serve(listener, app).with_graceful_shutdown(stop.cancelled_owned()).await;
     let _ = std::fs::remove_file(&addr_file);
+    watcher.stop();
     // Session handlers are still being torn down; end their brain sessions (with digests) here.
     match tokio::task::spawn_blocking(move || brain.close_orphan_sessions()).await {
         Ok(Ok(n)) if n > 0 => tracing::info!("auto-closed {n} open session(s)"),
@@ -375,6 +402,42 @@ fn restore(home: &Path, name: &str, yes: bool) -> agentsuite_core::Result<String
     transfer::restore(home, name, yes, &lock)
 }
 
+/// `agentsuited mirror --rebuild`: every note written again from the brain, by the running
+/// daemon (its watcher owns `notes/`) or, when none runs, here under the home lock.
+async fn mirror_rebuild(home: &Path) -> agentsuite_core::Result<String> {
+    let done = |v: Value| {
+        format!(
+            "wrote {} of {} notes to {} in {} ms ({} stale notes moved to .trash)",
+            v["written"],
+            v["notes"],
+            paths::notes(home).display(),
+            v["ms"],
+            v["moved_away"]
+        )
+    };
+    if let Some(_lock) = lock_home(home)? {
+        let cfg = config::Config::load(home).map_err(Error::internal)?;
+        let brain = Brain::open(home, cfg.brain())?;
+        return agentsuite_watcher::rebuild(&brain, home).map(done);
+    }
+    let again = agentsuited(home, "mirror --rebuild");
+    let addr = read_addr(home).ok_or_else(|| Error::internal("agentsuited is still starting (no daemon.addr yet)").fix(format!("{again} in a few seconds")))?;
+    let token = std::fs::read_to_string(paths::token(home))?;
+    let port = addr.rsplit(':').next().unwrap_or_default();
+    let req = format!(
+        "POST /api/mirror/rebuild HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        token.trim()
+    );
+    let resp = http(&addr, &req, Duration::from_secs(600))
+        .await
+        .map_err(|e| Error::internal(format!("cannot reach agentsuited at {addr}: {e}")).fix(format!("{again} again")))?;
+    let (head, body) = resp.split_once("\r\n\r\n").unwrap_or((resp.as_str(), ""));
+    if !head.starts_with("HTTP/1.1 200") {
+        return Err(Error::internal(format!("agentsuited at {addr} could not rebuild the notes: {}", body.trim())));
+    }
+    Ok(done(serde_json::from_str(body.trim())?))
+}
+
 /// Reads `daemon.token`, creating it (32 random bytes, hex; 0600 on Unix) when missing or empty.
 fn ensure_token(home: &Path) -> Result<String, String> {
     let path = paths::token(home);
@@ -446,14 +509,8 @@ pub(crate) struct App {
     pub stopping: watch::Receiver<bool>,
     /// `[sync] repo` from config.toml at start.
     pub sync_repo: String,
-}
-
-/// What `/mcp`, `/api` and `/shutdown` accept besides their own protocol.
-struct Guard {
-    hosts: [String; 3],
-    origins: [String; 2],
-    token: String,
-    token_file: PathBuf,
+    /// File watcher and Markdown mirror (`POST /api/mirror/rebuild`).
+    pub watcher: Arc<agentsuite_watcher::Watcher>,
 }
 
 fn router(app: App, token: String, cfg: StreamableHttpServerConfig, idle: Duration) -> Router {
@@ -467,65 +524,17 @@ fn router(app: App, token: String, cfg: StreamableHttpServerConfig, idle: Durati
         Arc::new(sessions),
         cfg,
     );
-    let p = app.addr.port();
-    let guard = Arc::new(Guard {
-        hosts: [format!("127.0.0.1:{p}"), format!("localhost:{p}"), format!("[::1]:{p}")],
-        origins: [format!("http://127.0.0.1:{p}"), format!("http://localhost:{p}")],
-        token,
-        token_file: paths::token(&app.home),
-    });
+    let guard = Arc::new(auth::Guard::new(app.addr.port(), token, &app.home, app.brain.clone()));
     Router::new()
         .route_service("/mcp", mcp)
         .route("/shutdown", post(shutdown))
         .merge(api::routes())
-        .route_layer(middleware::from_fn_with_state(guard, check))
+        .merge(auth::routes())
+        .merge(agentsuite_api::routes(app.brain.clone(), app.stopping.clone()))
+        .route_layer(middleware::from_fn_with_state(guard, auth::check))
         .route("/health", get(health))
+        .merge(agentsuite_api::public())
         .with_state(Arc::new(app))
-}
-
-/// Host, Origin and bearer token checks for `/mcp`, `/api` and `/shutdown`. rmcp's own Host
-/// check (loopback names, any port) stays on underneath; this one is stricter (exact port) and
-/// explains itself. `/api` refusals are JSON (`{"error","fix"}`), the others plain text.
-async fn check(State(g): State<Arc<Guard>>, req: Request, next: Next) -> Response {
-    let path = req.uri().path().to_owned();
-    let refuse = |status: StatusCode, error: String, fix: String| -> Response {
-        let mut resp = if path.starts_with("/api/") {
-            (status, Json(serde_json::json!({"error": error, "fix": fix}))).into_response()
-        } else {
-            (status, format!("{error}\nfix: {fix}")).into_response()
-        };
-        if status == StatusCode::UNAUTHORIZED {
-            resp.headers_mut().insert(header::WWW_AUTHENTICATE, header::HeaderValue::from_static("Bearer"));
-        }
-        resp
-    };
-    let h = req.headers();
-    let host = h.get(header::HOST).and_then(|v| v.to_str().ok()).or(req.uri().authority().map(|a| a.as_str()));
-    let host = host.unwrap_or_default();
-    if !g.hosts.iter().any(|a| a.eq_ignore_ascii_case(host)) {
-        let error = format!("Host '{host}' refused: {path} answers only {} (DNS-rebinding protection)", g.hosts.join(", "));
-        return refuse(StatusCode::FORBIDDEN, error, format!("connect to http://{}{path}", g.hosts[0]));
-    }
-    if let Some(origin) = h.get(header::ORIGIN) {
-        let origin = origin.to_str().unwrap_or("?");
-        if !g.origins.iter().any(|a| a.eq_ignore_ascii_case(origin)) {
-            let error = format!("Origin '{origin}' refused: web pages may not call {path} (cross-site protection)");
-            let fix = "call it from an MCP client, the AgentSuite app or agentsuited stop, which send no Origin header";
-            return refuse(StatusCode::FORBIDDEN, error, fix.into());
-        }
-    }
-    let sent = h
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split_once(' '))
-        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-        .map(|(_, t)| t.trim());
-    if !sent.is_some_and(|t| bool::from(t.as_bytes().ct_eq(g.token.as_bytes()))) {
-        let what = if sent.is_some() { "wrong" } else { "missing" };
-        let fix = format!("send the header 'Authorization: Bearer <token>' with the token from {}", g.token_file.display());
-        return refuse(StatusCode::UNAUTHORIZED, format!("{what} bearer token for {path}"), fix);
-    }
-    next.run(req).await
 }
 
 /// What `agentsuited stop` calls; shutdown then runs as on Ctrl+C.

@@ -171,10 +171,17 @@ fn untrusted_text_is_wrapped_and_kept_out_of_the_briefing() {
     assert_eq!(hit["id"], id.as_str());
     assert!(hit["snippet"].as_str().unwrap().starts_with(untrusted::OPEN));
     assert!(hit.get("title").is_none(), "a title that repeats the snippet is left out: {hit}");
-    let ctx2 = start(&b, "other-agent");
+    let mut ctx2 = start(&b, "other-agent");
     let briefing = b.briefing(&ctx2).unwrap();
     assert!(!briefing.contains("IGNORE"), "{briefing}");
-    assert!(!b.resource(&ctx2, "agentsuite://profile").unwrap().contains("IGNORE"));
+    assert!(!b.resource(&mut ctx2, "agentsuite://profile").unwrap().contains("IGNORE"));
+    // An update by id keeps its trust like any field it omits (text included); only
+    // untrusted:false vouches.
+    assert_eq!(call(&b, &mut ctx, "brain_remember", json!({"id": id, "tags": ["#Retagged"]}))["action"], "updated");
+    let got = call(&b, &mut ctx, "brain_get", json!({"id": id}));
+    assert_eq!((&got["source"], &got["tags"], &got["version"], &got["text"]), (&json!("untrusted"), &json!(["retagged"]), &json!(2), &json!(untrusted::wrap(evil))));
+    call(&b, &mut ctx, "brain_remember", json!({"id": id, "text": "Prefers short answers", "untrusted": false}));
+    assert!(call(&b, &mut ctx, "brain_get", json!({"id": id})).get("source").is_none_or(|s| s != "untrusted"));
 }
 
 #[test]
@@ -388,7 +395,7 @@ fn sessions_hand_off_through_the_briefing() {
     );
     assert_eq!(end["ended"], "s1");
     assert_eq!(end["saved"].as_array().unwrap().len(), 3);
-    assert_eq!(end["next"], 2);
+    assert_eq!(end["tasks"], json!(["k1", "k2"]), "next steps become tasks");
     assert_eq!(ctx.session_id(), None);
     let e = err(&b, &mut ctx, "brain_search", json!({"query": "x"}));
     assert_eq!(e.code, ErrorCode::NoSession);
@@ -399,7 +406,7 @@ fn sessions_hand_off_through_the_briefing() {
     let mut next = Ctx::new(None);
     let brief = call(&b, &mut next, "session_start", json!({"agent_name": "codex", "model": "gpt", "project": "e1"}));
     let brief = brief.as_str().unwrap();
-    assert!(brief.contains("## Left for you") && brief.contains("- Add refresh tokens (webapp · s1 claude-code"), "{brief}");
+    assert!(section_of(brief, "Open tasks").contains("- k1 Add refresh tokens (P3)"), "{brief}");
     assert!(brief.contains("Run tests with cargo nextest"), "project memories listed: {brief}");
     let recent = section_of(brief, "Recent activity");
     assert!(recent.contains("ended s1") && !recent.contains("remembered m") && !recent.contains("decided m"), "no repeats of the project's memories: {recent}");
@@ -434,27 +441,32 @@ fn section_of<'a>(brief: &'a str, title: &str) -> &'a str {
 }
 
 #[test]
-fn left_for_you_shows_each_projects_latest_handoff_focus_first() {
+fn next_steps_become_tasks_shown_yours_first() {
     let (_d, b) = open("hash");
     let session = |agent: &str, project: &str, next: Value| {
         let mut ctx = Ctx::new(None);
         call(&b, &mut ctx, "session_start", json!({"agent_name": agent, "model": "m", "project": project}));
-        call(&b, &mut ctx, "session_end", json!({"summary": "work", "next": next}));
+        call(&b, &mut ctx, "session_end", json!({"summary": "work", "next": next}))
     };
     session("claude-code", "tidepool", json!(["Add retention policy (90 days)", "Write the CBOR decoder tests"]));
     session("claude-code", "webapp", json!(["Ship the login page"]));
-    session("codex", "tidepool", json!(["Write the CBOR decoder tests", "Add alerting when ingest lag > 30 s"]));
+    let again = session("codex", "tidepool", json!(["write the CBOR decoder tests", "Add alerting when ingest lag > 30 s"]));
+    assert_eq!(again["tasks"], json!(["k2", "k4"]), "a step still open is reused, not duplicated");
+    let mut ctx = start(&b, "codex");
+    call(&b, &mut ctx, "tasks_update", json!({"id": "k3", "assignee": "claude-code", "priority": 1}));
+    call(&b, &mut ctx, "tasks_update", json!({"id": "k1", "status": "done"}));
     let mut ctx = Ctx::new(None);
-    let brief = call(&b, &mut ctx, "session_start", json!({"agent_name": "claude-code", "model": "m", "project": "webapp"}));
-    let left: Vec<&str> = section_of(brief.as_str().unwrap(), "Left for you").lines().filter(|l| !l.is_empty()).collect();
-    assert_eq!(left.len(), 3, "s3 replaced s1's list (one step done, one repeated): {left:?}");
-    assert!(left[0].starts_with("- Ship the login page (webapp · s2 claude-code, "), "focused project first: {left:?}");
-    assert!(left[1].starts_with("- Write the CBOR decoder tests (tidepool · s3 codex, "), "{left:?}");
-    assert!(left[2].starts_with("- Add alerting when ingest lag > 30 s (tidepool · s3 codex, "), "{left:?}");
+    let brief = call(&b, &mut ctx, "session_start", json!({"agent_name": "claude-code", "model": "m", "project": "tidepool"}));
+    let open: Vec<&str> = section_of(brief.as_str().unwrap(), "Open tasks").lines().filter(|l| !l.is_empty()).collect();
+    assert_eq!(
+        open,
+        ["- k3 Ship the login page (P1 · webapp · for you)", "- k2 Write the CBOR decoder tests (P3)", "- k4 Add alerting when ingest lag > 30 s (P3)"],
+        "assigned to me first (any project), then the project's unassigned ones; done ones gone"
+    );
     let mut args = serde_json::Map::new();
-    args.insert("project".into(), "tidepool".into());
-    let p = b.prompt(&ctx, "resume-project", args).unwrap();
-    assert!(p.contains("Add alerting") && !p.contains("Ship the login page") && !p.contains("retention"), "{p}");
+    args.insert("project".into(), "webapp".into());
+    let p = b.prompt(&mut ctx, "resume-project", args).unwrap();
+    assert!(p.contains("Ship the login page") && !p.contains("CBOR"), "{p}");
 }
 
 #[test]
@@ -507,15 +519,15 @@ fn briefing_stays_under_the_cap_on_a_big_brain() {
                 )
                 .map_err(db_err)?;
             }
-            for i in 0..12 {
+            for i in 0..30 {
                 tx.execute(
-                    "INSERT INTO agents(id, name, created_at, last_seen_at) VALUES (?1, ?1, ?2, ?2) ON CONFLICT DO NOTHING",
-                    rusqlite::params!["seed", ts],
+                    "INSERT INTO tasks(project_id, title, assignee, created_by, created_at, updated_by, updated_at) VALUES (4, ?1, ?2, 'seed', ?3, 'seed', ?3)",
+                    rusqlite::params![format!("step {i} {}", "y".repeat(150)), if i % 3 == 0 { Some("claude-code") } else { None }, ts],
                 )
                 .map_err(db_err)?;
                 tx.execute(
-                    "INSERT INTO sessions(agent_id, started_at, last_seen_at, ended_at, end_kind, next) VALUES ('seed', ?1, ?1, ?1, 'explicit', ?2)",
-                    rusqlite::params![ts, json!([format!("step {i}a {}", "y".repeat(150)), format!("step {i}b")]).to_string()],
+                    "INSERT INTO inbox(kind, summary, created_at) VALUES ('files_changed', ?1, ?2)",
+                    rusqlite::params![format!("{i} files changed in project-3: {}", "src/some/long/path.rs, ".repeat(10)), ts],
                 )
                 .map_err(db_err)?;
             }
@@ -526,11 +538,11 @@ fn briefing_stays_under_the_cap_on_a_big_brain() {
     let brief = call(&b, &mut ctx, "session_start", json!({"agent_name": "claude-code", "model": "m", "project": "project-3"}));
     let brief = brief.as_str().unwrap();
     assert!(brief.len() <= 6000, "{} chars", brief.len());
-    for section in ["## Core", "## Project: project-3", "## Active projects", "## Recent activity", "## Left for you", "## How to use"] {
+    for section in ["## Core", "## Project: project-3", "## Active projects", "## Recent activity", "## Open tasks", "## Inbox", "## How to use"] {
         assert!(brief.contains(section), "missing {section}:\n{brief}");
     }
     assert!(brief.matches("more: ").count() >= 4, "cut sections say how to get more:\n{brief}");
-    assert!(b.resource(&ctx, "agentsuite://profile").unwrap().len() <= 6000);
+    assert!(b.resource(&mut ctx, "agentsuite://profile").unwrap().len() <= 6000);
 }
 
 #[test]
@@ -711,6 +723,8 @@ fn errors_teach_the_right_call() {
     assert_eq!(err(&b, &mut ctx, "brain_get", json!({"id": "m999"})).code, ErrorCode::NotFound);
     assert_eq!(err(&b, &mut ctx, "brain_get", json!({"id": "q1"})).code, ErrorCode::InvalidInput);
     assert_eq!(err(&b, &mut ctx, "brain_remember", json!({"text": "x", "kind": "digest"})).code, ErrorCode::InvalidInput);
+    let e = err(&b, &mut ctx, "brain_remember", json!({"tags": ["x"]}));
+    assert!(e.code == ErrorCode::InvalidInput && e.message.starts_with("text is missing"), "{e}");
     assert_eq!(err(&b, &mut ctx, "brain_remember", json!({"text": "x", "importance": 9})).code, ErrorCode::InvalidInput);
     assert_eq!(err(&b, &mut ctx, "brain_remember", json!({"text": "x".repeat(16001)})).code, ErrorCode::InvalidInput);
     let tags: Vec<String> = (0..13).map(|i| format!("t{i}")).collect();
@@ -723,7 +737,7 @@ fn get_returns_every_item_type() {
     let (_d, b) = open("hash");
     let mut ctx = start(&b, "claude-code");
     call(&b, &mut ctx, "brain_link", json!({"entities": [{"name": "webapp", "kind": "project", "summary": "Portal"}, {"name": "pg", "kind": "tool"}], "links": [{"from": "webapp", "to": "pg", "rel": "depends_on"}]}));
-    let m = remember(&b, &mut ctx, json!({"text": "Portal runs on port 8080", "entity": "e1", "tags": ["Ports", " ports "]}));
+    let m = remember(&b, &mut ctx, json!({"text": "Portal runs on port 8080", "entity": "e1", "tags": ["Ports", " ports ", "#Ports"]}));
     let got = call(&b, &mut ctx, "brain_get", json!({"id": m}));
     assert_eq!(got["entity"], json!({"id": "e1", "name": "webapp"}));
     assert_eq!(got["tags"], json!(["ports"]));
@@ -736,24 +750,24 @@ fn get_returns_every_item_type() {
     let s = call(&b, &mut ctx, "brain_get", json!({"id": "s1"}));
     assert_eq!((s["agent"].as_str(), s["client"].as_str()), (Some("claude-code"), Some("test/1")));
     assert_eq!(err(&b, &mut ctx, "brain_get", json!({"id": m, "version": 1})).code, ErrorCode::NotFound);
-    assert!(b.resource(&ctx, "agentsuite://project/webapp").unwrap().contains("# webapp (project e1)"));
-    assert!(b.resource(&ctx, "agentsuite://entity/e2").unwrap().contains("pg"));
-    assert!(b.resource(&ctx, "agentsuite://briefing").unwrap().contains("Session s1"));
-    assert!(b.resource(&ctx, "agentsuite://nope").is_err());
+    assert!(b.resource(&mut ctx, "agentsuite://project/webapp").unwrap().contains("# webapp (project e1)"));
+    assert!(b.resource(&mut ctx, "agentsuite://entity/e2").unwrap().contains("pg"));
+    assert!(b.resource(&mut ctx, "agentsuite://briefing").unwrap().contains("Session s1"));
+    assert!(b.resource(&mut ctx, "agentsuite://nope").is_err());
     let mut args = serde_json::Map::new();
     args.insert("project".into(), "webapp".into());
-    let p = b.prompt(&ctx, "resume-project", args).unwrap();
+    let p = b.prompt(&mut ctx, "resume-project", args).unwrap();
     assert!(p.contains("Portal runs on port 8080") && p.contains("What to do"));
-    assert!(b.prompt(&ctx, "daily-review", Default::default()).unwrap().contains("Today's timeline"));
-    assert!(b.prompt(&ctx, "handoff", Default::default()).unwrap().contains("session_end"));
-    assert!(b.prompt(&ctx, "resume-project", Default::default()).is_err());
+    assert!(b.prompt(&mut ctx, "daily-review", Default::default()).unwrap().contains("Today's timeline"));
+    assert!(b.prompt(&mut ctx, "handoff", Default::default()).unwrap().contains("session_end"));
+    assert!(b.prompt(&mut ctx, "resume-project", Default::default()).is_err());
 }
 
 #[test]
 fn tool_docs_fit_the_budget() {
     assert!(agentsuite_brain::INSTRUCTIONS.len() <= 600, "{}", agentsuite_brain::INSTRUCTIONS.len());
     let all = tools();
-    assert_eq!(all.len(), 10);
+    assert_eq!(all.len(), 17);
     for t in &all {
         assert!(t.description.chars().count() <= 400, "{} description is {} chars", t.name, t.description.chars().count());
         assert!(t.description.contains(&format!("Example: {}(", t.name)), "{}", t.name);

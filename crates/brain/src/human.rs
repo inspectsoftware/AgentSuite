@@ -871,12 +871,12 @@ fn like_pattern(s: &str) -> String {
     format!("%{escaped}%")
 }
 
-fn limit(l: Option<u32>, default: u32, max: u32) -> i64 {
+pub(crate) fn limit(l: Option<u32>, default: u32, max: u32) -> i64 {
     i64::from(l.unwrap_or(default).clamp(1, max))
 }
 
 /// The number in a cursor this API issued (`b42` before id 42, `o50` offset 50).
-fn cursor(c: Option<&str>, prefix: char) -> Result<Option<i64>> {
+pub(crate) fn cursor(c: Option<&str>, prefix: char) -> Result<Option<i64>> {
     c.map(|c| {
         c.strip_prefix(prefix).and_then(|n| n.parse::<i64>().ok()).filter(|n| *n >= 0).ok_or_else(|| {
             Error::invalid(format!("cursor '{c}' was not issued by this list")).fix("pass next_cursor from the previous page, or no cursor")
@@ -886,7 +886,7 @@ fn cursor(c: Option<&str>, prefix: char) -> Result<Option<i64>> {
 }
 
 /// A page fetched with `limit + 1` rows newest first by id: `{key: [...], "next_cursor"}`.
-fn keyset(key: &str, mut rows: Vec<Value>, limit: i64, prefix: char) -> Value {
+pub(crate) fn keyset(key: &str, mut rows: Vec<Value>, limit: i64, prefix: char) -> Value {
     let more = rows.len() as i64 > limit;
     rows.truncate(limit as usize);
     let next = rows

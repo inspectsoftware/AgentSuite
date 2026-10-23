@@ -8,15 +8,20 @@ rust-version.workspace = true
 [dependencies]
 agentsuite-core.workspace = true
 agentsuite-store.workspace = true
+agentsuite-perms.workspace = true
+base64.workspace = true
 chrono.workspace = true
 fastembed.workspace = true
 ort.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+# files_write's temp files: unguessable names, opened with create_new.
+tempfile.workspace = true
 # Only the broadcast channel for live events; the brain itself is synchronous.
 tokio = { version = "1.54", default-features = false, features = ["sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
+agentsuite-perms.workspace = true

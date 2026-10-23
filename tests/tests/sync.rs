@@ -13,7 +13,7 @@ use agentsuite_tests::{DaemonGuard, agentsuited, bins, copy_dir, ok, ok_json, te
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-const TABLES: [&str; 9] = ["agents", "permissions", "entities", "sessions", "memories", "memory_versions", "links", "events", "meta"];
+const TABLES: [&str; 10] = ["agents", "permissions", "entities", "sessions", "memories", "memory_versions", "links", "tasks", "events", "meta"];
 
 /// Runs `agentsuited ARGS` for `home` with `env`; returns whether it succeeded and its output.
 fn run(home: &Path, args: &[&str], env: &[(&str, OsString)]) -> (bool, String) {
@@ -145,7 +145,7 @@ async fn export_is_deterministic_and_import_checks_what_it_replaces() {
     ok(&c, "session_start", json!({"agent_name": "exporter", "model": "m"})).await;
     let saved = ok_json(&c, "brain_remember", json!({"text": "Ünïcode survives: “quotes”, a\ttab and \"escapes\"", "tags": ["export"]})).await;
     ok(&c, "brain_link", json!({"entities": [{"name": "AgentSuite", "kind": "project", "summary": "the shared brain"}]})).await;
-    ok(&c, "session_end", json!({"summary": "seeded"})).await;
+    ok(&c, "session_end", json!({"summary": "seeded", "next": ["Check the export"]})).await;
     c.cancel().await.unwrap();
 
     // Twice while the daemon runs: the same table files, byte for byte.
@@ -163,6 +163,7 @@ async fn export_is_deterministic_and_import_checks_what_it_replaces() {
     let memories = String::from_utf8(file("one", "memories")).unwrap();
     assert!(memories.starts_with("{\"id\":1,\"kind\":\"fact\",") && memories.contains("“quotes”"), "{memories}");
     assert!(!String::from_utf8(file("one", "meta")).unwrap().contains("embed_model"));
+    assert!(String::from_utf8(file("one", "tasks")).unwrap().contains(r#""title":"Check the export""#), "tasks travel");
 
     // Import needs the daemon stopped.
     let one = dir("one");

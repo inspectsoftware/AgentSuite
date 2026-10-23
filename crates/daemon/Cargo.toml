@@ -10,10 +10,13 @@ name = "agentsuited"
 path = "src/main.rs"
 
 [dependencies]
+agentsuite-api.workspace = true
 agentsuite-core.workspace = true
 agentsuite-brain.workspace = true
 agentsuite-mcp-server.workspace = true
+agentsuite-perms.workspace = true
 agentsuite-store.workspace = true
+agentsuite-watcher.workspace = true
 axum.workspace = true
 futures.workspace = true
 rand.workspace = true

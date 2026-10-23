@@ -13,7 +13,7 @@ use crate::{Brain, Reply};
 pub(crate) const EXAMPLE: &str = r#"timeline_query({"since":"2026-10-20","entity":"webapp","limit":10})"#;
 
 /// Every event type the brain records.
-pub(crate) const EVENT_TYPES: [&str; 20] = [
+pub const EVENT_TYPES: &[&str] = &[
     "session.started",
     "session.ended",
     "memory.created",
@@ -34,6 +34,14 @@ pub(crate) const EVENT_TYPES: [&str; 20] = [
     "digest.created",
     "tool.called",
     "note",
+    "approval.requested",
+    "approval.decided",
+    "task.created",
+    "task.changed",
+    "task.claimed",
+    "task.released",
+    "file.written",
+    "file.changed",
 ];
 
 #[derive(Deserialize, JsonSchema)]

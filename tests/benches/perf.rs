@@ -1,6 +1,7 @@
 //! Phase 1 performance targets (AGENTSUITE.md, Mission §9) at 100k memories:
-//! cold start < 200 ms, brain_search p50 < 50 ms, idle RAM < 80 MB (hash embedder, and after the
-//! bge model unloads when it is available). Informational: search p95, filtered search,
+//! cold start < 200 ms, brain_search p50 < 50 ms, idle RAM < 80 MB (hash embedder, right after
+//! start and once the Markdown mirror holds all 100k notes; and after the bge model unloads,
+//! when it is available). Informational: search p95, filtered search,
 //! brain_remember, and hybrid search with the real bge model when it is cached or downloads
 //! within 60 s.
 //!
@@ -387,6 +388,9 @@ fn main() -> ExitCode {
     let _ = child.kill();
     let _ = child.wait();
     rows.push(target("idle RAM: RSS after start + 3 s (hash embedder)", idle, "MB", 80.0));
+    let (built, idle) = mirrored(&home, &release.daemon);
+    rows.push(row("first start: the mirror writes 100k notes", format!("{built:.0} s")));
+    rows.push(target("idle RAM: restart with 100k notes mirrored, settled (hash)", idle, "MB", 80.0));
 
     // (b) brain_search and (d) brain_remember through Brain::call, hash embedder.
     let home = dir.join("search-home");
@@ -419,7 +423,7 @@ fn main() -> ExitCode {
     drop(b);
 
     rows.extend(bge(&base, &dir, &qs));
-    rows.extend(bge_idle_ram(&base, &dir, &release.daemon));
+    rows.extend(bge_idle_ram(&dir.join("daemon-home"), &dir, &release.daemon));
 
     println!("\nAgentSuite perf at {N} memories (release)\n");
     println!("{:<58} {:>12} {:>10}  ok", "measure", "result", "target");
@@ -471,7 +475,8 @@ fn bge(base: &Path, dir: &Path, qs: &[String]) -> Vec<Row> {
     if state != "ready" {
         return vec![row("hybrid search with bge-small (informational)", format!("skipped: {}", state.chars().take(40).collect::<String>()))];
     }
-    if found.is_none() {
+    // bge_idle_ram reads the model from the cache only.
+    if found.as_ref() != Some(&cache) {
         copy_dir(&paths::models(&home), &cache);
     }
     let mut ctx = Ctx::new(None);
@@ -490,25 +495,66 @@ fn bge(base: &Path, dir: &Path, qs: &[String]) -> Vec<Row> {
     ]
 }
 
-/// The idle-RAM target with the default embedder: the release daemon loads bge-small (and the
-/// vector index), unloads both after `idle_unload_secs = 1` (checked every 30 s), and its RSS
-/// is measured 3 s later. Needs the model cached by [`bge`].
-fn bge_idle_ram(base: &Path, dir: &Path, daemon: &Path) -> Vec<Row> {
+/// Idle RSS (MB) of the daemon on `home` once its Markdown mirror holds every note: a first
+/// start writes them all (seconds until its marker appears are returned too), and a restart
+/// reads them back and keeps what was written for the daemon's life. Taken once settled.
+fn mirrored(home: &Path, daemon: &Path) -> (f64, f64) {
+    let marker = paths::notes(home).join(".agentsuite-mirror.json");
+    let _ = std::fs::remove_file(home.join("daemon.addr"));
+    let t = Instant::now();
+    let mut child = spawn_daemon(daemon, home);
+    wait_for_addr(home, Duration::from_secs(30), || {});
+    while !marker.exists() {
+        assert!(t.elapsed() < Duration::from_secs(900), "the mirror wrote no marker in 15 min");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let built = t.elapsed().as_secs_f64();
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(home.join("daemon.addr"));
+    let mut child = spawn_daemon(daemon, home);
+    wait_for_addr(home, Duration::from_secs(30), || {});
+    let idle = settled_rss(child.id());
+    let _ = child.kill();
+    let _ = child.wait();
+    (built, idle)
+}
+
+/// RSS (MB) of `pid` once it has stayed within 1 MB for 30 s (at most 5 min): the mirror's
+/// read-back at start runs for tens of seconds at 100k notes and pauses on plateaus of 10 s or
+/// more before it frees its caches, which a shorter window took for idle.
+fn settled_rss(pid: u32) -> f64 {
+    let until = Instant::now() + Duration::from_secs(300);
+    let mut seen: Vec<f64> = Vec::new();
+    loop {
+        std::thread::sleep(Duration::from_secs(2));
+        seen.push(rss(pid) as f64 / 1_048_576.0);
+        let last = seen[seen.len() - 1];
+        if seen.len() >= 16 && seen[seen.len() - 16..].iter().all(|v| (v - last).abs() < 1.0) || Instant::now() > until {
+            return last;
+        }
+    }
+}
+
+/// The idle-RAM target with the default embedder, on `home` with its mirror built (see
+/// [`mirrored`]): the release daemon loads bge-small (and the vector index) while the mirror
+/// reads its notes back, unloads both after `idle_unload_secs = 1` (checked every 30 s), and its
+/// RSS is taken once settled. Needs the model cached by [`bge`].
+fn bge_idle_ram(home: &Path, dir: &Path, daemon: &Path) -> Vec<Row> {
     let cache = dir.join("models");
     if !cache.is_dir() {
         return vec![row("idle RAM after bge-small unload", "skipped: no model".into())];
     }
-    let home = dir.join("bge-daemon-home");
-    copy_home(base, &home);
-    copy_dir(&cache, &paths::models(&home));
-    rusqlite::Connection::open(paths::db(&home))
+    copy_dir(&cache, &paths::models(home));
+    rusqlite::Connection::open(paths::db(home))
         .unwrap()
         .execute("UPDATE meta SET value = 'bge-small-en-v1.5:384' WHERE key = 'embed_model'", [])
         .unwrap();
     let cfg = "[server]\nbind = \"127.0.0.1:0\"\n[embedding]\nmodel = \"bge-small-en-v1.5\"\nidle_unload_secs = 1\n";
-    std::fs::write(paths::config(&home), cfg).unwrap();
-    let mut child = spawn_daemon(daemon, &home);
-    let addr = wait_for_addr(&home, Duration::from_secs(30), || {});
+    std::fs::write(paths::config(home), cfg).unwrap();
+    let _ = std::fs::remove_file(home.join("daemon.addr"));
+    let mut child = spawn_daemon(daemon, home);
+    let addr = wait_for_addr(home, Duration::from_secs(30), || {});
     let (mut loaded, mut state) = (0.0f64, String::new());
     let until = Instant::now() + Duration::from_secs(90);
     while state != "unloaded" && Instant::now() < until {
@@ -518,8 +564,7 @@ fn bge_idle_ram(base: &Path, dir: &Path, daemon: &Path) -> Vec<Row> {
             loaded = loaded.max(rss(child.id()) as f64 / 1_048_576.0);
         }
     }
-    std::thread::sleep(Duration::from_secs(3));
-    let idle = rss(child.id()) as f64 / 1_048_576.0;
+    let idle = settled_rss(child.id());
     let _ = child.kill();
     let _ = child.wait();
     if state != "unloaded" {
@@ -527,7 +572,7 @@ fn bge_idle_ram(base: &Path, dir: &Path, daemon: &Path) -> Vec<Row> {
     }
     vec![
         row("RSS with bge-small and the vector index loaded", format!("{loaded:.1} MB")),
-        target("idle RAM: RSS after bge-small unload + 3 s", idle, "MB", 80.0),
+        target("idle RAM: bge-small unloaded, 100k notes mirrored, settled", idle, "MB", 80.0),
     ]
 }
 

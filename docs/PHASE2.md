@@ -49,9 +49,11 @@ files an approval (`kind: scope`, deduped per agent + subject while pending, exp
 `expired`, which counts as denied) and the error says: what is missing, that approval `a7` is
 waiting for the human, and to retry after it is granted. Owner API: `GET /api/approvals?status=`,
 `POST /api/approvals/{id}/approve|deny`. Approving a scope inserts the permission (`granted_by
-human`). Events/LiveEvents: `approval.requested`, `approval.decided`. Forget beyond the session
-budget files a `delete` approval instead of only refusing (approved → the human performs it
-from the app).
+human`). Events/LiveEvents: `approval.requested`, `approval.decided`. Forget beyond the agent's
+budget (`forgets_per_session`, now per agent and rolling hour) files a `delete` approval instead
+of only refusing (approved → the brain forgets the items as `human`). One agent may have at most
+10 approvals pending; a read naming a project that is neither an entity nor a workspace folder is
+NotFound, not a scope request.
 
 ## Workspaces and `files_*`
 
@@ -60,10 +62,10 @@ session's project; without one the error names the call to fix it.
 
 | Tool | Args | Returns |
 | --- | --- | --- |
-| `files_read` | `path`, `project?`, `offset?` (chars), `limit?` (default 8,000, max 64,000) | `{path, etag, size, text, next_offset?}`; binary → `base64` (≤ 48 KB per call) |
-| `files_write` | `path`, `text` \| `base64`, `project?`, `mode?` (`create` default \| `overwrite` \| `append`), `if_match?` | `{path, etag, size, version}` |
+| `files_read` | `path`, `project?`, `offset?` (chars), `limit?` (default 8,000, max 64,000), `version?` (one of the 10 kept) | `{path, etag, size, text, next_offset?}`; binary → `base64` (≤ 48 KB per call); with `version`: `{path, version, replaced_by, replaced_at, …}` |
+| `files_write` | `path`, `text` \| `base64`, `project?`, `mode?` (`create` default \| `overwrite`, the default with `if_match` \| `append`), `if_match?` | `{path, etag, size, version}` |
 | `files_list` | `project?`, `dir?`, `glob?`, `limit?` (50), `cursor?` | `{entries: [{path, kind, size, modified}], next_cursor?}` |
-| `files_search` | `query`, `project?`, `glob?`, `limit?` (10) | `{hits: [{path, line, snippet}]}` (FTS over text + path match) |
+| `files_search` | `query`, `project?`, `glob?`, `limit?` (10) | `{hits: [{path, line, offset, snippet}], note?}` (FTS over text + path match; `offset` is where `files_read` starts the hit's line) |
 
 No clobbering: `overwrite` of an existing file requires `if_match` = the etag (sha256) from
 `files_read`/`files_list`; a missing or stale etag is a Conflict whose fix is the exact
@@ -81,15 +83,16 @@ wrapped in the untrusted delimiters, whoever wrote it.
 
 | Tool | Args | Returns |
 | --- | --- | --- |
-| `tasks_list` | `project?`, `status?` (list), `assignee?`, `mine?`, `limit?` (10), `cursor?` | `{tasks: [{id, title, status, priority, assignee, claimed_by?, project}], next_cursor?}` |
+| `tasks_list` | `project?`, `status?` (list), `assignee?`, `mine?`, `limit?` (10), `cursor?` | `{tasks: [{id, title, status, priority, assignee, claimed_by?, project, waits_for?}], next_cursor?}` |
 | `tasks_update` | `id?` (omit to create), `title?`, `body?`, `status?`, `priority?`, `assignee?`, `project?`, `depends_on?`, `if_version?` | `{id, action, version}` |
-| `tasks_claim` | `id`, `minutes?` (default 30, max 240), `release?` | `{id, claimed_by, expires_at}` or Conflict naming the holder and when the lease ends |
+| `tasks_claim` | `id`, `minutes?` (default 30, max 240), `release?`, `takeover?` (your own claim from an earlier session) | `{id, claimed_by, expires_at, waits_for?}` or Conflict naming the holder and when the lease ends |
 
 Claims are leases in `locks` (`task:k12`); re-claiming renews; leases die at expiry, on
-`session_end`, and on auto-close. Updating a task claimed by another live lease is a Conflict
+`session_end`, and on auto-close; the same agent may take over its own lease from an earlier
+session (`takeover`). Updating a task claimed by another live lease is a Conflict
 (except `status` → `blocked` with a `body` note, which anyone may do). `if_version` gives
 optimistic concurrency on edits. `session_end`'s `next[]` now creates open tasks in the
-session's project (replacing "Left for you"); the briefing shows "Open tasks" (assigned to
+session's project (replacing "Left for you") and its `done[]` closes finished ones; the briefing shows "Open tasks" (assigned to
 this agent first, then unassigned in the project; max 8) and "Inbox". Events: `task.created`,
 `task.changed`, `task.claimed`, `task.released`.
 
@@ -97,9 +100,12 @@ this agent first, then unassigned in the project; max 8) and "Inbox". Events: `t
 
 `notify` (debounced) on the workspaces root plus `[watcher] folders = [...]` from config (e.g.
 Downloads). Changes are batched per folder over 5 s into one inbox item ("4 files changed in
-agentsuite: src/a.rs, …"; "new download: foo.zip"). Writes made by AgentSuite itself (files_write,
+agentsuite: src/a.rs, …"; "new download: foo.zip"); while no agent has seen the newest item and it
+is the same workspace's, a batch joins it. Writes made by AgentSuite itself (files_write,
 mirror) are ignored. External edits in workspaces update `files_index`/`files_fts` and are
-recorded as `file.changed` events by agent `human`. The briefing shows inbox items newer than
+recorded as `file.changed` events by agent `human` (the summary counts files; the names, which
+are outside text, stay in the event's data and the inbox). Paths that resolve out of a workspace
+(links, junctions) are never read. The briefing shows inbox items newer than
 the agent's `inbox_seen` (max 5) and advances it.
 
 ## Markdown mirror
@@ -118,20 +124,33 @@ the agent's `inbox_seen` (max 5) and advances it.
   deleting a file forgets the item (soft, restorable). Malformed frontmatter → inbox item
   explaining the problem, nothing changed.
 
+## Device transfer
+
+`agentsuited export`/`import`/`sync` carry what Phase 2 added that the brain is: the task board
+(its history is in `memory_versions`) and the workspace files (format 2: `brain/workspaces/`,
+listed with sha256 in `brain/workspaces.jsonl`; links, hidden folders and `node_modules` stay
+behind, as do files over 10 MB, named in the manifest's `skipped`). An import makes the
+workspaces match the export, keeping what a replaced or removed file held as a file version
+(`human`), then rebuilds `files_index`. This device's own tables (`credentials`, `approvals`,
+`locks`, `file_versions`, `inbox`, `inbox_seen`, `mirror_state`) never travel; import and
+`restore` keep them as they are, so a revoked key is never revived. For `sync`, a workspace file
+changed since the last sync is a change, with or without a daemon watching.
+
 ## Public REST API `/v1` (`crates/api`)
 
 Thin over `Brain::call(ctx, tool, args)`: same scopes, provenance, rate limits, audit, events.
 
 - Sessions: `POST /v1/sessions {agent_name, model, purpose?, project?}` → `{session, briefing}`;
-  `POST /v1/sessions/{id}/end {summary, learned?, decided?, next?}`. Requests name their session
+  `POST /v1/sessions/{id}/end {summary, learned?, decided?, next?, done?}`. Requests name their session
   with the header `AgentSuite-Session: s12`; agent tokens and API keys without the header get an
   implicit per-credential session (opened on first use, auto-closed when idle).
 - Routes: `GET /v1/brain/search`, `GET/PATCH/DELETE /v1/memories/{id}`, `POST /v1/memories`,
   `POST /v1/memories/{id}/restore`, `POST /v1/entities`, `GET /v1/entities/{id}`,
   `POST /v1/links`, `GET /v1/timeline`, `GET /v1/files/{project}` (list),
   `GET /v1/files/{project}/search`, `GET/PUT /v1/files/{project}/{*path}` (PUT honours
-  `If-Match`), `GET/POST /v1/tasks`, `PATCH /v1/tasks/{id}`, `POST/DELETE /v1/tasks/{id}/claim`,
-  `POST /v1/notes`, `GET /v1/help/{tool}`, `GET /v1/events` (SSE; `types`, `project` filters;
+  `If-Match`; GET takes `version`), `GET/POST /v1/tasks`, `GET/PATCH /v1/tasks/{id}`,
+  `POST/DELETE /v1/tasks/{id}/claim`, `POST /v1/notes`, `GET /v1/help[/{tool}]`,
+  `POST /v1/call/{tool}` (any tool), `GET /v1/events` (SSE; `types`, `project` filters;
   event names per the spec: `memory.created`, `memory.updated`, `task.changed`,
   `approval.requested`, `session.started`, `session.ended`, `plugin.loaded`).
 - Errors: RFC 9457 `application/problem+json` `{type: "urn:agentsuite:problem:<code>", title,

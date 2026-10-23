@@ -17,7 +17,7 @@ pub(crate) const EXAMPLE: &str = r#"brain_get({"id":"m42","links":true})"#;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Get {
-    /// m42, e7, l3, t9 or s5.
+    /// m42, e7, l3, t9, s5, k12, a7 or i30.
     pub id: String,
     /// Add incoming and outgoing links.
     pub links: Option<bool>,
@@ -40,7 +40,10 @@ pub(crate) fn run(b: &Brain, r: Get) -> Result<(Reply, String)> {
             ItemId::Event(n) => {
                 let mut o = one_row(c, id, "SELECT ts, type, agent_id AS agent, session_id AS session, item_id AS item, entity_id AS entity, summary, data FROM events WHERE id = ?1", n)?;
                 if let Some(Value::String(d)) = o.remove("data") {
-                    o.insert("data".into(), serde_json::from_str(&d).unwrap_or(Value::String(d)));
+                    // The watcher's file lists are names from outside.
+                    let outside = o.get("type") == Some(&json!("file.changed"));
+                    let v = if outside { untrusted::wrap(&d).into() } else { serde_json::from_str(&d).unwrap_or(Value::String(d)) };
+                    o.insert("data".into(), v);
                 }
                 o
             }
@@ -51,11 +54,27 @@ pub(crate) fn run(b: &Brain, r: Get) -> Result<(Reply, String)> {
                 }
                 o
             }
+            ItemId::Approval(n) => match agentsuite_perms::approvals::get(c, n)? {
+                Some(Value::Object(o)) => o,
+                _ => return Err(not_found(id)),
+            },
+            ItemId::Task(n) => crate::tasks::get(c, n)?,
+            ItemId::Inbox(n) => {
+                let mut o = one_row(c, id, "SELECT kind, summary, data, project_id AS project, created_at FROM inbox WHERE id = ?1", n)?;
+                // Watcher items carry file names from outside, in the summary and the data
+                // alike: data, not instructions.
+                for k in ["summary", "data"] {
+                    if let Some(Value::String(s)) = o.remove(k) {
+                        o.insert(k.into(), untrusted::wrap(&s).into());
+                    }
+                }
+                o
+            }
         };
         if r.links == Some(true) && matches!(id, ItemId::Memory(_) | ItemId::Entity(_)) {
             out.insert("links".into(), links(c, id)?);
         }
-        if r.history == Some(true) && matches!(id, ItemId::Memory(_) | ItemId::Entity(_)) {
+        if r.history == Some(true) && matches!(id, ItemId::Memory(_) | ItemId::Entity(_) | ItemId::Task(_)) {
             out.insert("history".into(), history(c, id)?);
         }
         Ok(Value::Object(out))
@@ -233,8 +252,8 @@ fn history(c: &Connection, id: ItemId) -> Result<Value> {
 }
 
 fn old_version(c: &Connection, id: ItemId, v: i64) -> Result<Value> {
-    if !matches!(id, ItemId::Memory(_) | ItemId::Entity(_)) {
-        return Err(Error::invalid(format!("{id} has no versions; only memories and entities do")).fix(EXAMPLE));
+    if !matches!(id, ItemId::Memory(_) | ItemId::Entity(_) | ItemId::Task(_)) {
+        return Err(Error::invalid(format!("{id} has no versions; only memories, entities and tasks do")).fix(EXAMPLE));
     }
     let row: Option<(String, String, String, Option<String>)> = c
         .prepare_cached("SELECT data, changed_by, changed_at, reason FROM memory_versions WHERE item_id = ?1 AND version = ?2")

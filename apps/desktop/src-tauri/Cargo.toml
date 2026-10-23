@@ -30,6 +30,14 @@ winreg = "0.56"
 [dev-dependencies]
 tempfile = "3"
 
+# Full debug info made target/ grow past 100 GB (every test binary carries all of it).
+# Line tables keep file:line in backtraces; dependencies need none.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 codegen-units = 1
 lto = true

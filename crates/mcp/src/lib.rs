@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use agentsuite_brain::{Brain, Ctx, Error, ErrorCode, Result};
+use agentsuite_brain::{Brain, Ctx, Error, ErrorCode, Principal, Result};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, GetPromptRequestParams, GetPromptResponse,
     GetPromptResult, Implementation, InitializeRequestParams, InitializeResult, ListPromptsResult,
@@ -44,11 +44,20 @@ fn lock(ctx: &Mutex<Ctx>) -> MutexGuard<'_, Ctx> {
     ctx.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The agent the request's credential is bound to: the daemon's auth guard puts the
+/// [`Principal`] into the HTTP request, which rmcp passes along. `None` for the owner, and for
+/// transports without HTTP (in-process tests).
+fn bound_agent(cx: &RequestContext<RoleServer>) -> Option<String> {
+    let parts = cx.extensions.get::<http::request::Parts>()?;
+    parts.extensions.get::<Principal>()?.bound_agent().map(str::to_string)
+}
+
 /// Resources and prompts have no `isError` result, so their failures are JSON-RPC errors.
 fn protocol_error(e: Error) -> ErrorData {
     match e.code {
         ErrorCode::NotFound | ErrorCode::InvalidInput => ErrorData::invalid_params(e.to_string(), None),
-        _ => ErrorData::internal_error(e.to_string(), None),
+        ErrorCode::NoSession | ErrorCode::Forbidden | ErrorCode::RateLimited | ErrorCode::Conflict => ErrorData::invalid_request(e.to_string(), None),
+        ErrorCode::Internal => ErrorData::internal_error(e.to_string(), None),
     }
 }
 
@@ -114,10 +123,16 @@ impl ServerHandler for AgentSuiteServer {
     async fn call_tool(
         &self,
         req: CallToolRequestParams,
-        _cx: RequestContext<RoleServer>,
+        cx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let args = req.arguments.map_or(Value::Null, Value::Object);
-        let res = self.run(move |b, ctx| b.call(ctx, &req.name, args)).await;
+        let bound = bound_agent(&cx);
+        let res = self
+            .run(move |b, ctx| {
+                ctx.bind(bound.as_deref());
+                b.call(ctx, &req.name, args)
+            })
+            .await;
         Ok(match res {
             Ok(reply) => CallToolResult::success(vec![ContentBlock::text(reply.render())]),
             Err(e) => CallToolResult::error(vec![ContentBlock::text(e.to_string())]),
@@ -149,13 +164,21 @@ impl ServerHandler for AgentSuiteServer {
         Ok(ListResourceTemplatesResult::with_all_items(list))
     }
 
+    /// Gated like a read tool (see [`Brain::resource`]): a credential needs its session.
     async fn read_resource(
         &self,
         req: ReadResourceRequestParams,
-        _cx: RequestContext<RoleServer>,
+        cx: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let uri = req.uri.clone();
-        match self.run(move |b, ctx| b.resource(ctx, &uri)).await {
+        let bound = bound_agent(&cx);
+        let res = self
+            .run(move |b, ctx| {
+                ctx.bind(bound.as_deref());
+                b.resource(ctx, &uri)
+            })
+            .await;
+        match res {
             Ok(text) => {
                 let contents = ResourceContents::text(text, req.uri).with_mime_type("text/markdown");
                 Ok(ReadResourceResult::new(vec![contents]).into())
@@ -180,13 +203,21 @@ impl ServerHandler for AgentSuiteServer {
         Ok(ListPromptsResult::with_all_items(list))
     }
 
+    /// Gated like [`Self::read_resource`].
     async fn get_prompt(
         &self,
         req: GetPromptRequestParams,
-        _cx: RequestContext<RoleServer>,
+        cx: RequestContext<RoleServer>,
     ) -> Result<GetPromptResponse, ErrorData> {
         let args = req.arguments.unwrap_or_default();
-        let text = self.run(move |b, ctx| b.prompt(ctx, &req.name, args)).await.map_err(protocol_error)?;
+        let bound = bound_agent(&cx);
+        let res = self
+            .run(move |b, ctx| {
+                ctx.bind(bound.as_deref());
+                b.prompt(ctx, &req.name, args)
+            })
+            .await;
+        let text = res.map_err(protocol_error)?;
         Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)]).into())
     }
 }

@@ -1,0 +1,19 @@
+[package]
+name = "agentsuite-perms"
+description = "Credentials, principals, per-key rate limits and approvals for AgentSuite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agentsuite-core.workspace = true
+agentsuite-store.workspace = true
+chrono.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

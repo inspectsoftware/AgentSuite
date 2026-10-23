@@ -72,6 +72,13 @@ async fn lists_tools_resources_and_prompts() {
             "brain_link",
             "brain_forget",
             "timeline_query",
+            "files_read",
+            "files_write",
+            "files_list",
+            "files_search",
+            "tasks_list",
+            "tasks_update",
+            "tasks_claim",
             "session_note",
             "suite_help"
         ]

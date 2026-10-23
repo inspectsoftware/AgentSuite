@@ -272,9 +272,8 @@ fn endpoint(c: &Connection, s: &str) -> Result<(ItemId, String)> {
         Ok(other) => Err(Error::invalid(format!("links connect entities (e7) and memories (m42), not {other}")).fix(EXAMPLE)),
         Err(_) => match util::find_entity(c, s)? {
             Some((n, name)) => Ok((ItemId::Entity(n), format!("e{n} \"{}\"", line(&name, 40)))),
-            None => Err(Error::not_found(format!("no entity named '{s}'")).fix(format!(
-                r#"brain_link({{"entities":[{{"name":"{s}","kind":"topic"}}],"links":[...]}}) creates it in the same call"#
-            ))),
+            None => Err(Error::not_found(format!("no entity named '{s}'"))
+                .fix(format!(r#"brain_link({{"entities":[{{"name":"{s}","kind":"topic"}}]}}) creates it (or add it to this call's entities); then retry the link"#))),
         },
     }
 }

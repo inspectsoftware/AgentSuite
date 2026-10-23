@@ -147,7 +147,7 @@
 	async function importBrain() {
 		const a = await suite.confirm({
 			title: 'Import a brain',
-			body: 'Replaces this brain with the export in that folder (the folder that holds brain/). This brain is snapshotted first. The daemon stops for a moment; connected agents reconnect when their apps restart.',
+			body: 'Replaces this brain and the workspace files with the export in that folder (the folder that holds brain/). This brain is snapshotted first, and what a replaced or removed workspace file held is kept as a file version. Keys, approvals and the inbox stay as they are. The daemon stops for a moment; connected agents reconnect when their apps restart.',
 			confirm: 'Import and replace',
 			danger: true,
 			input: { label: 'Export folder', placeholder: 'D:\\brain-backup' }
@@ -320,8 +320,8 @@
 					</select>
 				</label>
 				<label class="field">Unload model after idle (s) <input class="input" type="number" min="0" step="1" bind:value={engine.idle} /></label>
-				<label class="field">Writes per session per minute <input class="input" type="number" min="1" step="1" bind:value={engine.writes} /></label>
-				<label class="field">Forgets per session <input class="input" type="number" min="0" step="1" bind:value={engine.forgets} /></label>
+				<label class="field">Writes per agent per minute <input class="input" type="number" min="1" step="1" bind:value={engine.writes} /></label>
+				<label class="field">Forgets per agent per hour <input class="input" type="number" min="0" step="1" bind:value={engine.forgets} /></label>
 			</fieldset>
 			{#if !valid}<div class="err">Use whole numbers; writes per minute must be at least 1.</div>{/if}
 			<button type="button" class="btn primary start" disabled={!on || !dirty || !valid || locked} onclick={saveEngine}>

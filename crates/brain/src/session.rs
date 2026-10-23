@@ -53,9 +53,12 @@ pub(crate) struct End {
     /// Decisions made, with the reason (saved as kind decision).
     #[serde(default)]
     pub decided: Vec<Item>,
-    /// Concrete next steps; they replace this project's earlier ones, so repeat any still open.
+    /// Concrete next steps; each becomes an open task in the session's project.
     #[serde(default)]
     pub next: Vec<String>,
+    /// Ids of tasks you finished (e.g. ["k3"]): set to done, their claims end.
+    #[serde(default)]
+    pub done: Vec<String>,
 }
 
 /// A memory to save: plain text, or text with options.
@@ -91,7 +94,7 @@ impl Item {
             Self::Full(f) => f,
         };
         Remember {
-            text: f.text,
+            text: Some(f.text),
             title: f.title,
             kind: Some(f.kind.unwrap_or(default_kind)),
             tags: f.tags,
@@ -144,9 +147,10 @@ pub(crate) fn start(b: &Brain, ctx: &mut Ctx, r: Start) -> Result<(Reply, String
         .map_err(db_err)?;
         let sid = tx.last_insert_rowid();
         let who = Who { agent: agent.clone(), session: Some(sid) };
+        let scopes = agentsuite_perms::scopes(tx, &agent)?;
         let (project, created) = match &r.project {
             Some(p) => {
-                let (id, created) = project_for(tx, &who, p)?;
+                let (id, created) = project_for(tx, &who, p, scopes.iter().any(|s| s == "brain:write"))?;
                 tx.execute("UPDATE sessions SET project_id = ?1 WHERE id = ?2", params![id, sid]).map_err(db_err)?;
                 (Some(id), created)
             }
@@ -154,8 +158,6 @@ pub(crate) fn start(b: &Brain, ctx: &mut Ctx, r: Start) -> Result<(Reply, String
         };
         let summary = format!("started s{sid}{}", purpose.as_deref().map(|p| format!(": {p}")).unwrap_or_default());
         util::event(tx, &who, "session.started", Some(ItemId::Session(sid)), project, &summary, None)?;
-        let mut st = tx.prepare("SELECT scope FROM permissions WHERE agent_id = ?1 ORDER BY scope").map_err(db_err)?;
-        let scopes = st.query_map([&agent], |r| r.get(0)).map_err(db_err)?.collect::<rusqlite::Result<Vec<String>>>().map_err(db_err)?;
         Ok((sid, project, created, scopes))
     })?;
     b.emit(LiveEvent::Session {
@@ -182,11 +184,13 @@ pub(crate) fn start(b: &Brain, ctx: &mut Ctx, r: Start) -> Result<(Reply, String
     ctx.scopes = scopes;
     ctx.last_touch = Some(Instant::now());
     ctx.closes_seen = closes;
-    Ok((Reply::Text(b.briefing(ctx)?), format!("session_start s{sid}")))
+    let briefing = if ctx.no_briefing { String::new() } else { b.briefing(ctx)? };
+    Ok((Reply::Text(briefing), format!("session_start s{sid}")))
 }
 
-/// The session's project: an entity id, or a project name (created when new).
-fn project_for(c: &Connection, who: &Who, p: &str) -> Result<(i64, bool)> {
+/// The session's project: an entity id, or a project name (created when new, which takes
+/// `brain:write`).
+fn project_for(c: &Connection, who: &Who, p: &str, can_create: bool) -> Result<(i64, bool)> {
     let p = p.trim();
     if p.parse::<ItemId>().is_ok() {
         return util::resolve_entity(c, p).map(|(id, _)| (id, false));
@@ -200,6 +204,13 @@ fn project_for(c: &Connection, who: &Who, p: &str) -> Result<(i64, bool)> {
         .map_err(db_err)?;
     if let Some(id) = found {
         return Ok((id, false));
+    }
+    if !can_create {
+        return Err(Error::new(
+            ErrorCode::Forbidden,
+            format!("there is no project '{p}', and creating one needs scope brain:write, which agent '{}' has not been granted", who.agent),
+        )
+        .fix(format!(r#"session_start({{"agent_name":"{}","model":"<your model id>"}}), with "project" only for an existing project"#, who.agent)));
     }
     let ts = now();
     c.execute(
@@ -248,13 +259,16 @@ pub(crate) fn end(b: &Brain, ctx: &mut Ctx, r: End) -> Result<(Reply, String)> {
             .iter()
             .map(|p| remember::near(b, tx, p).and_then(|near| remember::save(b, tx, &who, p, &near)))
             .collect::<Result<Vec<_>>>()?;
+        let done = crate::tasks::finish(tx, &who, &r.done)?;
+        let tasks = crate::tasks::from_next(tx, &who, ctx.project_id, &next)?;
+        crate::tasks::release_session(tx, &who, sid)?;
         util::event(tx, &who, "session.ended", Some(ItemId::Session(sid)), ctx.project_id, &format!("ended s{sid}: {summary}"), None)?;
         let (model, purpose) =
             tx.query_row("SELECT model, purpose FROM sessions WHERE id = ?1", [sid], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db_err)?;
-        Ok((saved, model, purpose))
+        Ok((saved, done, tasks, model, purpose))
     });
     ctx.forget_closed(&res);
-    let (saved, model, purpose) = res?;
+    let (saved, done, tasks, model, purpose) = res?;
     b.emit(LiveEvent::Session {
         ts,
         session: format!("s{sid}"),
@@ -266,7 +280,11 @@ pub(crate) fn end(b: &Brain, ctx: &mut Ctx, r: End) -> Result<(Reply, String)> {
     });
     ctx.reset_session();
     let saved: Vec<_> = saved.iter().map(|s| json!({"id": format!("m{}", s.id), "action": s.action})).collect();
-    Ok((Reply::Json(json!({"ended": format!("s{sid}"), "saved": saved, "next": next.len()})), format!("session_end s{sid}")))
+    let mut out = json!({"ended": format!("s{sid}"), "saved": saved, "tasks": tasks});
+    if !done.is_empty() {
+        out["done"] = done.into();
+    }
+    Ok((Reply::Json(out), format!("session_end s{sid}")))
 }
 
 /// `session_note`: a `note` event the human sees live; never in the briefing or (unless asked)
@@ -351,6 +369,7 @@ impl Brain {
                 }
                 util::event(tx, &who, "digest.created", Some(ItemId::Memory(id)), project, &format!("session digest m{id} for s{session_id}"), None)?;
             }
+            crate::tasks::release_session(tx, &who, session_id)?;
             util::event(tx, &who, "session.ended", Some(ItemId::Session(session_id)), project, &format!("s{session_id} {closed}"), None)?;
             Ok(true)
         })?;

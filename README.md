@@ -4,10 +4,12 @@ A local, persistent shared brain for every AI on your computer. Claude, a local 
 other MCP client connects, gets a short briefing in one call, and leaves what it learned for the
 next one.
 
-Status: **Phase 1 of 5** (brain core: memories, entities, links, hybrid search, timeline,
-sessions, MCP over HTTP and stdio), plus the Windows desktop app and its installer. Files,
-tasks, the REST API, plugins and connectors come in later phases; see
-[AGENTSUITE.md](AGENTSUITE.md).
+Status: **Phase 2 of 5**. Phase 1 is the brain core (memories, entities, links, hybrid search,
+timeline, sessions, MCP over HTTP and stdio) with the Windows desktop app and its installer.
+Phase 2 adds shared project workspaces (files), a task board with claims, agent tokens and API
+keys with scopes the human approves, the REST API `/v1`, a watcher that tells agents what changed
+on disk, and a Markdown mirror of the brain you can open in Obsidian. The app's views for these,
+plugins and connectors come in later phases; see [AGENTSUITE.md](AGENTSUITE.md).
 
 ## The desktop app
 
@@ -182,6 +184,95 @@ Requests must use the host `127.0.0.1` or `localhost`, and browsers are refused 
 other than the daemon's own), so web pages cannot reach your brain. Clients that only speak
 stdio use `agentsuite-mcp`, which also takes `--url` and `--token`.
 
+## REST API
+
+Everything the MCP tools do is also plain HTTP at `http://127.0.0.1:7878/v1`, with the same
+bearer token (or an agent token or API key), scopes and audit: open a session with
+`POST /v1/sessions`, then send its id in the `AgentSuite-Session` header (API keys may skip
+that). Errors are RFC 9457 problem details whose `fix` is the request to send. Browse and try
+every route at `http://127.0.0.1:7878/docs` (offline); the OpenAPI 3.1 description is
+`/v1/openapi.json` and [docs/openapi.json](docs/openapi.json). API changes are listed in
+[CHANGELOG.md](CHANGELOG.md).
+
+```sh
+T=$(cat "$APPDATA/AgentSuite/daemon.token")        # ~/.agentsuite/daemon.token on macOS/Linux
+curl -s -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
+  -d '{"agent_name":"my-script","model":"none","project":"webapp"}' http://127.0.0.1:7878/v1/sessions
+# {"session":"s12","briefing":"# AgentSuite briefing ..."}; then, with -H 'AgentSuite-Session: s12':
+#   GET  /v1/brain/search?query=deploy        POST /v1/memories {"text":"..."}
+#   GET  /v1/tasks                            POST /v1/tasks {"title":"..."}   POST /v1/tasks/k3/claim
+#   PUT  /v1/files/webapp/notes/plan.md (raw body; If-Match: "<etag>" to replace)
+#   GET  /v1/events?types=task.changed        (Server-Sent Events)
+#   POST /v1/sessions/s12/end {"summary":"...","next":["..."]}
+```
+
+`scripts/curl-demo.sh` (bash and curl) and `scripts/curl-demo.ps1` (PowerShell) run the whole
+sequence (sessions, memories, links, files with `If-Match`, tasks, timeline, live events)
+against the running daemon: `bash scripts/curl-demo.sh`, or with a key,
+`AGENTSUITE_TOKEN=as_key_... PROJECT=webapp bash scripts/curl-demo.sh` (the key needs
+`"scopes":["brain:read","brain:write","files:webapp"]`).
+
+## Agent tokens, API keys and approvals
+
+`daemon.token` is yours: the app, the CLI and the stdio shim use it, and over MCP or `/v1` it may
+act as any agent. To give a script or another program less, create a credential (owner only,
+with `daemon.token`); its secret is shown once:
+
+```sh
+curl -s -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
+  -d '{"kind":"api_key","name":"ci","scopes":["brain:read","files:webapp"],"rate_limit_per_min":60}' \
+  http://127.0.0.1:7878/api/credentials        # -> {"secret":"as_key_...", ...}
+curl -s -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
+  -d '{"kind":"agent","agent":"codex"}' http://127.0.0.1:7878/api/credentials   # as_agt_...: acts only as codex
+```
+
+An API key acts as agent `key-<name>` with exactly its scopes; an agent token as its agent. Both
+work on `/mcp` and `/v1` only. `GET /api/credentials` lists them (never the secret) and
+`POST /api/credentials/{id}/revoke` stops one at once. Scopes: `brain:read`, `brain:write`,
+`files:<project>`. When an agent lacks one, the call fails with "Approval a7 waits for the
+human" and the request waits for you (24 h):
+
+```sh
+curl -s -H "Authorization: Bearer $T" "http://127.0.0.1:7878/api/approvals?status=pending"
+curl -s -X POST -H "Authorization: Bearer $T" http://127.0.0.1:7878/api/approvals/a7/approve   # or /deny
+```
+
+Approving grants the scope (the agent's retry works), and the decision shows in every agent's
+next briefing. A forget beyond an agent's budget (5 items per hour) is filed the same way
+(`delete`); approving it forgets the items. The app's Approvals view comes in Phase 3.
+
+## Files, tasks and the inbox
+
+Each project has a workspace, `workspaces/<project>/` in the data folder, that agents share
+through `files_read`/`files_write`/`files_list`/`files_search` (and `/v1/files/...`). Using it
+needs the `files:<project>` scope, so the first call of each agent asks you for it. Writes never
+clobber: replacing a file needs the `etag` from the last read (`if_match`), so of two agents
+writing at once one gets a Conflict telling it to read again, and the last 10 versions of every
+file are kept. Paths are checked (no `..`, absolute paths, drive letters, device names, links out
+of the workspace); file text always reaches models marked as untrusted.
+
+The task board (`tasks_list`, `tasks_update`, `tasks_claim`) holds the project's work. Claiming a
+task leases it to the agent's session (30 min by default, renewable); while it is held, other
+agents can only flag it `blocked` with a note. Leases end on release, when the task is done, and
+when the session ends (an agent whose client restarted takes its own back with `takeover`).
+`session_end`'s next steps become open tasks and its `done` list closes finished ones, and each
+briefing lists the open tasks for the agent and its project.
+
+The inbox collects what changed while agents were away: files you edit in a workspace
+(re-indexed for `files_search`), new files in folders you list under `[watcher] folders` (e.g.
+Downloads), notes you edit (below) and your approval decisions. Each agent's next briefing shows
+the new items under **Inbox**, once.
+
+## The Markdown mirror
+
+`notes/` in the data folder is the brain as Markdown, kept current within about a second: one
+note per entity (`notes/<Name>.md`) and per memory (`notes/memories/<title> (m42).md`), with YAML
+frontmatter and `[[wikilinks]]`, so it opens as an Obsidian vault. Edit a note and save: the
+memory changes as `human`, with a new version (an agent's later change to it becomes a proposal
+you review). A new `.md` file without an `id:` becomes a memory; deleting a note forgets its item
+(restorable; it moves to `notes/.trash/`). A note that cannot be read changes nothing and says why
+in the inbox. `agentsuited mirror --rebuild` writes every note again.
+
 ## Tools
 
 | Tool | Does |
@@ -189,11 +280,16 @@ stdio use `agentsuite-mcp`, which also takes `--url` and `--token`.
 | `session_start` | Call first: registers the agent and returns the briefing |
 | `session_end` | Summary, learned facts, decisions and next steps before leaving |
 | `session_note` | A short note on what the agent is doing, shown live in the app |
+| `files_read` / `files_write` | Read (paged) or write a file in a project workspace; replacing needs the last read's `etag` |
+| `files_list` / `files_search` | List a workspace folder, or search its files' text and paths |
+| `tasks_list` | The task board: open tasks by project, status, assignee or yours |
+| `tasks_update` | Create a task, or change one (status, priority, assignee, ...; `if_version` for safe edits) |
+| `tasks_claim` | Claim a task for a while (a lease), renew or release it |
 | `brain_search` | Hybrid keyword + semantic search over memories and entities |
-| `brain_get` | Full item by id (`m42`, `e7`, `l3`, `t9`, `s5`), with links and history |
+| `brain_get` | Full item by id (`m42`, `e7`, `l3`, `t9`, `s5`, `k12` task, `a7` approval, `i30` inbox item), with links and history |
 | `brain_remember` | Create or update a memory; near-identical text is merged, similar memories are named in the reply |
 | `brain_link` | Create or update entities (projects, people, topics, ...) and links |
-| `brain_forget` | Soft delete with a reason (5 per session), or restore |
+| `brain_forget` | Soft delete with a reason (5 per agent per hour), or restore |
 | `timeline_query` | What happened, by time, agent, entity, session or type |
 | `suite_help` | Full docs and examples for any tool |
 
@@ -210,17 +306,23 @@ Arguments, examples, resources (`agentsuite://briefing`, `profile`, `project/{id
 | --- | --- |
 | `brain.db` | Everything the brain knows (SQLite; open it with any SQLite tool) |
 | `config.toml` | Settings, written with comments on first start |
-| `daemon.token` | Bearer token for `/mcp` |
+| `daemon.token` | Your bearer token for `/mcp`, `/v1` and `/api` |
 | `daemon.addr` | Address of the running daemon (trusted only while `daemon.lock` is held) |
 | `daemon.lock` | Locked by the running daemon (one daemon per data folder) |
 | `audit.log` | One JSON line per tool call (secrets redacted) |
 | `snapshots/` | Daily copies of `brain.db` and the `pre-import-*.db` copies an import replaced, kept 30 days |
 | `models/` | Embedding model cache |
+| `workspaces/<project>/` | Project workspaces the agents share through `files_*` |
+| `notes/` | The Markdown mirror (an Obsidian vault); edits come back to the brain |
 | `logs/agentsuited.log` | Daemon output when the shim started it |
 | `sync/`, `sync-state.json` | Clone of your data repo and the state of the last `agentsuited sync` |
 
 Back up by copying the folder while the daemon is stopped, by `agentsuited export DIR`, or by
-taking the latest file in `snapshots/`.
+taking the latest file in `snapshots/`. An export (and so `sync`) carries memories, entities,
+links, sessions, the timeline, tasks and the files in `workspaces/` (up to 10 MB each;
+`.git`-like folders, `node_modules` and links stay behind). What is this device's own stays on
+it, and an `import` or `restore` keeps it as it is: agent tokens and API keys (a revoked one is
+never revived), approvals, task claims, file versions, the inbox and the mirror's state.
 
 ## Moving to a new device
 
@@ -275,8 +377,9 @@ saw, and then:
 
 What the daemon does on its own (closing idle sessions with a digest, daily digests, purging
 forgotten items) does not count as a change here, so a device that was only left running
-imports the repo's brain instead of refusing as if both had changed. The repo URL is saved in `config.toml` once the
-clone works, so a mistyped one is never saved.
+imports the repo's brain instead of refusing as if both had changed. A workspace file changed
+since the last sync does count, also one edited while no daemon watched. The repo URL is saved
+in `config.toml` once the clone works, so a mistyped one is never saved.
 
 An `import` or `restore` resets what the last sync saw, so the next sync with a brain on both
 sides asks for `--prefer` instead of guessing.
@@ -305,9 +408,13 @@ agentsuited import D:/brain-export     # add --yes to replace a brain that has m
 drops an unquoted `\`). On macOS it would be something like `/Volumes/USB/brain-export`.
 
 An export is `brain/<table>.jsonl` (one JSON object per row: memories, entities, links,
-sessions, the timeline, versions, agents) plus `brain/manifest.json` with row counts and a
-content hash. Import refuses an export whose files do not match the hash, keeps every id, and
-saves the brain it replaces as `snapshots/pre-import-<time>.db` (kept like the daily snapshots).
+sessions, the timeline, versions, agents, tasks), the workspace files under
+`brain/workspaces/<project>/` listed with their sha256 in `brain/workspaces.jsonl`, and
+`brain/manifest.json` with counts, a content hash and the workspace files left out (over
+10 MB). Import refuses an export whose files do not match the hash or the listing, keeps every
+id, and saves the brain it replaces as `snapshots/pre-import-<time>.db` (kept like the daily
+snapshots). It makes the workspaces match the export: a file it replaces or removes is kept as
+a file version (`files_read` with `version`), and files that never travel are left alone.
 
 ## Configuration
 
@@ -318,12 +425,13 @@ saves the brain it replaces as `snapshots/pre-import-<time>.db` (kept like the d
 | `server.bind` | `"127.0.0.1:7878"` | Listen address; keep it on loopback |
 | `embedding.model` | `"bge-small-en-v1.5"` | Local embedding model; `"hash"` (offline, no download) or `"none"` (keyword only) |
 | `embedding.idle_unload_secs` | `600` | Unload the model after this long unused (keeps idle RAM low) |
-| `limits.writes_per_minute` | `60` | Write calls per session per minute |
-| `limits.forgets_per_session` | `5` | Items one session may forget |
+| `limits.writes_per_minute` | `60` | Write calls one agent may make per rolling minute |
+| `limits.forgets_per_session` | `5` | Items one agent may forget per rolling hour (more files a `delete` approval) |
 | `maintenance.snapshot_keep_days` | `30` | Days of snapshots (daily and pre-import) to keep |
 | `maintenance.soft_delete_days` | `30` | Days before forgotten items are purged |
-| `maintenance.session_idle_minutes` | `120` | Idle sessions are closed with a digest after this |
+| `maintenance.session_idle_minutes` | `120` | Idle sessions are closed with a digest after this (1 or more) |
 | `sync.repo` | (none) | Private data repo for `agentsuited sync`; `sync --repo URL` sets it |
+| `watcher.folders` | `[]` | Folders (absolute paths) whose new files become inbox items, e.g. `['C:\Users\you\Downloads']` |
 
 Environment: `AGENTSUITE_HOME` (data folder), `AGENTSUITE_LOG` (log filter, e.g. `debug`),
 `AGENTSUITE_TOKEN` (shim token override), `AGENTSUITE_DAEMON_BIN` (daemon the shim starts).
@@ -334,7 +442,10 @@ Environment: `AGENTSUITE_HOME` (data folder), `AGENTSUITE_LOG` (log filter, e.g.
   why it did not start.
 - 401 "wrong bearer token": `daemon.token` was deleted and recreated. Update HTTP clients that
   have the old token in their config; the shim re-reads the file on every request.
-- Every error a tool returns ends with `fix:` and the exact call that works.
+- Every error a tool returns ends with `fix:` and the exact call that works (on `/v1`, the
+  problem's `fix` is the request to send).
+- "Approval a7 waits for the human": approve it with `/api/approvals/a7/approve` (see
+  [Agent tokens, API keys and approvals](#agent-tokens-api-keys-and-approvals)), then retry.
 
 ## Tests and benchmarks
 
@@ -348,5 +459,6 @@ The desktop app has its own tests: in `apps/desktop`, `npx pnpm@9 test` (vitest)
 `npx pnpm@9 check` (svelte-check), and `cargo test` in `apps/desktop/src-tauri`.
 
 The bench builds a 100k-memory brain once (cached under `target/agentsuite-bench/`) and checks
-cold start < 200 ms, `brain_search` p50 < 50 ms and idle RAM < 80 MB. `docs/TOOLS.md` is
+cold start < 200 ms, `brain_search` p50 < 50 ms and idle RAM < 80 MB (also once the Markdown mirror
+holds all 100k notes, which a first start takes a few minutes to write). `docs/TOOLS.md` is
 generated: `UPDATE_TOOLS_MD=1 cargo test -p agentsuite-tests --test tools_md`.

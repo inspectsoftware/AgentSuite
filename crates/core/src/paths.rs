@@ -65,3 +65,13 @@ pub fn models(home: &Path) -> PathBuf {
 pub fn logs(home: &Path) -> PathBuf {
     home.join("logs")
 }
+
+/// Project workspaces for `files_*`: `workspaces/<project-slug>/`.
+pub fn workspaces(home: &Path) -> PathBuf {
+    home.join("workspaces")
+}
+
+/// The Markdown mirror of memories and entities (an Obsidian vault): `notes/`.
+pub fn notes(home: &Path) -> PathBuf {
+    home.join("notes")
+}

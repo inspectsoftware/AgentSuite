@@ -28,8 +28,8 @@ const CONTRADICT_SIM: f32 = 0.80;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Remember {
-    /// The memory, self-contained (max 16000 chars).
-    pub text: String,
+    /// The memory, self-contained (max 16000 chars). Required to create; with id, omit to keep.
+    pub text: Option<String>,
     /// Short title; default: first sentence of text.
     pub title: Option<String>,
     /// Default fact.
@@ -54,7 +54,10 @@ pub(crate) struct Prepared {
     target: Option<i64>,
     kind: Option<MemoryKind>,
     title: String,
-    text: String,
+    /// `None`: an update by id that keeps the stored text, read in the write transaction.
+    text: Option<String>,
+    /// The stored text `vec` was computed from, for such an update.
+    seen_text: Option<String>,
     tags: Option<Vec<String>>,
     importance: Option<i64>,
     entity: Option<i64>,
@@ -90,13 +93,15 @@ pub(crate) fn run(b: &Brain, ctx: &Ctx, r: Remember) -> Result<(Reply, String)> 
 /// Validates a write and resolves its entity, without changing anything. `example` is the
 /// calling tool's example, shown in teaching errors.
 pub(crate) fn prepare(b: &Brain, ctx: &Ctx, r: Remember, example: &str) -> Result<Prepared> {
-    let text = r.text.trim().to_string();
-    if text.is_empty() {
-        return Err(Error::invalid("text is empty").fix(example));
-    }
-    let n = text.chars().count();
-    if n > 16000 {
-        return Err(Error::invalid(format!("text is {n} chars; max 16000. Split it into several focused memories")).fix(example));
+    let text = r.text.map(|t| t.trim().to_string());
+    match &text {
+        None if r.id.is_none() => return Err(Error::invalid("text is missing: a new memory needs it (only an update by id may omit it)").fix(example)),
+        Some(t) if t.is_empty() => return Err(Error::invalid("text is empty").fix(example)),
+        Some(t) if t.chars().count() > 16000 => {
+            let n = t.chars().count();
+            return Err(Error::invalid(format!("text is {n} chars; max 16000. Split it into several focused memories")).fix(example));
+        }
+        _ => {}
     }
     let target = match r.id.as_deref().map(str::parse::<ItemId>).transpose()? {
         None => None,
@@ -106,18 +111,25 @@ pub(crate) fn prepare(b: &Brain, ctx: &Ctx, r: Remember, example: &str) -> Resul
                 .fix(r#"brain_link({"entities":[{"id":"e7","name":"...","summary":"..."}]}) updates entities"#));
         }
     };
+    // An update by id keeps what it omits: its title, its text, and its trust (only
+    // untrusted:false vouches).
+    let stored: Option<(String, String, String)> = match target {
+        Some(id) => b.0.store.read(|c| {
+            c.query_row("SELECT title, source, text FROM memories WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .optional()
+                .map_err(db_err)
+        })?,
+        None => None,
+    };
+    let seen_text = if text.is_none() { stored.as_ref().map(|s| s.2.clone()) } else { None };
+    // Not found: the write transaction says so.
+    let embed_text = text.clone().or_else(|| seen_text.clone()).unwrap_or_default();
     let title = match r.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         Some(t) if t.chars().count() > 200 => return Err(Error::invalid("title is longer than 200 chars").fix(example)),
         Some(t) => line(t, 200),
-        // An update by id keeps its title, like every other field it omits.
-        None => match target {
-            Some(id) => b.0.store.read(|c| {
-                c.query_row("SELECT title FROM memories WHERE id = ?1", [id], |r| r.get(0)).optional().map_err(db_err)
-            })?,
-            None => None,
-        }
-        .unwrap_or_else(|| default_title(&text)),
+        None => stored.as_ref().map(|s| s.0.clone()).unwrap_or_else(|| default_title(&embed_text)),
     };
+    let untrusted = r.untrusted.unwrap_or_else(|| stored.as_ref().is_some_and(|s| s.1 == "untrusted"));
     if r.kind == Some(MemoryKind::Digest) {
         return Err(Error::invalid("kind digest is reserved for digests the daemon writes; use fact, decision, lesson or howto").fix(example));
     }
@@ -129,17 +141,18 @@ pub(crate) fn prepare(b: &Brain, ctx: &Ctx, r: Remember, example: &str) -> Resul
         Some(e) => Some(b.0.store.read(|c| util::resolve_entity(c, &e))?.0),
         None => None,
     };
-    let vec = b.0.embed.embed_one(memory_embed_text(&title, &text, tags.as_deref().unwrap_or_default()));
+    let vec = b.0.embed.embed_one(memory_embed_text(&title, &embed_text, tags.as_deref().unwrap_or_default()));
     Ok(Prepared {
         target,
         kind: r.kind,
         title,
         text,
+        seen_text,
         tags,
         importance: r.importance.map(i64::from),
         entity,
         default_entity: ctx.project_id,
-        source: if r.untrusted == Some(true) { "untrusted" } else { "agent" },
+        source: if untrusted { "untrusted" } else { "agent" },
         dedupe: r.dedupe.unwrap_or(true),
         vec,
     })
@@ -149,6 +162,7 @@ pub(crate) fn prepare(b: &Brain, ctx: &Ctx, r: Remember, example: &str) -> Resul
 struct Old {
     id: i64,
     kind: String,
+    text: String,
     tags: String,
     importance: i64,
     entity: Option<i64>,
@@ -176,13 +190,16 @@ pub(crate) fn save(b: &Brain, tx: &Connection, who: &Who, p: &Prepared, near: &[
         },
         None => (None, None),
     };
-    let saved = match old {
-        Some(old) if old.protected => propose(tx, who, p, &old)?,
-        Some(old) => change(tx, who, p, &old, sim)?,
+    let saved = match &old {
+        Some(old) if old.protected => propose(tx, who, p, old)?,
+        Some(old) => change(tx, who, p, old, sim)?,
         None => create(tx, who, p, kind, near)?,
     };
+    // An update that kept the text embedded the text it read before the lock; if that changed
+    // since, the backfill embeds the memory again.
+    let fresh = p.text.is_some() || old.as_ref().is_some_and(|o| p.seen_text.as_ref() == Some(&o.text));
     match &p.vec {
-        Some(v) if util::has_table(tx, "memory_vec")? => b.put_vec(tx, "memory_vec", saved.id, v)?,
+        Some(v) if fresh && util::has_table(tx, "memory_vec")? => b.put_vec(tx, "memory_vec", saved.id, v)?,
         _ => {
             b.drop_vec(tx, "memory_vec", saved.id)?;
             b.0.backfill_due.store(true, Ordering::SeqCst);
@@ -270,13 +287,22 @@ fn load(c: &Connection, id: i64) -> Result<Old> {
     let row = c
         .prepare_cached(
             "SELECT kind, tags, importance, entity_id, version, deleted_at, deleted_reason,
-                    pinned = 1 OR source = 'human' OR created_by = ?2 OR updated_by = ?2
+                    pinned = 1 OR source = 'human' OR created_by = ?2 OR updated_by = ?2, text
              FROM memories WHERE id = ?1",
         )
         .and_then(|mut st| {
             st.query_row(params![id, HUMAN], |r| {
                 Ok((
-                    Old { id, kind: r.get(0)?, tags: r.get(1)?, importance: r.get(2)?, entity: r.get(3)?, version: r.get(4)?, protected: r.get(7)? },
+                    Old {
+                        id,
+                        kind: r.get(0)?,
+                        text: r.get(8)?,
+                        tags: r.get(1)?,
+                        importance: r.get(2)?,
+                        entity: r.get(3)?,
+                        version: r.get(4)?,
+                        protected: r.get(7)?,
+                    },
                     r.get::<_, Option<String>>(5)?,
                     r.get::<_, Option<String>>(6)?,
                 ))
@@ -322,7 +348,7 @@ fn change(c: &Connection, who: &Who, p: &Prepared, old: &Old, sim: Option<f32>) 
         "UPDATE memories SET kind = ?2, title = ?3, text = ?4, tags = ?5, importance = ?6, entity_id = ?7, source = ?8,
                 updated_by = ?9, updated_at = ?10, version = version + 1 WHERE id = ?1",
     )
-    .and_then(|mut st| st.execute(params![old.id, kind, p.title, p.text, tags, importance, entity, p.source, who.agent, now()]))
+    .and_then(|mut st| st.execute(params![old.id, kind, p.title, p.text.as_ref().unwrap_or(&old.text), tags, importance, entity, p.source, who.agent, now()]))
     .map_err(db_err)?;
     let (ty, verb) = if merge { ("memory.merged", "merged into") } else { ("memory.updated", "updated") };
     util::event(c, who, ty, Some(ItemId::Memory(old.id)), entity, &format!("{verb} m{} {}", old.id, label(p)), None)?;
@@ -336,7 +362,8 @@ fn propose(c: &Connection, who: &Who, p: &Prepared, old: &Old) -> Result<Saved> 
     let kind = p.kind.map(|k| k.as_str().to_string()).unwrap_or_else(|| old.kind.clone());
     let tags = p.tags.as_ref().map(|t| Value::from(t.clone()).to_string()).unwrap_or_else(|| old.tags.clone());
     let review = format!("proposed change to m{}", old.id);
-    let id = insert(c, who, &kind, p, &tags, p.importance.unwrap_or(old.importance), p.entity.or(old.entity), Some(&review))?;
+    let text = p.text.as_ref().unwrap_or(&old.text);
+    let id = insert(c, who, &kind, p, text, &tags, p.importance.unwrap_or(old.importance), p.entity.or(old.entity), Some(&review))?;
     util::event(c, who, "memory.proposed", Some(ItemId::Memory(id)), p.entity.or(old.entity), &format!("proposed m{id} as change to m{}", old.id), None)?;
     Ok(Saved {
         id,
@@ -353,7 +380,8 @@ fn create(c: &Connection, who: &Who, p: &Prepared, kind: MemoryKind, near: &[Nea
     let review = conflict.map(|n| format!("may contradict m{}", n.id));
     let tags = Value::from(p.tags.clone().unwrap_or_default()).to_string();
     let entity = p.entity.or(p.default_entity);
-    let id = insert(c, who, kind.as_str(), p, &tags, p.importance.unwrap_or(3), entity, review.as_deref())?;
+    let text = p.text.as_deref().expect("prepare requires text for a new memory");
+    let id = insert(c, who, kind.as_str(), p, text, &tags, p.importance.unwrap_or(3), entity, review.as_deref())?;
     let (ty, summary) = match kind {
         MemoryKind::Decision => ("decision.made", format!("decided m{id} {}", label(p))),
         _ => ("memory.created", format!("remembered m{id} {} ({kind})", label(p))),
@@ -386,6 +414,7 @@ fn insert(
     who: &Who,
     kind: &str,
     p: &Prepared,
+    text: &str,
     tags: &str,
     importance: i64,
     entity: Option<i64>,
@@ -397,7 +426,7 @@ fn insert(
                               created_at, updated_by, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?9, ?11)",
     )
-    .and_then(|mut st| st.execute(params![kind, p.title, p.text, tags, importance, entity, p.source, review, who.agent, who.session, ts]))
+    .and_then(|mut st| st.execute(params![kind, p.title, text, tags, importance, entity, p.source, review, who.agent, who.session, ts]))
     .map_err(db_err)?;
     Ok(c.last_insert_rowid())
 }

@@ -4,9 +4,12 @@ members = [
   "crates/core",
   "crates/store",
   "crates/brain",
+  "crates/perms",
+  "crates/api",
   "crates/mcp",
   "crates/daemon",
   "crates/shim",
+  "crates/watcher",
   "tests",
 ]
 # The desktop app (Tauri) has its own lockfile and target dir.
@@ -21,7 +24,10 @@ rust-version = "1.90"
 agentsuite-core = { path = "crates/core" }
 agentsuite-store = { path = "crates/store" }
 agentsuite-brain = { path = "crates/brain" }
+agentsuite-perms = { path = "crates/perms" }
+agentsuite-api = { path = "crates/api" }
 agentsuite-mcp-server = { path = "crates/mcp" }
+agentsuite-watcher = { path = "crates/watcher" }
 
 anyhow = "1"
 axum = "0.8.9"
@@ -31,7 +37,9 @@ criterion = "0.8"
 dirs = "7"
 fastembed = { version = "7.2", default-features = false, features = ["ort-download-binaries-rustls-tls", "hf-hub-rustls-tls"] }
 futures = "0.3"
+http = "1"
 jsonschema = { version = "0.60", default-features = false }
+notify = "8.2"
 # Same exact version fastembed pins; only for the process-wide ONNX Runtime environment.
 ort = { version = "=2.0.0-rc.15", default-features = false }
 rand = "0.10"
@@ -51,6 +59,15 @@ tokio = { version = "1.54", features = ["full"] }
 toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+utoipa = "5"
+
+# Full debug info made target/ grow past 100 GB (every test binary carries all of it).
+# Line tables keep file:line in backtraces; dependencies need none.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 lto = "thin"

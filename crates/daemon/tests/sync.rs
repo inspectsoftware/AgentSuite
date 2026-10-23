@@ -1,6 +1,7 @@
 //! `agentsuited sync` and `import` on brains written in-process (as the daemon would, without
-//! running one), through a local bare git repo: what counts as a change, open sessions, symlinks
-//! planted in the repo, the saved repo URL, and fix lines for a home that is not the default.
+//! running one), through a local bare git repo: what counts as a change, workspace files, open
+//! sessions, symlinks planted in the repo, the saved repo URL, and fix lines for a home that is
+//! not the default.
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -124,6 +125,73 @@ fn daemon_upkeep_is_not_a_change_but_agent_work_is() {
     assert!(ok && out.contains("pushed"), "{out}");
     let (ok, out) = run(a.path(), &["sync"], git);
     assert!(!ok && out.contains("both changed") && out.contains("Device A indents with tabs"), "{out}");
+}
+
+#[test]
+fn a_pull_keeps_this_devices_keys_and_inbox_and_a_workspace_edit_is_a_change() {
+    let Some(remote) = remote() else { return };
+    let (repo, git) = (remote.url.as_str(), remote.env.as_slice());
+    let (a, b) = (home(), home());
+    work(a.path(), "The staging database is backed up nightly at 02:00", true);
+    assert!(run(a.path(), &["sync", "--repo", repo], git).0);
+    assert!(run(b.path(), &["sync", "--repo", repo], git).0);
+    work(b.path(), "Release trains leave every second Thursday", true);
+    let (ok, out) = run(b.path(), &["sync"], git);
+    assert!(ok && out.contains("pushed"), "{out}");
+
+    // Meanwhile on A the human makes an API key and edits a workspace file, which the watcher records.
+    let brain_a = brain(a.path());
+    let key = brain_a.human_create_credential(serde_json::from_value(json!({"kind": "api_key", "name": "ci", "scopes": ["brain:read"]})).unwrap()).unwrap();
+    fs::create_dir_all(a.path().join("workspaces/webapp")).unwrap();
+    fs::write(a.path().join("workspaces/webapp/todo.txt"), "ship it").unwrap();
+    assert!(brain_a.workspace_changed("webapp", &["todo.txt".into()]).unwrap().is_some());
+    drop(brain_a);
+
+    // Workspace files travel, so the edit is a change: both sides changed.
+    let (ok, out) = run(a.path(), &["sync"], git);
+    assert!(!ok && out.contains("both changed") && out.contains("1 file changed in webapp"), "{out}");
+    let (ok, out) = run(a.path(), &["sync", "--prefer", "remote"], git);
+    assert!(ok && out.contains("imported") && out.contains("1 removed here"), "{out}");
+    let brain_a = brain(a.path());
+    assert!(brain_a.authenticate(key["secret"].as_str().unwrap()).unwrap().is_some(), "the pull kept the key");
+    let c = agentsuite_store::rusqlite::Connection::open(a.path().join("brain.db")).unwrap();
+    let inbox: i64 = c.query_row("SELECT count(*) FROM inbox WHERE kind = 'files_changed'", [], |r| r.get(0)).unwrap();
+    assert_eq!(inbox, 1, "the pull kept the inbox");
+    let kept: String = c.query_row("SELECT CAST(content AS TEXT) FROM file_versions WHERE path = 'todo.txt'", [], |r| r.get(0)).unwrap();
+    assert_eq!(kept, "ship it", "the file B never had is gone, its content kept as a version");
+}
+
+#[test]
+fn workspace_files_travel_and_an_edit_made_while_no_daemon_ran_is_a_change() {
+    let Some(remote) = remote() else { return };
+    let (repo, git) = (remote.url.as_str(), remote.env.as_slice());
+    let (a, b) = (home(), home());
+    let file = |home: &Path, p: &str| home.join("workspaces/webapp").join(p);
+    work(a.path(), "The plan lives in the webapp workspace", true);
+    fs::create_dir_all(file(a.path(), "img")).unwrap();
+    fs::write(file(a.path(), "plan.md"), "# Plan\n").unwrap();
+    fs::write(file(a.path(), "img/logo.png"), [0x89, b'P', b'N', b'G', 0, 0xff]).unwrap();
+    let (ok, out) = run(a.path(), &["sync", "--repo", repo], git);
+    assert!(ok && out.contains("2 workspace files) to"), "{out}");
+    let (ok, out) = run(b.path(), &["sync", "--repo", repo], git);
+    assert!(ok && out.contains("workspaces: 2 files, 2 written"), "{out}");
+    assert_eq!(fs::read(file(b.path(), "img/logo.png")).unwrap(), [0x89, b'P', b'N', b'G', 0, 0xff]);
+
+    // B edits the plan with no daemon running (no event); the sync still sees it and pushes.
+    fs::write(file(b.path(), "plan.md"), "# Plan\n- edited on B\n").unwrap();
+    let (ok, out) = run(b.path(), &["sync"], git);
+    assert!(ok && out.contains("pushed"), "{out}");
+    let (ok, out) = run(a.path(), &["sync"], git);
+    assert!(ok && out.contains("imported"), "{out}");
+    assert_eq!(fs::read_to_string(file(a.path(), "plan.md")).unwrap(), "# Plan\n- edited on B\n");
+
+    // A edits it offline too while B's agent works and pushes: both changed, and A says what.
+    fs::write(file(a.path(), "plan.md"), "# Plan\n- edited on A\n").unwrap();
+    work(b.path(), "B moved the plan review to Fridays", true);
+    let (ok, out) = run(b.path(), &["sync"], git);
+    assert!(ok && out.contains("pushed"), "{out}");
+    let (ok, out) = run(a.path(), &["sync"], git);
+    assert!(!ok && out.contains("both changed") && out.contains("workspace files changed"), "{out}");
 }
 
 #[test]

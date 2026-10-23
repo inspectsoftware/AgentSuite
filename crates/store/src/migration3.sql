@@ -119,3 +119,16 @@ CREATE TABLE mirror_state (
   sha256  TEXT NOT NULL
 ) STRICT;
 CREATE UNIQUE INDEX mirror_item ON mirror_state(item_id);
+
+-- Phase 1 handoffs become tasks, so they do not vanish from the briefing: each project's latest
+-- session_end next[] (what "Left for you" showed; sessions without a project form one group).
+INSERT INTO tasks(project_id, title, body, created_by, session_id, created_at, updated_by, updated_at)
+SELECT s.project_id,
+       CASE WHEN length(j.value) > 200 THEN substr(j.value, 1, 199) || '…' ELSE j.value END,
+       CASE WHEN length(j.value) > 200 THEN j.value ELSE '' END,
+       s.agent_id, s.id, s.ended_at, s.agent_id, s.ended_at
+FROM (SELECT id, agent_id, ended_at, next, project_id,
+             row_number() OVER (PARTITION BY project_id ORDER BY ended_at DESC, id DESC) AS nth
+      FROM sessions WHERE ended_at IS NOT NULL AND next IS NOT NULL AND next <> '[]') s, json_each(s.next) j
+WHERE s.nth = 1 AND j.type = 'text' AND trim(j.value) <> ''
+ORDER BY s.ended_at, s.id, j.key;

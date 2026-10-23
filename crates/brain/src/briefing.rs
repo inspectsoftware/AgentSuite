@@ -1,6 +1,6 @@
 //! Read-only Markdown views: the session briefing, resources and prompts.
 
-use agentsuite_core::{Error, ItemId, Result, truncate};
+use agentsuite_core::{Error, ItemId, Result, truncate, untrusted};
 use agentsuite_store::{db_err, rusqlite};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
@@ -16,7 +16,8 @@ const HOW_TO: &str = "\n## How to use
 - brain_search({\"query\":\"...\"}) before re-deriving anything; brain_get({\"id\":\"m3\"}) for full text.
 - brain_remember({\"text\":\"...\",\"kind\":\"decision\"}) as soon as you learn or decide something durable.
 - brain_link({\"entities\":[{\"name\":\"...\",\"kind\":\"person\"}]}) records projects, people and how they relate.
-- session_end({\"summary\":\"...\",\"learned\":[\"...\"],\"next\":[\"...\"]}) before you finish; suite_help({\"tool\":\"...\"}) explains any tool.
+- tasks_claim({\"id\":\"k3\"}) before you work on a task; files_read/files_write for the project's workspace.
+- session_end({\"summary\":\"...\",\"learned\":[\"...\"],\"done\":[\"k3\"],\"next\":[\"...\"]}) before you finish; suite_help({\"tool\":\"...\"}) explains any tool.
 ";
 
 impl Brain {
@@ -26,29 +27,64 @@ impl Brain {
             None => "Search: hybrid (keyword + semantic).\n".to_string(),
             Some(r) => format!("Search: keyword-only ({r}).\n"),
         };
-        self.0.store.read(|c| {
-            let mut out = String::from("# AgentSuite briefing\n");
-            out += &match ctx.session_id {
-                Some(s) => format!("Session s{s} · agent {} · scopes {}\n", ctx.agent_id.as_deref().unwrap_or("?"), ctx.scopes.join(" ")),
-                None => format!("No session yet: {}\n", crate::session::START_EXAMPLE),
-            };
+        let head = match ctx.session_id {
+            Some(s) => format!("# AgentSuite briefing\nSession s{s} · agent {} · scopes {}\n", ctx.agent_id.as_deref().unwrap_or("?"), ctx.scopes.join(" ")),
+            None => format!("# AgentSuite briefing\nNo session yet: {}\n", crate::session::START_EXAMPLE),
+        };
+        // What follows is brain content: a key made for files alone must not read it here.
+        if ctx.session_id.is_some() && !ctx.scopes.iter().any(|s| s == "brain:read") {
+            return Ok(format!(
+                "{head}The rest of the briefing (core profile, projects, recent activity, open tasks, inbox) needs scope brain:read, \
+                 which this agent has not been granted. The tools your scopes allow work as usual; suite_help({{}}) explains them.\n"
+            ));
+        }
+        let (out, newest) = self.0.store.read(|c| {
+            let mut out = head;
             out += &mode;
-            core(c, &mut out, 1500)?;
+            core(c, &mut out, 1400)?;
             let listed = match ctx.project_id {
-                Some(p) => project(c, &mut out, p, 1000)?,
+                Some(p) => project(c, &mut out, p, 900)?,
                 None => Vec::new(),
             };
-            active_projects(c, &mut out, ctx.project_id, 700)?;
-            recent(c, &mut out, ctx.session_id, &listed, 1200)?;
-            left_for_you(c, &mut out, ctx.project_id, false, 800)?;
+            active_projects(c, &mut out, ctx.project_id, 600)?;
+            recent(c, &mut out, ctx.session_id, &listed, 1000)?;
+            open_tasks(c, &mut out, ctx.agent_id.as_deref(), ctx.project_id, false, 800)?;
+            let newest = inbox(c, &mut out, ctx.agent_id.as_deref(), 500)?;
             out += HOW_TO;
-            Ok(cap(out, BRIEFING_MAX))
-        })
+            Ok((cap(out, BRIEFING_MAX), newest))
+        })?;
+        if let (Some(agent), Some(newest)) = (ctx.agent_id.as_deref(), newest) {
+            let res = self.write(|tx| {
+                tx.execute(
+                    "INSERT INTO inbox_seen(agent_id, last_seen) VALUES (?1, ?2)
+                     ON CONFLICT(agent_id) DO UPDATE SET last_seen = max(last_seen, excluded.last_seen)",
+                    params![agent, newest],
+                )
+                .map(drop)
+                .map_err(db_err)
+            });
+            // Only means the same items show once more.
+            if let Err(e) = res {
+                tracing::warn!("inbox_seen for {agent}: {e}");
+            }
+        }
+        Ok(out)
     }
 
     /// Reads `agentsuite://briefing`, `agentsuite://profile`, `agentsuite://project/{id}` or
-    /// `agentsuite://entity/{id}` (id or name).
-    pub fn resource(&self, ctx: &Ctx, uri: &str) -> Result<String> {
+    /// `agentsuite://entity/{id}` (id or name), gated and audited like a read tool: a credential
+    /// needs its open session and `brain:read`.
+    pub fn resource(&self, ctx: &mut Ctx, uri: &str) -> Result<String> {
+        self.view(ctx, "resources/read", uri, |b, ctx| b.render_resource(ctx, uri))
+    }
+
+    /// Renders a prompt: `resume-project` (arg `project`), `daily-review` or `handoff`, gated and
+    /// audited like [`Brain::resource`].
+    pub fn prompt(&self, ctx: &mut Ctx, name: &str, args: Map<String, Value>) -> Result<String> {
+        self.view(ctx, "prompts/get", name, |b, ctx| b.render_prompt(ctx, name, args))
+    }
+
+    fn render_resource(&self, ctx: &Ctx, uri: &str) -> Result<String> {
         let unknown = || {
             Error::not_found(format!("unknown resource '{uri}'"))
                 .fix("agentsuite://briefing, agentsuite://profile, agentsuite://project/{id}, agentsuite://entity/{id}")
@@ -71,8 +107,7 @@ impl Brain {
         }
     }
 
-    /// Renders a prompt: `resume-project` (arg `project`), `daily-review` or `handoff`.
-    pub fn prompt(&self, ctx: &Ctx, name: &str, args: Map<String, Value>) -> Result<String> {
+    fn render_prompt(&self, ctx: &Ctx, name: &str, args: Map<String, Value>) -> Result<String> {
         match name {
             "resume-project" => {
                 let p = args.get("project").and_then(Value::as_str).filter(|p| !p.trim().is_empty()).ok_or_else(|| {
@@ -81,7 +116,7 @@ impl Brain {
                 self.0.store.read(|c| {
                     let (id, name) = util::resolve_entity(c, p)?;
                     let mut out = format!("Resume work on project {name} (e{id}).\n\n{}", entity_page(c, id)?);
-                    left_for_you(c, &mut out, Some(id), true, 1000)?;
+                    open_tasks(c, &mut out, None, Some(id), true, 1000)?;
                     out += &format!(
                         "\nWhat to do:
 1. If you have no session yet: session_start({{\"agent_name\":\"<your name>\",\"model\":\"<model id>\",\"project\":\"e{id}\"}}).
@@ -278,10 +313,14 @@ fn event_line(ts: &str, agent: Option<String>, summary: &str) -> String {
     format!("- {when} {}: {summary}", agent.unwrap_or_else(|| "system".into()))
 }
 
-/// The last 10 events, except `tool.called`, notes, the caller's own session, and the creation of
-/// memories the Project section already lists (`listed`), which would only repeat it.
+/// The last 10 events, except the caller's own session, `tool.called`, notes, bookkeeping other
+/// sections already carry (task created, claimed, released: Open tasks; files changed and
+/// approvals decided: Inbox, where outside file names are wrapped as untrusted), and the
+/// creation of memories the Project section lists (`listed`). What is left is news, such as
+/// handoffs ("ended s4: ...").
 fn recent(c: &Connection, out: &mut String, session: Option<i64>, listed: &[String], budget: usize) -> Result<()> {
-    const SKIP: &str = "type NOT IN ('tool.called', 'note') AND (?1 IS NULL OR session_id IS NOT ?1)
+    const SKIP: &str = "type NOT IN ('tool.called', 'note', 'task.created', 'task.claimed', 'task.released', 'file.changed', 'approval.decided')
+        AND (?1 IS NULL OR session_id IS NOT ?1)
         AND NOT (type IN ('memory.created', 'decision.made') AND coalesce(item_id, '') IN (SELECT value FROM json_each(?2)))";
     let listed = serde_json::to_string(listed)?;
     let mut st = c.prepare_cached(&format!("SELECT id, ts, agent_id, summary FROM events WHERE {SKIP} ORDER BY id DESC LIMIT 10")).map_err(db_err)?;
@@ -305,45 +344,56 @@ fn recent(c: &Connection, out: &mut String, session: Option<i64>, listed: &[Stri
     Ok(())
 }
 
-/// The current handoff of each project: the `next` list of its most recently ended session
-/// that left one (a newer list replaces older ones, so finished steps drop out). Sessions
-/// without a project each count on their own. `focus` comes first; with `only`, it is the only
-/// project shown.
-// ponytail: looks at the 200 latest handoffs only (grouping all of them cost 26 ms at 20k
-// sessions); a project idle for longer drops out of the briefing but keeps its resume-project.
-fn left_for_you(c: &Connection, out: &mut String, focus: Option<i64>, only: bool, budget: usize) -> Result<()> {
-    let mut st = c
-        .prepare_cached(
-            "SELECT s.id, s.agent_id, s.ended_at, s.next, e.name FROM (
-               SELECT id, agent_id, ended_at, next, project_id,
-                      row_number() OVER (PARTITION BY coalesce(project_id, -id) ORDER BY ended_at DESC, id DESC) AS nth
-               FROM (SELECT id, agent_id, ended_at, next, project_id FROM sessions
-                     WHERE ended_at IS NOT NULL AND next IS NOT NULL AND next <> '[]' AND (NOT ?2 OR project_id = ?1)
-                     ORDER BY ended_at DESC LIMIT 200)
-             ) s LEFT JOIN entities e ON e.id = s.project_id
-             WHERE s.nth = 1
-             ORDER BY coalesce(s.project_id = ?1, 0) DESC, s.ended_at DESC LIMIT 8",
-        )
-        .map_err(db_err)?;
-    let rows: Vec<(i64, String, String, String, Option<String>)> = st
-        .query_map(params![focus, only], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+/// Open tasks: assigned to `agent` first, then unassigned ones in `project`; with `whole`, every
+/// open task of `project`.
+fn open_tasks(c: &Connection, out: &mut String, agent: Option<&str>, project: Option<i64>, whole: bool, budget: usize) -> Result<()> {
+    let (lines, total) = crate::tasks::briefing_lines(c, agent, project, whole)?;
+    if !lines.is_empty() {
+        let more = match (whole, project) {
+            (true, Some(p)) => format!(r#"tasks_list({{"project":"e{p}"}})"#),
+            _ => r#"tasks_list({"mine":true}) or tasks_list({})"#.to_string(),
+        };
+        section(out, "Open tasks", &lines, total, budget, &more);
+    }
+    Ok(())
+}
+
+/// Inbox items newer than the last ones `agent` was shown (max 5, newest first), in one
+/// untrusted block: the watcher's summaries carry file names from outside. Returns the newest
+/// id shown, which the caller records as seen.
+fn inbox(c: &Connection, out: &mut String, agent: Option<&str>, budget: usize) -> Result<Option<i64>> {
+    let seen: i64 = match agent {
+        Some(a) => c.query_row("SELECT last_seen FROM inbox_seen WHERE agent_id = ?1", [a], |r| r.get(0)).optional().map_err(db_err)?.unwrap_or(0),
+        None => 0,
+    };
+    let mut st = c.prepare_cached("SELECT id, created_at, summary, count(*) OVER () FROM inbox WHERE id > ?1 ORDER BY id DESC LIMIT 5").map_err(db_err)?;
+    let mut total = 0usize;
+    let rows: Vec<(i64, String)> = st
+        .query_map([seen], |r| {
+            total = r.get::<_, i64>(3)? as usize;
+            let ts: String = r.get(1)?;
+            let id: i64 = r.get(0)?;
+            Ok((id, format!("- i{id} {} {}", ts.get(5..16).unwrap_or(&ts).replace('T', " "), line(&r.get::<_, String>(2)?, 160))))
+        })
         .map_err(db_err)?
         .collect::<rusqlite::Result<_>>()
         .map_err(db_err)?;
-    let mut all = Vec::new();
-    for (sid, agent, ended, next, project) in rows {
-        let project = project.map(|p| format!("{} · ", line(&p, 60))).unwrap_or_default();
-        for step in serde_json::from_str::<Vec<String>>(&next).unwrap_or_default() {
-            all.push(format!("- {} ({project}s{sid} {agent}, {})", line(&step, 200), ended.get(5..10).unwrap_or(&ended)));
+    let Some(&(newest, _)) = rows.first() else { return Ok(None) };
+    let mut lines = Vec::new();
+    let mut used = 120;
+    for (_, l) in &rows {
+        if used + l.len() > budget {
+            break;
         }
+        used += l.len() + 1;
+        lines.push(l.as_str());
     }
-    if all.is_empty() {
-        return Ok(());
+    *out += &format!("\n## Inbox\n{}\n", untrusted::wrap(&lines.join("\n")));
+    if total > lines.len() {
+        let oldest = rows[lines.len().saturating_sub(1)].0;
+        *out += &format!("(+{} older: brain_get({{\"id\":\"i{}\"}}) reads one)\n", total - lines.len(), oldest - 1);
     }
-    let total = all.len();
-    all.truncate(8);
-    section(out, "Left for you", &all, total, budget, r#"timeline_query({"types":["session.ended"]}) then brain_get({"id":"s.."})"#);
-    Ok(())
+    Ok(Some(newest))
 }
 
 /// Markdown page for one entity: status, summary, memories, links, recent events.

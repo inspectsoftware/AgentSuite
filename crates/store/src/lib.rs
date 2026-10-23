@@ -12,7 +12,7 @@ pub use rusqlite;
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// Migrations by `PRAGMA user_version`. Append only; never edit a shipped entry.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("migration2.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("migration2.sql"), include_str!("migration3.sql")];
 
 /// Schema version (`PRAGMA user_version`) this build migrates databases to.
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -33,13 +33,20 @@ pub fn db_err(e: rusqlite::Error) -> Error {
 impl Store {
     /// Opens (creating if needed) the brain database and brings its schema up to date.
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_at(path, SCHEMA_VERSION)
+    }
+
+    /// [`Store::open`], but migrating only up to schema `version`: an import loads an older
+    /// export into the schema it was made with, and the next `open` converts it as an upgrade in
+    /// place would have (migration 3 turns handoffs into tasks).
+    pub fn open_at(path: &Path, version: i64) -> Result<Self> {
         register_vec();
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let mut writer = connect(path)?;
         writer.pragma_update(None, "journal_mode", "WAL").map_err(db_err)?;
-        migrate(&mut writer)?;
+        migrate(&mut writer, version)?;
         Ok(Self { path: path.to_path_buf(), writer: Mutex::new(writer), readers: Mutex::new(Vec::new()) })
     }
 
@@ -68,6 +75,16 @@ impl Store {
             idle.push(conn);
         }
         out
+    }
+
+    /// Frees the page caches of the writer and the idle readers (`PRAGMA shrink_memory`): after
+    /// a pass over the whole brain they hold up to 8 MB each that an idle daemon does not need.
+    pub fn release_memory(&self) {
+        let shrink = |c: &Connection| {
+            let _ = c.execute_batch("PRAGMA shrink_memory");
+        };
+        shrink(&self.writer.lock().unwrap_or_else(|p| p.into_inner()));
+        self.readers.lock().unwrap_or_else(|p| p.into_inner()).iter().for_each(shrink);
     }
 
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
@@ -178,7 +195,7 @@ fn connect(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-fn migrate(conn: &mut Connection) -> Result<()> {
+fn migrate(conn: &mut Connection, version: i64) -> Result<()> {
     let current: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db_err)?;
     if current as usize > MIGRATIONS.len() {
         return Err(Error::internal(format!(
@@ -186,7 +203,7 @@ fn migrate(conn: &mut Connection) -> Result<()> {
             MIGRATIONS.len()
         )));
     }
-    for (i, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
+    for (i, sql) in MIGRATIONS.iter().enumerate().take(version as usize).skip(current as usize) {
         let tx = conn.transaction().map_err(db_err)?;
         tx.execute_batch(sql).map_err(db_err)?;
         tx.pragma_update(None, "user_version", (i + 1) as i64).map_err(db_err)?;
@@ -353,5 +370,37 @@ mod tests {
         s.set_meta("k", "v2").unwrap();
         s.snapshot(&snap).unwrap();
         assert_eq!(Store::open(&snap).unwrap().meta("k").unwrap().as_deref(), Some("v2"));
+    }
+
+    #[test]
+    fn migration_3_turns_each_projects_latest_handoff_into_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("brain.db");
+        let mut v2 = connect(&path).unwrap();
+        let tx = v2.transaction().unwrap();
+        tx.execute_batch(MIGRATIONS[0]).unwrap();
+        tx.execute_batch(MIGRATIONS[1]).unwrap();
+        tx.pragma_update(None, "user_version", 2).unwrap();
+        tx.execute_batch(
+            r#"INSERT INTO agents VALUES ('a', 'a', NULL, 't', 't');
+               INSERT INTO entities(kind, name, created_by, created_at, updated_by, updated_at) VALUES ('project', 'p', 'a', 't', 'a', 't');
+               INSERT INTO sessions(agent_id, project_id, started_at, last_seen_at, ended_at, end_kind, next) VALUES
+                 ('a', 1, 't1', 't1', 't1', 'explicit', '["done long ago"]'),
+                 ('a', 1, 't2', 't2', 't2', 'explicit', '["step one", "step two"]'),
+                 ('a', NULL, 't3', 't3', 't3', 'explicit', '["loose end"]'),
+                 ('a', 1, 't4', 't4', NULL, NULL, NULL);"#,
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        drop(v2);
+        let s = Store::open(&path).unwrap();
+        let tasks: Vec<(Option<i64>, String, String, i64)> = s
+            .read(|c| {
+                let mut st = c.prepare("SELECT project_id, title, status, session_id FROM tasks ORDER BY id").map_err(db_err)?;
+                st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(db_err)?.collect::<Result<_, _>>().map_err(db_err)
+            })
+            .unwrap();
+        let want = [(Some(1), "step one", "open", 2), (Some(1), "step two", "open", 2), (None, "loose end", "open", 3)];
+        assert_eq!(tasks, want.map(|(p, t, s, id)| (p, t.to_string(), s.to_string(), id)));
     }
 }

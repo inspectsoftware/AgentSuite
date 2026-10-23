@@ -5,37 +5,47 @@
 //! own edits (desktop app) go through the `human_*` methods: versioned, evented and audited like
 //! any write, with no session. [`Brain::subscribe`] streams what happens, live.
 
+mod access;
 mod audit;
 mod briefing;
 mod docs;
 mod embed;
+mod files;
 mod forget;
 mod get;
 mod human;
 mod link;
 mod live;
 mod maintenance;
+mod notes;
 mod remember;
 mod search;
 mod session;
+mod tasks;
 mod timeline;
 mod util;
 mod vindex;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+pub use access::ApprovalList;
 pub use agentsuite_core::{Error, ErrorCode, Result};
 use agentsuite_core::{now, paths, truncate};
+pub use agentsuite_perms::{NewCredential, Principal};
 use agentsuite_store::rusqlite::{Connection, Transaction};
 use agentsuite_store::{Store, db_err, rusqlite};
 pub use docs::{INSTRUCTIONS, PromptDoc, ResourceDoc, ToolDoc, prompts, resource_templates, resources, tools};
 pub use embed::{HASH_DIMS, entity_embed_text, hash_embed, memory_embed_text};
+pub use files::{FILE_MAX, WorkspaceFile, reindex_workspaces, replace_workspaces, workspace_files};
 pub use human::{EntityList, EntityPatch, MemoryList, MemoryPatch, NewMemory, SessionList, TimelineList};
 pub use live::LiveEvent;
+pub use timeline::EVENT_TYPES;
+pub use notes::{NoteItem, NoteRef};
+pub use util::norm_tag;
 use serde_json::Value;
 use tokio::sync::broadcast;
 
@@ -49,9 +59,10 @@ pub struct Config {
     pub embedding_model: String,
     /// Drop the ONNX model after this long unused, to keep idle RAM low.
     pub embed_idle_unload_secs: u64,
-    /// Write calls allowed per session per rolling minute.
+    /// Write calls allowed per agent per rolling minute (a new session does not reset it).
     pub writes_per_minute: u32,
-    /// Items one session may forget; more needs human approval (viewer, Phase 3).
+    /// Items one agent may forget per rolling hour; more files a delete approval for the human.
+    /// (Named when the budget was per session; a new session no longer resets it.)
     pub forgets_per_session: u32,
     /// Snapshots in `snapshots/` (daily and pre-import) are deleted after this many days.
     pub snapshot_keep_days: u32,
@@ -96,6 +107,8 @@ impl Reply {
 #[derive(Debug, Default)]
 pub struct Ctx {
     client: Option<String>,
+    /// The only agent this connection may act as (its agent token or API key); `None`: any.
+    bound: Option<String>,
     agent_id: Option<String>,
     session_id: Option<i64>,
     project_id: Option<i64>,
@@ -103,11 +116,13 @@ pub struct Ctx {
     calls: u32,
     writes: u32,
     nudged: bool,
-    forgets: u32,
-    write_times: VecDeque<Instant>,
     last_touch: Option<Instant>,
     /// `Inner::session_closes` when the session was last checked.
     closes_seen: u64,
+    /// `files_write` may carry a whole file (10 MB) per call, not 1 MB (REST bodies).
+    large_writes: bool,
+    /// `session_start` builds no briefing: nobody would read it (`/v1` implicit sessions).
+    no_briefing: bool,
 }
 
 impl Ctx {
@@ -128,8 +143,28 @@ impl Ctx {
         self.client.as_deref()
     }
 
+    /// Binds this connection to the agent of the request's credential
+    /// ([`Principal::bound_agent`]; `None` for the owner, who may act as any agent). Adapters
+    /// call it before every [`Brain::call`].
+    pub fn bind(&mut self, agent: Option<&str>) {
+        self.bound = agent.map(str::to_string);
+    }
+
     pub fn scopes(&self) -> &[String] {
         &self.scopes
+    }
+
+    /// Lets `files_write` take up to the 10 MB file limit in one call. For `/v1`, whose request
+    /// bodies are files; MCP messages stay at 1 MB.
+    pub fn allow_large_writes(&mut self) {
+        self.large_writes = true;
+    }
+
+    /// `session_start` here returns an empty text instead of the briefing, for a session whose
+    /// opener shows nobody the reply (`/v1` implicit sessions). Building one would mark the
+    /// agent's inbox seen with no one having seen it.
+    pub fn skip_briefing(&mut self) {
+        self.no_briefing = true;
     }
 
     /// Project entity the session is focused on (`session_start({"project":..})`).
@@ -139,7 +174,14 @@ impl Ctx {
 
     /// Clears the session and its counters (after `session_end` or when a new one starts).
     fn reset_session(&mut self) {
-        *self = Self { client: self.client.take(), agent_id: self.agent_id.take(), ..Self::default() };
+        *self = Self {
+            client: self.client.take(),
+            bound: self.bound.take(),
+            agent_id: self.agent_id.take(),
+            large_writes: self.large_writes,
+            no_briefing: self.no_briefing,
+            ..Self::default()
+        };
     }
 
     /// Drops the session id when `res` says the session was closed under this context; the
@@ -169,13 +211,15 @@ struct Inner {
     /// Bumped whenever the daemon or the human closes a session, so every context re-checks
     /// its own at once instead of writing to a closed one until the next touch.
     session_closes: AtomicU64,
+    /// Each agent's write times in the last minute, for the write limit.
+    writes: Mutex<HashMap<String, VecDeque<Instant>>>,
 }
 
 /// The `session_start` call a session-less caller should make. Models copy `fix:` lines as
 /// written, so it names the caller's own agent and project when known, placeholders otherwise,
 /// never another agent's name.
 fn restart_fix(ctx: &Ctx) -> String {
-    let name = ctx.agent_id.as_deref().unwrap_or("<your name, e.g. codex>");
+    let name = ctx.bound.as_deref().or(ctx.agent_id.as_deref()).unwrap_or("<your name, e.g. codex>");
     let project = ctx.project_id.map(|p| format!(r#","project":"e{p}""#)).unwrap_or_default();
     format!(r#"session_start({{"agent_name":"{name}","model":"<your model id>"{project}}})"#)
 }
@@ -216,6 +260,7 @@ impl Brain {
             background: AtomicBool::new(false),
             live: broadcast::channel(live::CAPACITY).0,
             session_closes: AtomicU64::new(0),
+            writes: Mutex::default(),
         })))
     }
 
@@ -294,25 +339,57 @@ impl Brain {
     /// Runs one tool: look up → parse args → session → scope → rate limit → run → timeline
     /// `tool.called` + audit line + live `call` event → maybe a one-time nudge.
     pub fn call(&self, ctx: &mut Ctx, tool: &str, args: Value) -> Result<Reply> {
-        let started = Instant::now();
         let tool = tool.replace('.', "_");
-        let audit_args = audit::redact(&args);
-        let session_before = ctx.session_id;
-        let res = self.run(ctx, &tool, args);
         // Sessions and notes have timeline events of their own.
         let quiet = matches!(tool.as_str(), "session_start" | "session_end" | "session_note");
+        let audit_args = audit::redact(&args);
+        self.traced(ctx, &tool, audit_args, quiet, |b, ctx| {
+            let (reply, summary) = b.run(ctx, &tool, args)?;
+            Ok((b.nudge(ctx, &tool, reply), summary))
+        })
+    }
+
+    /// Runs a resource read or a prompt (`op`: `resources/read` or `prompts/get`, of `name`) like
+    /// a read tool: a credential needs its open session and `brain:read`, the owner may read
+    /// without a session; recorded, audited and sent live like a tool call.
+    pub(crate) fn view(&self, ctx: &mut Ctx, op: &str, name: &str, f: impl FnOnce(&Brain, &Ctx) -> Result<String>) -> Result<String> {
+        let reply = self.traced(ctx, op, serde_json::json!({"name": name}), false, |b, ctx| {
+            if ctx.bound.is_some() || ctx.session_id.is_some() {
+                b.require_session(ctx)?;
+                access::check_agent(ctx, ctx.agent_id.as_deref())?;
+                b.require_scope(ctx, op, "brain:read")?;
+            }
+            f(b, ctx).map(|text| (Reply::Text(text), format!("{op} {name}")))
+        })?;
+        Ok(reply.render())
+    }
+
+    /// One operation's bookkeeping around `f`: timeline `tool.called` (unless `quiet`), the live
+    /// `call` event and the audit line, whatever the outcome.
+    fn traced(
+        &self,
+        ctx: &mut Ctx,
+        tool: &str,
+        audit_args: Value,
+        quiet: bool,
+        f: impl FnOnce(&Brain, &mut Ctx) -> Result<(Reply, String)>,
+    ) -> Result<Reply> {
+        let started = Instant::now();
+        let session_before = ctx.session_id;
+        let res = f(self, ctx);
+        ctx.forget_closed(&res);
         let (res, summary) = match res {
             Ok((reply, summary)) => {
                 if !quiet && ctx.session_id.is_some() {
-                    self.record_call(ctx, &tool, &summary, audit_args.get("query"));
+                    self.record_call(ctx, tool, &summary, audit_args.get("query"));
                 }
-                (Ok(self.nudge(ctx, &tool, reply)), summary)
+                (Ok(reply), summary)
             }
             Err(e) => {
                 let code = serde_json::to_value(e.code).unwrap_or_default();
                 let summary = format!("{tool} failed: {}", code.as_str().unwrap_or("error"));
                 if !quiet && ctx.session_id.is_some() {
-                    self.record_call(ctx, &tool, &summary, None);
+                    self.record_call(ctx, tool, &summary, None);
                 }
                 (Err(e), summary)
             }
@@ -329,7 +406,7 @@ impl Brain {
                 ts: now(),
                 agent: ctx.agent_id.clone(),
                 session: session.map(|s| format!("s{s}")),
-                tool: tool.clone(),
+                tool: tool.to_string(),
                 args: audit_args.clone(),
                 ok: res.is_ok(),
                 error: res.as_ref().err().map(|e| e.code),
@@ -339,25 +416,23 @@ impl Brain {
                 preview: truncate(&text, live::PREVIEW),
             });
         }
-        self.0.audit.record(ctx.agent_id.as_deref(), session, &tool, audit_args, res.as_ref().err(), text.len(), took);
+        self.0.audit.record(ctx.agent_id.as_deref(), session, tool, audit_args, res.as_ref().err(), text.len(), took);
         res
     }
 
     fn run(&self, ctx: &mut Ctx, tool: &str, args: Value) -> Result<(Reply, String)> {
         let req = docs::parse(tool, args)?;
-        if let Some(scope) = docs::scope(tool) {
+        access::check_bound(ctx, &req)?;
+        let mut ws = None;
+        if docs::needs_session(tool) {
             self.require_session(ctx)?;
-            if !ctx.scopes.iter().any(|s| s == scope) {
-                return Err(Error::new(
-                    ErrorCode::Forbidden,
-                    format!("{tool} needs scope {scope}, which agent '{}' has not been granted", ctx.agent_id.as_deref().unwrap_or("?")),
-                )
-                .fix("ask the human to grant it in the viewer (Settings > Agents)"));
-            }
-            if scope == "brain:write" {
-                self.rate_limit(ctx)?;
+            ws = files::workspace_of(self, ctx, &req)?;
+            self.require_scope(ctx, tool, &docs::scope(tool, ws.as_ref()))?;
+            if docs::writes(tool) {
+                self.rate_limit(ctx.agent_id.as_deref().unwrap_or_default())?;
             }
         }
+        const RESOLVED: &str = "files_* tools need a session, so their workspace is resolved above";
         match req {
             Req::SessionStart(r) => session::start(self, ctx, r),
             Req::SessionEnd(r) => session::end(self, ctx, r),
@@ -367,6 +442,13 @@ impl Brain {
             Req::Link(r) => link::run(self, ctx, r),
             Req::Forget(r) => forget::run(self, ctx, r),
             Req::Timeline(r) => timeline::run(self, r),
+            Req::FilesRead(r) => files::read(self, r, ws.expect(RESOLVED)),
+            Req::FilesWrite(r) => files::write(self, ctx, r, ws.expect(RESOLVED)),
+            Req::FilesList(r) => files::list(r, ws.expect(RESOLVED)),
+            Req::FilesSearch(r) => files::search(self, r, ws.expect(RESOLVED)),
+            Req::TasksList(r) => tasks::list(self, ctx, r),
+            Req::TasksUpdate(r) => tasks::update(self, ctx, r),
+            Req::TasksClaim(r) => tasks::claim(self, ctx, r),
             Req::Note(r) => session::note(self, ctx, r),
             Req::Help(r) => docs::help(r).map(|t| (Reply::Text(t), String::from("suite_help"))),
         }
@@ -374,7 +456,8 @@ impl Brain {
 
     /// Fails with a teaching error when the context has no open session. Touches the session's
     /// `last_seen_at` at most every 30 s, and at once after any session was closed, which
-    /// notices sessions the daemon or the human closed.
+    /// notices sessions the daemon or the human closed; the touch re-reads the agent's scopes,
+    /// so a revoked one stops working within 30 s.
     fn require_session(&self, ctx: &mut Ctx) -> Result<()> {
         let Some(sid) = ctx.session_id else {
             return Err(Error::new(ErrorCode::NoSession, "no session: call session_start first").fix(restart_fix(ctx)));
@@ -385,33 +468,37 @@ impl Brain {
             return Ok(());
         }
         let ts = now();
+        let agent = ctx.agent_id.clone().unwrap_or_default();
         let res = self.write(|tx| {
             let open = tx
                 .execute("UPDATE sessions SET last_seen_at = ?1 WHERE id = ?2 AND ended_at IS NULL", rusqlite::params![ts, sid])
                 .map_err(db_err)?;
-            if open == 0 { Err(session_closed(tx, ctx, sid)) } else { Ok(()) }
+            if open == 0 { Err(session_closed(tx, ctx, sid)) } else { agentsuite_perms::scopes(tx, &agent) }
         });
         ctx.forget_closed(&res);
-        res?;
+        ctx.scopes = res?;
         ctx.last_touch = Some(Instant::now());
         ctx.closes_seen = closes;
         Ok(())
     }
 
-    fn rate_limit(&self, ctx: &mut Ctx) -> Result<()> {
+    /// The write limit, per agent, so a new session does not reset it.
+    fn rate_limit(&self, agent: &str) -> Result<()> {
         let window = Duration::from_secs(60);
-        while ctx.write_times.front().is_some_and(|t| t.elapsed() >= window) {
-            ctx.write_times.pop_front();
+        let mut all = self.0.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        let times = all.entry(agent.to_string()).or_default();
+        while times.front().is_some_and(|t| t.elapsed() >= window) {
+            times.pop_front();
         }
-        if ctx.write_times.len() >= self.0.cfg.writes_per_minute as usize {
-            let wait = window.saturating_sub(ctx.write_times[0].elapsed()).as_secs() + 1;
+        if times.len() >= self.0.cfg.writes_per_minute as usize {
+            let wait = window.saturating_sub(times[0].elapsed()).as_secs() + 1;
             return Err(Error::new(
                 ErrorCode::RateLimited,
-                format!("write limit reached ({} per minute per session)", self.0.cfg.writes_per_minute),
+                format!("write limit reached ({} per minute per agent)", self.0.cfg.writes_per_minute),
             )
             .fix(format!("retry in {wait}s, and batch related facts into fewer, richer brain_remember calls")));
         }
-        ctx.write_times.push_back(Instant::now());
+        times.push_back(Instant::now());
         Ok(())
     }
 
@@ -434,7 +521,7 @@ impl Brain {
         }
         ctx.calls += 1;
         // A note narrates; it saves nothing for the next agent.
-        if docs::scope(tool) == Some("brain:write") && tool != "session_note" {
+        if docs::writes(tool) && tool != "session_note" {
             ctx.writes += 1;
         }
         if ctx.nudged || ctx.writes > 0 || ctx.calls < NUDGE_AFTER || ctx.session_id.is_none() {

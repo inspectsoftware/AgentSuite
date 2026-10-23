@@ -53,6 +53,7 @@ pub(crate) fn event(
             agent: who.agent.clone(),
             session: who.session.map(|s| format!("s{s}")),
             item,
+            entity: entity.map(|e| format!("e{e}")),
             summary,
         });
     }
@@ -147,11 +148,17 @@ pub(crate) fn has_table(c: &Connection, name: &str) -> Result<bool> {
         .map_err(db_err)
 }
 
-/// Normalized, deduplicated tags, or a teaching error.
+/// A tag as the brain stores it: trimmed, lowercase, without a leading `#` (Obsidian's and
+/// chat's hashtag spelling), so `#Ops` and `ops` are one tag.
+pub fn norm_tag(t: &str) -> String {
+    t.trim().trim_start_matches('#').trim().to_lowercase()
+}
+
+/// Normalized ([`norm_tag`]), deduplicated tags, or a teaching error.
 pub(crate) fn clean_tags(tags: &[String], example: &str) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     for t in tags {
-        let t = t.trim().to_lowercase();
+        let t = norm_tag(t);
         if t.is_empty() || out.contains(&t) {
             continue;
         }
