@@ -85,3 +85,75 @@ export function setKey(text: string, section: string, key: string, value: string
 	while (lines.length && lines[lines.length - 1] === '') lines.pop();
 	return [...lines, '', `[${section}]`, `${key} = ${value}`, ''].join(nl);
 }
+
+/**
+ * Where `[section] key`'s value spans the text: the value may run over several lines when it
+ * is an array (`folders = [\n 'a',\n]`). Brackets inside strings and comments do not count.
+ */
+function arraySpan(lines: string[], section: string, key: string): { at: number; end: number; prefix: string; raw: string } | null {
+	const re = keyLine(key);
+	let cur = '';
+	for (let i = 0; i < lines.length; i++) {
+		const s = SECTION.exec(lines[i]);
+		if (s) {
+			cur = s[1].trim();
+			continue;
+		}
+		const m = cur === section ? re.exec(lines[i]) : null;
+		if (!m) continue;
+		let depth = 0;
+		let raw = '';
+		for (let j = i; j < lines.length; j++) {
+			const line = j === i ? m[2] : lines[j];
+			let quote = '';
+			for (let k = 0; k < line.length; k++) {
+				const c = line[k];
+				if (quote) {
+					if (quote === '"' && c === '\\') k++;
+					else if (c === quote) quote = '';
+				} else if (c === '"' || c === "'") quote = c;
+				else if (c === '#') break;
+				else if (c === '[') depth++;
+				else if (c === ']') depth--;
+			}
+			raw += (j === i ? '' : '\n') + line;
+			if (depth <= 0) return { at: i, end: j, prefix: m[1], raw };
+		}
+		return { at: i, end: lines.length - 1, prefix: m[1], raw };
+	}
+	return null;
+}
+
+/** The strings of a TOML array (basic `"…"` and literal `'…'` strings); null when it is no array. */
+export function parseArray(raw: string | null): string[] | null {
+	if (raw === null || !raw.trimStart().startsWith('[')) return null;
+	const out: string[] = [];
+	const re = /"((?:[^"\\]|\\.)*)"|'([^']*)'|#[^\n]*/g;
+	for (const m of raw.matchAll(re)) {
+		if (m[1] !== undefined) {
+			try {
+				out.push(JSON.parse(`"${m[1]}"`));
+			} catch {
+				out.push(m[1]);
+			}
+		} else if (m[2] !== undefined) out.push(m[2]);
+	}
+	return out;
+}
+
+/** `[section] key` as a list of strings (an array over one or many lines), or null when unset. */
+export function readArray(text: string, section: string, key: string): string[] | null {
+	const span = arraySpan(text.split(/\r?\n/), section, key);
+	return span ? parseArray(span.raw) : null;
+}
+
+/** `text` with `[section] key` set to the array `values` on one line; everything else kept. */
+export function setArray(text: string, section: string, key: string, values: string[]): string {
+	const value = `[${values.map((v) => JSON.stringify(v)).join(', ')}]`;
+	const nl = text.includes('\r\n') ? '\r\n' : '\n';
+	const lines = text.split(/\r?\n/);
+	const span = arraySpan(lines, section, key);
+	if (!span) return setKey(text, section, key, value);
+	lines.splice(span.at, span.end - span.at + 1, span.prefix + value);
+	return lines.join(nl);
+}

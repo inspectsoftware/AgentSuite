@@ -531,6 +531,14 @@ fn briefing_stays_under_the_cap_on_a_big_brain() {
                 )
                 .map_err(db_err)?;
             }
+            for i in 0..20 {
+                tx.execute(
+                    "INSERT INTO tasks(title, assignee, priority, labels, created_by, created_at, updated_by, updated_at)
+                     VALUES (?1, 'claude-code', 2, '[\"question\"]', 'human', ?2, 'human', ?2)",
+                    rusqlite::params![format!("Question {i}: {}", "why ".repeat(45)), ts],
+                )
+                .map_err(db_err)?;
+            }
             Ok(())
         })
         .unwrap();
@@ -538,9 +546,11 @@ fn briefing_stays_under_the_cap_on_a_big_brain() {
     let brief = call(&b, &mut ctx, "session_start", json!({"agent_name": "claude-code", "model": "m", "project": "project-3"}));
     let brief = brief.as_str().unwrap();
     assert!(brief.len() <= 6000, "{} chars", brief.len());
-    for section in ["## Core", "## Project: project-3", "## Active projects", "## Recent activity", "## Open tasks", "## Inbox", "## How to use"] {
+    for section in ["## The human asks you", "## Core", "## Project: project-3", "## Active projects", "## Recent activity", "## Open tasks", "## Inbox", "## How to use"] {
         assert!(brief.contains(section), "missing {section}:\n{brief}");
     }
+    // The budgets fit the cap: nothing is cut off the end, the How to use reminders included.
+    assert!(brief.trim_end().ends_with("explains any tool."), "{brief}");
     assert!(brief.matches("more: ").count() >= 4, "cut sections say how to get more:\n{brief}");
     assert!(b.resource(&mut ctx, "agentsuite://profile").unwrap().len() <= 6000);
 }

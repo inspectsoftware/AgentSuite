@@ -62,6 +62,8 @@ struct EntityRow {
     summary: String,
     status: Option<String>,
     importance: i64,
+    updated_by: String,
+    updated_at: String,
 }
 
 pub(crate) fn run(b: &Brain, ctx: &Ctx, r: Link) -> Result<(Reply, String)> {
@@ -98,7 +100,11 @@ pub(crate) fn run(b: &Brain, ctx: &Ctx, r: Link) -> Result<(Reply, String)> {
             if text_changed {
                 reembed.push(id);
             }
-            ents.push(json!({"id": format!("e{id}"), "action": action}));
+            let mut j = json!({"id": format!("e{id}"), "action": action});
+            if action == "kept" {
+                j["note"] = format!("the human edited e{id} less than a minute ago, so their version stands; brain_get({{\"id\":\"e{id}\"}}) shows it").into();
+            }
+            ents.push(j);
         }
         let mut links = Vec::new();
         for l in &r.links {
@@ -158,6 +164,9 @@ fn upsert_entity(c: &Connection, who: &Who, e: &EntityIn) -> Result<(i64, &'stat
         util::event(c, who, "entity.created", Some(ItemId::Entity(id)), Some(id), &format!("created {kind} e{id} \"{name}\""), None)?;
         return Ok((id, "created", true));
     };
+    if util::human_wins(&old.updated_by, &old.updated_at) {
+        return Ok((old.id, "kept", false));
+    }
     // Matched by name: keep the stored spelling; only an explicit id renames.
     let name = if e.id.is_some() { name } else { old.name.clone() };
     let kind = e.kind.map(|k| k.as_str().to_string()).unwrap_or_else(|| old.kind.clone());
@@ -198,12 +207,21 @@ fn upsert_entity(c: &Connection, who: &Who, e: &EntityIn) -> Result<(i64, &'stat
 fn entity_row(c: &Connection, id: i64, kind_name: Option<(&str, &str)>) -> Result<Option<EntityRow>> {
     let (kind, name) = kind_name.unwrap_or_default();
     c.prepare_cached(
-        "SELECT id, kind, name, summary, status, importance FROM entities WHERE deleted_at IS NULL
+        "SELECT id, kind, name, summary, status, importance, updated_by, updated_at FROM entities WHERE deleted_at IS NULL
          AND (id = ?1 OR (?1 = 0 AND kind = ?2 AND name = ?3 COLLATE NOCASE))",
     )
     .and_then(|mut st| {
         st.query_row(params![id, kind, name], |r| {
-            Ok(EntityRow { id: r.get(0)?, kind: r.get(1)?, name: r.get(2)?, summary: r.get(3)?, status: r.get(4)?, importance: r.get(5)? })
+            Ok(EntityRow {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                name: r.get(2)?,
+                summary: r.get(3)?,
+                status: r.get(4)?,
+                importance: r.get(5)?,
+                updated_by: r.get(6)?,
+                updated_at: r.get(7)?,
+            })
         })
         .optional()
     })

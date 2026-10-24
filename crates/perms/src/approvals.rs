@@ -101,7 +101,7 @@ pub fn expire(c: &Connection) -> Result<usize> {
 }
 
 /// `[{id, kind, agent, session, subject, reason, details, status, created_at, expires_at,
-/// decided_at, decided_by}]`, newest first: with `status` only those, ids below `before`, at most
+/// decided_at, decided_by, note}]`, newest first: with `status` only those, ids below `before`, at most
 /// `limit`. A pending request past its expiry reads as `expired` before [`expire`] marks it.
 pub fn list(c: &Connection, status: Option<&str>, before: Option<i64>, limit: i64) -> Result<Vec<Value>> {
     if let Some(s) = status.filter(|s| !STATUSES.contains(s)) {
@@ -122,7 +122,7 @@ fn rows(c: &Connection, id: Option<i64>, status: Option<&str>, before: Option<i6
                SELECT id, kind, agent_id, session_id, subject, reason, details,
                       CASE WHEN status = 'pending' AND expires_at <= ?1 THEN 'expired' ELSE status END AS status,
                       created_at, expires_at,
-                      CASE WHEN status = 'pending' AND expires_at <= ?1 THEN expires_at ELSE decided_at END, decided_by
+                      CASE WHEN status = 'pending' AND expires_at <= ?1 THEN expires_at ELSE decided_at END, decided_by, note
                FROM approvals WHERE (?2 IS NULL OR id = ?2) AND (?3 IS NULL OR id < ?3))
              WHERE ?4 IS NULL OR status = ?4 ORDER BY id DESC LIMIT ?5",
         )
@@ -143,15 +143,17 @@ fn rows(c: &Connection, id: Option<i64>, status: Option<&str>, before: Option<i6
                 "expires_at": r.get::<_, String>(9)?,
                 "decided_at": r.get::<_, Option<String>>(10)?,
                 "decided_by": r.get::<_, Option<String>>(11)?,
+                "note": r.get::<_, Option<String>>(12)?,
             }))
         })
         .map_err(db_err)?;
     rows.collect::<rusqlite::Result<_>>().map_err(db_err)
 }
 
-/// The human approves or denies pending request `id`. Approving a scope grants it to the agent
-/// (`granted_by human`); what other kinds do on approval is the caller's.
-pub fn decide(c: &Connection, id: i64, approve: bool) -> Result<Decided> {
+/// The human approves or denies pending request `id`, with an optional `note` kept on it.
+/// Approving a scope grants it to the agent (`granted_by human`); what other kinds do on approval
+/// is the caller's.
+pub fn decide(c: &Connection, id: i64, approve: bool, note: Option<&str>) -> Result<Decided> {
     expire(c)?;
     let row: Option<(Decided, String)> = c
         .query_row("SELECT kind, agent_id, subject, reason, details, status FROM approvals WHERE id = ?1", [id], |r| {
@@ -171,8 +173,8 @@ pub fn decide(c: &Connection, id: i64, approve: bool) -> Result<Decided> {
     }
     let ts = now();
     c.execute(
-        "UPDATE approvals SET status = ?2, decided_at = ?3, decided_by = ?4 WHERE id = ?1",
-        params![id, if approve { "approved" } else { "denied" }, ts, HUMAN],
+        "UPDATE approvals SET status = ?2, decided_at = ?3, decided_by = ?4, note = ?5 WHERE id = ?1",
+        params![id, if approve { "approved" } else { "denied" }, ts, HUMAN, note],
     )
     .map_err(db_err)?;
     if approve && d.kind == SCOPE {
@@ -215,11 +217,12 @@ mod tests {
         assert!(matches!(ask(&s, "files:y"), Filed::New(_)));
         let one = s.read(|c| get(c, id)).unwrap().unwrap();
         assert_eq!((one["id"].as_str(), one["status"].as_str(), one["session"].as_str()), (Some("a1"), Some("pending"), Some("s3")));
-        let d = s.write(|c| decide(c, id, true)).unwrap();
+        let d = s.write(|c| decide(c, id, true, Some("for the docs only"))).unwrap();
         assert!(d.approved && d.subject == "files:x");
+        assert_eq!(s.read(|c| get(c, id)).unwrap().unwrap()["note"], "for the docs only");
         assert_eq!(s.read(|c| crate::scopes(c, "codex")).unwrap(), ["files:x"]);
-        assert_eq!(s.write(|c| decide(c, id, false)).unwrap_err().code, ErrorCode::Conflict);
-        assert_eq!(s.write(|c| decide(c, 99, true)).unwrap_err().code, ErrorCode::NotFound);
+        assert_eq!(s.write(|c| decide(c, id, false, None)).unwrap_err().code, ErrorCode::Conflict);
+        assert_eq!(s.write(|c| decide(c, 99, true, None)).unwrap_err().code, ErrorCode::NotFound);
         let pending = s.read(|c| list(c, Some("pending"), None, 10)).unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0]["subject"], "files:y");
@@ -230,7 +233,7 @@ mod tests {
     fn denial_holds_for_a_day_and_expiry_counts_as_denied() {
         let (_d, s) = store();
         let id = ask(&s, "files:x").id();
-        assert!(!s.write(|c| decide(c, id, false)).unwrap().approved);
+        assert!(!s.write(|c| decide(c, id, false, None)).unwrap().approved);
         assert_eq!(ask(&s, "files:x"), Filed::Denied(id), "not filed again");
         assert!(s.read(|c| crate::scopes(c, "codex")).unwrap().is_empty());
         sql(&s, "UPDATE approvals SET decided_at = '2020-01-01T00:00:00.000Z'");
@@ -239,7 +242,7 @@ mod tests {
 
         sql(&s, "UPDATE approvals SET expires_at = '2020-01-01T00:00:00.000Z' WHERE status = 'pending'");
         assert_eq!(s.read(|c| get(c, again.id())).unwrap().unwrap()["status"], "expired", "reads as expired at once");
-        assert_eq!(s.write(|c| decide(c, again.id(), true)).unwrap_err().code, ErrorCode::Conflict, "too late to approve");
+        assert_eq!(s.write(|c| decide(c, again.id(), true, None)).unwrap_err().code, ErrorCode::Conflict, "too late to approve");
         assert!(s.read(|c| crate::scopes(c, "codex")).unwrap().is_empty());
         assert!(matches!(ask(&s, "files:x"), Filed::New(_)), "an expired request may be asked again");
     }

@@ -88,9 +88,9 @@ fn a_missing_scope_files_one_approval_and_approving_it_unblocks_the_retry() {
 
     let pending = b.approvals(ApprovalList { status: Some("pending".into()), ..ApprovalList::default() }).unwrap();
     assert_eq!(pending["approvals"].as_array().unwrap().len(), 1, "{pending}");
-    let d = b.human_decide_approval("a1", true).unwrap();
-    assert_eq!(d, json!({"id": "a1", "status": "approved", "kind": "scope", "agent": "key-ci", "subject": "brain:write"}));
-    assert_eq!(b.human_decide_approval("a1", false).unwrap_err().code, ErrorCode::Conflict);
+    let d = b.human_decide_approval("a1", true, None).unwrap();
+    assert_eq!(d, json!({"id": "a1", "status": "approved", "kind": "scope", "agent": "key-ci", "subject": "brain:write", "note": null}));
+    assert_eq!(b.human_decide_approval("a1", false, None).unwrap_err().code, ErrorCode::Conflict);
     call(&b, &mut ctx, "brain_remember", json!({"text": "CI ran green"}));
     assert_eq!(count(&b, "SELECT count(*) FROM permissions WHERE agent_id = 'key-ci' AND scope = 'brain:write' AND granted_by = 'human'"), 1);
 
@@ -105,14 +105,42 @@ fn a_missing_scope_files_one_approval_and_approving_it_unblocks_the_retry() {
 }
 
 #[test]
+fn a_read_only_or_files_only_key_ends_its_own_session_without_an_approval() {
+    let (_d, b) = open(Config::default());
+    for (name, scopes) in [("ro", &["brain:read"][..]), ("up", &["files:uploads"][..])] {
+        let mut ctx = bound(&b, credential(Kind::ApiKey, None, Some(name), Some(scopes)));
+        start(&b, &mut ctx, &format!("key-{name}"));
+        call(&b, &mut ctx, "session_note", json!({"text": "reading only"}));
+        let ended = call(&b, &mut ctx, "session_end", json!({"summary": "read the brain"}));
+        assert_eq!(ended["ended"].as_str().map(|s| s.starts_with('s')), Some(true), "{ended}");
+    }
+    assert_eq!(count(&b, "SELECT count(*) FROM approvals"), 0, "nothing for the human to decide");
+    assert_eq!(count(&b, "SELECT count(*) FROM sessions WHERE ended_at IS NULL"), 0);
+    // What session_end saves still takes brain:write.
+    let mut ctx = bound(&b, credential(Kind::ApiKey, None, Some("ro2"), Some(&["brain:read"])));
+    start(&b, &mut ctx, "key-ro2");
+    for extra in [json!({"learned": ["CI ran green"]}), json!({"next": ["Run it again"]}), json!({"done": ["k1"]})] {
+        let mut args = json!({"summary": "ran"});
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let e = b.call(&mut ctx, "session_end", args).unwrap_err();
+        assert!(e.code == ErrorCode::Forbidden && e.message.contains("session_end needs scope brain:write"), "{e}");
+    }
+}
+
+#[test]
 fn a_denied_scope_is_not_asked_again_and_secrets_stay_out_of_the_audit() {
     let (d, b) = open(Config::default());
     let mut ctx = bound(&b, credential(Kind::ApiKey, None, Some("ro"), Some(&["brain:read"])));
     start(&b, &mut ctx, "key-ro");
     assert!(b.call(&mut ctx, "brain_remember", json!({"text": "x y z"})).is_err());
-    b.human_decide_approval("a1", false).unwrap();
+    let long = "n".repeat(501);
+    assert_eq!(b.human_decide_approval("a1", false, Some(&long)).unwrap_err().code, ErrorCode::InvalidInput);
+    b.human_decide_approval("a1", false, Some("  read-only on purpose  ")).unwrap();
     let e = b.call(&mut ctx, "brain_remember", json!({"text": "x y z"})).unwrap_err();
     assert!(e.message.contains("denied it (a1)"), "{}", e.message);
+    let a1 = b.approvals(ApprovalList::default()).unwrap();
+    assert_eq!(a1["approvals"][0]["note"], "read-only on purpose", "kept trimmed: {a1}");
+    assert_eq!(count(&b, "SELECT count(*) FROM inbox WHERE kind = 'approval' AND summary LIKE '%(note: read-only on purpose)'"), 1, "the agent hears why");
     assert_eq!(count(&b, "SELECT count(*) FROM approvals"), 1);
 
     // Revoking is audited like every human write, without the secret.
@@ -142,7 +170,7 @@ fn a_forget_beyond_the_budget_files_a_delete_approval_the_human_can_grant() {
     assert_eq!(a["details"], json!({"ids": ["m1", "m2", "m3"], "reason": "stale"}));
 
     call(&b, &mut ctx, "brain_forget", json!({"ids": ["m3"], "reason": "gone"}));
-    let d = b.human_decide_approval("a1", true).unwrap();
+    let d = b.human_decide_approval("a1", true, None).unwrap();
     let results: Vec<&str> = d["results"].as_array().unwrap().iter().map(|r| r["result"].as_str().unwrap()).collect();
     assert_eq!(results, ["forgotten", "forgotten", "already forgotten"]);
     assert_eq!(count(&b, "SELECT count(*) FROM memories WHERE deleted_by = 'human' AND deleted_reason LIKE 'stale (approved a1, asked by tidy)'"), 2);
@@ -195,7 +223,7 @@ fn approval_requests_are_capped_and_brain_read_has_no_status_check() {
     assert!(e.message.contains("Approval a4 waits"), "one already waiting is still named: {e}");
 
     // Without brain:read, brain_get is refused too: the fix does not offer it.
-    b.human_decide_approval("a1", false).unwrap();
+    b.human_decide_approval("a1", false, None).unwrap();
     let e = b.call(&mut ctx, "timeline_query", json!({})).unwrap_err();
     assert!(e.code == ErrorCode::Forbidden && e.message.contains("needs scope brain:read"), "{e}");
     let fix = e.fix.unwrap();

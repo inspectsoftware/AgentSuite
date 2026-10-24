@@ -2346,6 +2346,7 @@
                   },
                   "status": {
                     "type": "string",
+                    "description": "Where a task stands.",
                     "enum": [
                       "open",
                       "in_progress",
@@ -2556,6 +2557,7 @@
                   },
                   "status": {
                     "type": "string",
+                    "description": "Where a task stands.",
                     "enum": [
                       "open",
                       "in_progress",

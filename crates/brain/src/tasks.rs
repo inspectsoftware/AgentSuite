@@ -1,16 +1,18 @@
 //! The shared task board: `tasks_list`, `tasks_update`, `tasks_claim`. A claim is a lease in
 //! `locks` (`task:k12`) held by one session until it expires, is released, or the session ends.
 //! Edits check `if_version`, and nobody but the holder edits a claimed task (except to flag it
-//! blocked with a note), so two agents never overwrite each other's work.
+//! blocked with a note), so two agents never overwrite each other's work. A human edit stands
+//! against agents' changes for a minute, and the human's questions are their assignee's alone.
 
 use agentsuite_core::{Error, ErrorCode, HUMAN, ItemId, Result, fmt_ts, now, slug, truncate};
 use agentsuite_store::{db_err, rusqlite};
 use rusqlite::types::Value as Sql;
 use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::human::{cursor, limit};
 use crate::util::{self, Who, line};
 use crate::{Brain, Ctx, Reply};
 
@@ -32,13 +34,14 @@ pub(crate) fn update_fix(id: i64) -> String {
     format!(r#"tasks_update({{"id":"k{id}","status":"in_progress"}})"#)
 }
 
-fn waits(json: &str) -> Vec<String> {
+fn strings(json: &str) -> Vec<String> {
     serde_json::from_str(json).unwrap_or_default()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize, JsonSchema)]
+/// Where a task stands.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Status {
+pub enum Status {
     Open,
     InProgress,
     Blocked,
@@ -121,6 +124,11 @@ struct Task {
     status: String,
     project: Option<i64>,
     version: i64,
+    /// JSON array.
+    labels: String,
+    assignee: Option<String>,
+    updated_by: String,
+    updated_at: String,
     /// `(agent, session, expires_at)` of a lease that has not expired.
     lease: Option<(String, Option<i64>, String)>,
 }
@@ -138,13 +146,14 @@ fn not_found(id: i64) -> Error {
 
 fn load(c: &Connection, id: i64) -> Result<Option<Task>> {
     c.prepare_cached(
-        "SELECT t.id, t.title, t.body, t.status, t.project_id, t.version, l.holder_agent, l.holder_session, l.expires_at
+        "SELECT t.id, t.title, t.body, t.status, t.project_id, t.version, t.labels, l.holder_agent, l.holder_session, l.expires_at,
+                t.assignee, t.updated_by, t.updated_at
          FROM tasks t LEFT JOIN locks l ON l.resource = 'task:k' || t.id AND l.expires_at > ?2
          WHERE t.id = ?1 AND t.deleted_at IS NULL",
     )
     .and_then(|mut st| {
         st.query_row(params![id, now()], |r| {
-            let holder: Option<String> = r.get(6)?;
+            let holder: Option<String> = r.get(7)?;
             Ok(Task {
                 id: r.get(0)?,
                 title: r.get(1)?,
@@ -152,8 +161,12 @@ fn load(c: &Connection, id: i64) -> Result<Option<Task>> {
                 status: r.get(3)?,
                 project: r.get(4)?,
                 version: r.get(5)?,
+                labels: r.get(6)?,
+                assignee: r.get(10)?,
+                updated_by: r.get(11)?,
+                updated_at: r.get(12)?,
                 lease: match holder {
-                    Some(a) => Some((a, r.get(7)?, r.get(8)?)),
+                    Some(a) => Some((a, r.get(8)?, r.get(9)?)),
                     None => None,
                 },
             })
@@ -192,6 +205,54 @@ fn claimed(c: &Connection, id: i64, lease: &(String, Option<i64>, String), who: 
     .fix(format!(r#"tasks_claim({{"id":"k{id}","takeover":true}})"#))
 }
 
+/// The human's question `t` (labelled `question`) is its assignee's to answer: its title reaches
+/// the assignee as the human's own words, so no other agent touches it, and the assignee only
+/// answers it (`body` with status done) or takes it up (status in_progress). `change` is the
+/// `tasks_update` asked for; `None` for a claim or `session_end`'s `done`. `Ok` for any other
+/// task, and for the human.
+fn question_guard(t: &Task, who: &Who, change: Option<&Update>) -> Result<()> {
+    if who.agent == HUMAN || !is_question(&t.labels) {
+        return Ok(());
+    }
+    let id = t.id;
+    if t.assignee.as_deref() != Some(who.agent.as_str()) {
+        let to = t.assignee.as_deref().unwrap_or("nobody");
+        return Err(Error::new(ErrorCode::Forbidden, format!("k{id} is the human's question to {to}: only {to} answers it, and only the human changes it"))
+            .fix(format!("leave k{id} alone; tasks_list({{}}) shows the tasks you may take")));
+    }
+    if matches!(t.status.as_str(), "done" | "cancelled") {
+        return Err(Error::new(ErrorCode::Conflict, format!("k{id} is {}: the human has it and asks again if they need more", t.status))
+            .fix(r#"nothing to do; tasks_list({"mine":true}) shows what is still open"#));
+    }
+    let Some(r) = change else { return Ok(()) };
+    let answers = r.status == Some(Status::Done);
+    if r.title.is_some()
+        || r.priority.is_some()
+        || r.assignee.is_some()
+        || r.project.is_some()
+        || r.depends_on.is_some()
+        || !matches!(r.status, None | Some(Status::InProgress | Status::Done))
+        || (r.body.is_some() && !answers)
+    {
+        return Err(Error::invalid(format!("k{id} is the human's question to you: answer it (body and status done) and change nothing else")).fix(answer_call(id)));
+    }
+    Ok(())
+}
+
+/// Whether `t`'s last change is the human's edit (not their creating it) of under a minute ago,
+/// which stands against agents' changes ([`util::human_wins`]).
+fn human_just_edited(t: &Task) -> bool {
+    t.version > 1 && util::human_wins(&t.updated_by, &t.updated_at)
+}
+
+/// The Conflict for an agent changing `t` [`human_just_edited`]; `then` is how to go on once it
+/// has read the human's change.
+fn human_edited(t: &Task, then: &str) -> Error {
+    let at = t.updated_at.get(11..19).unwrap_or(&t.updated_at);
+    Error::new(ErrorCode::Conflict, format!("the human changed k{} at {at} UTC, less than a minute ago; their edit stands against agents' changes for that minute", t.id))
+        .fix(format!(r#"brain_get({{"id":"k{}"}}) to see what they changed, then {then}"#, t.id))
+}
+
 /// `Err(NoSession)` when `who`'s session has ended: a call that passed the session check just
 /// before the close must not leave a claim behind it.
 fn require_open(c: &Connection, ctx: &Ctx, who: &Who) -> Result<()> {
@@ -215,11 +276,11 @@ fn version(c: &Connection, id: i64, who: &Who, reason: &str) -> Result<()> {
     Ok(())
 }
 
-/// The project a call names (id or name; it must exist), else the session's.
-fn project(c: &Connection, ctx: &Ctx, p: Option<&str>) -> Result<Option<i64>> {
+/// The project a call names (id or name; it must exist), else `default` (the session's).
+fn project(c: &Connection, default: Option<i64>, p: Option<&str>) -> Result<Option<i64>> {
     match p.map(str::trim).filter(|p| !p.is_empty()) {
         Some(p) => util::resolve_entity(c, p).map(|(id, _)| Some(id)),
-        None => Ok(ctx.project_id),
+        None => Ok(default),
     }
 }
 
@@ -288,7 +349,17 @@ pub(crate) fn from_next(c: &Connection, who: &Who, project: Option<i64>, next: &
 }
 
 pub(crate) fn update(b: &Brain, ctx: &Ctx, r: Update) -> Result<(Reply, String)> {
-    let who = Who::of(ctx);
+    let (out, action) = apply(b, &Who::of(ctx), ctx.project_id, r, None)?;
+    let id = out["id"].as_str().unwrap_or_default().to_string();
+    Ok((Reply::Json(out), format!("tasks_update {id} {action}")))
+}
+
+/// Creates (no `id`) or changes a task as `who`, with `default_project` (the session's) for a
+/// new task naming none: `({id, action, version, note?}, action)`. The human (`who` is
+/// [`HUMAN`]) also sets `labels`, edits tasks other sessions hold (the human wins), and a body
+/// they send replaces the old one where an agent flagging a blocker appends to it.
+fn apply(b: &Brain, who: &Who, default_project: Option<i64>, r: Update, labels: Option<Vec<String>>) -> Result<(Value, &'static str)> {
+    let human = who.agent == HUMAN;
     let id = r.id.as_deref().map(|s| task_id(s, UPDATE_EXAMPLE)).transpose()?;
     // A fix copied while changing a task must not create one.
     let example = id.map_or_else(|| UPDATE_EXAMPLE.to_string(), update_fix);
@@ -300,19 +371,27 @@ pub(crate) fn update(b: &Brain, ctx: &Ctx, r: Update) -> Result<(Reply, String)>
         return Err(Error::invalid("priority must be 1 (urgent) to 5 (someday)").fix(example));
     }
     let assignee = r.assignee.as_deref().map(slug);
+    let labels = labels.map(|l| util::clean_tags(&l, r#"send at most 12 labels of up to 40 chars each, e.g. ["question"]"#)).transpose()?;
     let Some(id) = id else {
         if r.if_version.is_some() {
             return Err(Error::invalid("if_version is for changing a task; omit it to create one").fix(UPDATE_EXAMPLE));
         }
         let title = title_of(r.title.as_deref().unwrap_or_default(), UPDATE_EXAMPLE)?;
         let (id, note) = b.write(|tx| {
-            let project = project(tx, ctx, r.project.as_deref())?;
+            let project = project(tx, default_project, r.project.as_deref())?;
             let depends = deps(tx, r.depends_on.as_deref().unwrap_or_default(), None, UPDATE_EXAMPLE)?;
-            let id = create(tx, &who, &title, body.unwrap_or_default(), project)?;
+            let id = create(tx, who, &title, body.unwrap_or_default(), project)?;
             let status = r.status.unwrap_or(Status::Open).as_str();
             tx.execute(
-                "UPDATE tasks SET status = ?2, priority = ?3, assignee = ?4, depends_on = ?5 WHERE id = ?1",
-                params![id, status, r.priority.unwrap_or(3), assignee.as_deref().filter(|a| !a.is_empty()), depends],
+                "UPDATE tasks SET status = ?2, priority = ?3, assignee = ?4, depends_on = ?5, labels = ?6 WHERE id = ?1",
+                params![
+                    id,
+                    status,
+                    r.priority.unwrap_or(3),
+                    assignee.as_deref().filter(|a| !a.is_empty()),
+                    depends,
+                    serde_json::to_string(&labels.unwrap_or_default())?
+                ],
             )
             .map_err(db_err)?;
             Ok((id, unknown_assignee(tx, id, assignee.as_deref())?))
@@ -321,27 +400,34 @@ pub(crate) fn update(b: &Brain, ctx: &Ctx, r: Update) -> Result<(Reply, String)>
         if let Some(n) = note {
             out["note"] = n.into();
         }
-        return Ok((Reply::Json(out), format!("tasks_update k{id} created")));
+        return Ok((out, "created"));
     };
     let title = r.title.as_deref().map(|t| title_of(t, &example)).transpose()?;
     let (version, action, note) = b.write(|tx| {
         let t = load(tx, id)?.ok_or_else(|| not_found(id))?;
         if let Some(v) = r.if_version.filter(|v| *v != t.version) {
+            let reread = if human { format!("GET /api/tasks/k{id}") } else { format!(r#"brain_get({{"id":"k{id}"}})"#) };
             return Err(Error::new(ErrorCode::Conflict, format!("k{id} is at version {}, you passed {v}: it changed since you read it", t.version))
-                .fix(format!(r#"brain_get({{"id":"k{id}"}}), then retry with "if_version":{}"#, t.version)));
+                .fix(format!(r#"{reread}, then retry with "if_version":{}"#, t.version)));
         }
+        question_guard(&t, who, Some(&r))?;
         // Flagging a blocker (status blocked plus a body, nothing else) adds the body as a note
-        // under the task's text, so anyone may do it, even on a task another session holds.
-        let flag = r.status == Some(Status::Blocked)
+        // under the task's text, so any agent may do it, even on a task another session holds.
+        let flag = !human
+            && r.status == Some(Status::Blocked)
             && body.is_some_and(|b| !b.is_empty())
             && title.is_none()
             && r.priority.is_none()
             && r.assignee.is_none()
             && r.project.is_none()
             && r.depends_on.is_none();
-        if let Some(lease) = held_by_other(&t, &who).filter(|_| !flag) {
+        if let Some(lease) = held_by_other(&t, who).filter(|_| !flag && !human) {
             let fix = format!(r#"pick another task (tasks_list({{}})) or wait; to report a blocker: tasks_update({{"id":"k{id}","status":"blocked","body":"<why>"}})"#);
-            return Err(claimed(tx, id, lease, &who, "only its holder edits it", fix));
+            return Err(claimed(tx, id, lease, who, "only its holder edits it", fix));
+        }
+        // An agent that read the human's change passes its version.
+        if !human && !flag && r.if_version.is_none() && human_just_edited(&t) {
+            return Err(human_edited(&t, &format!(r#"retry with "if_version":{} if your change still applies"#, t.version)));
         }
         let body = match (flag, body) {
             (true, Some(note)) => {
@@ -351,7 +437,7 @@ pub(crate) fn update(b: &Brain, ctx: &Ctx, r: Update) -> Result<(Reply, String)>
             (_, b) => b.map(str::to_string),
         };
         let project = match &r.project {
-            Some(p) => Some(project(tx, ctx, Some(p))?),
+            Some(p) => Some(project(tx, default_project, Some(p))?),
             None => None,
         };
         let depends = r.depends_on.as_deref().map(|d| deps(tx, d, Some(id), &example)).transpose()?;
@@ -383,11 +469,14 @@ pub(crate) fn update(b: &Brain, ctx: &Ctx, r: Update) -> Result<(Reply, String)>
         if let Some(d) = depends {
             set("depends_on", Sql::Text(d), "depends_on".into());
         }
-        if sets.is_empty() {
-            return Err(Error::invalid(format!("nothing to change on k{id}: pass title, body, status, priority, assignee, project or depends_on"))
-                .fix(format!(r#"tasks_update({{"id":"k{id}","status":"done"}})"#)));
+        if let Some(l) = &labels {
+            set("labels", Sql::Text(serde_json::to_string(l)?), "labels".into());
         }
-        version(tx, id, &who, "updated")?;
+        if sets.is_empty() {
+            let fields = if human { "title, body, status, priority, assignee, project, depends_on or labels" } else { "title, body, status, priority, assignee, project or depends_on" };
+            return Err(Error::invalid(format!("nothing to change on k{id}: pass {fields}")).fix(format!(r#"tasks_update({{"id":"k{id}","status":"done"}})"#)));
+        }
+        version(tx, id, who, if human { "edited by the human" } else { "updated" })?;
         let assignments: String = sets.iter().enumerate().map(|(i, (col, _))| format!("{col} = ?{}, ", i + 4)).collect();
         let mut args: Vec<Sql> = vec![Sql::Integer(id), Sql::Text(who.agent.clone()), Sql::Text(now())];
         args.extend(sets.into_iter().map(|(_, v)| v));
@@ -398,9 +487,12 @@ pub(crate) fn update(b: &Brain, ctx: &Ctx, r: Update) -> Result<(Reply, String)>
         .map_err(db_err)?;
         let title = title.as_deref().unwrap_or(&t.title);
         let summary = format!("changed k{id} \"{}\": {}", truncate(title, 60), changed.join(", "));
-        util::event(tx, &who, "task.changed", Some(ItemId::Task(id)), t.project, &summary, None)?;
+        util::event(tx, who, "task.changed", Some(ItemId::Task(id)), t.project, &summary, None)?;
         if matches!(r.status, Some(Status::Done | Status::Cancelled)) {
-            release(tx, &who, &t, "finished")?;
+            release(tx, who, &t, "finished")?;
+        }
+        if r.status == Some(Status::Done) && t.status != "done" {
+            answered(tx, who, &t)?;
         }
         Ok((t.version + 1, if flag { "flagged" } else { "updated" }, unknown_assignee(tx, id, assignee.as_deref())?))
     })?;
@@ -408,7 +500,24 @@ pub(crate) fn update(b: &Brain, ctx: &Ctx, r: Update) -> Result<(Reply, String)>
     if let Some(n) = note {
         out["note"] = n.into();
     }
-    Ok((Reply::Json(out), format!("tasks_update k{id} {action}")))
+    Ok((out, action))
+}
+
+/// The label of the human's questions (the app's ask mode).
+pub(crate) const QUESTION: &str = "question";
+
+fn is_question(labels: &str) -> bool {
+    serde_json::from_str::<Vec<String>>(labels).is_ok_and(|l| l.iter().any(|l| l == QUESTION))
+}
+
+/// Records `question.answered` when an agent just set `t`, a question of the human's, done:
+/// the app shows the answer (the task's body) as a toast.
+fn answered(c: &Connection, who: &Who, t: &Task) -> Result<()> {
+    if who.agent == HUMAN || !is_question(&t.labels) {
+        return Ok(());
+    }
+    let summary = format!("answered k{} \"{}\"", t.id, truncate(&t.title, 60));
+    util::event(c, who, "question.answered", Some(ItemId::Task(t.id)), t.project, &summary, None).map(drop)
 }
 
 /// A note when task `id` was just assigned to an agent that never started a session: kept (work
@@ -441,6 +550,11 @@ pub(crate) fn finish(c: &Connection, who: &Who, ids: &[String]) -> Result<Vec<St
             return Err(claimed(c, id, lease, who, "only its holder finishes it", fix));
         }
         if t.status != "done" {
+            question_guard(&t, who, None)?;
+            if human_just_edited(&t) {
+                let then = format!(r#"leave k{id} out of done and set it with tasks_update and "if_version":{} if it is still done"#, t.version);
+                return Err(human_edited(&t, &then));
+            }
             version(c, id, who, "updated")?;
             c.execute(
                 "UPDATE tasks SET status = 'done', updated_by = ?2, updated_at = ?3, version = version + 1 WHERE id = ?1",
@@ -450,6 +564,7 @@ pub(crate) fn finish(c: &Connection, who: &Who, ids: &[String]) -> Result<Vec<St
             let summary = format!("changed k{id} \"{}\": status done", truncate(&t.title, 60));
             util::event(c, who, "task.changed", Some(ItemId::Task(id)), t.project, &summary, None)?;
             release(c, who, &t, "finished")?;
+            answered(c, who, &t)?;
         }
         out.push(format!("k{id}"));
     }
@@ -500,6 +615,9 @@ pub(crate) fn claim(b: &Brain, ctx: &Ctx, r: Claim) -> Result<(Reply, String)> {
             }
             taken_from = Some(lease.1);
         }
+        if !release_it {
+            question_guard(&t, &who, None)?;
+        }
         if release_it {
             release(tx, &who, &t, "released")?;
             return Ok(json!({"id": format!("k{id}"), "released": true}));
@@ -535,7 +653,7 @@ pub(crate) fn claim(b: &Brain, ctx: &Ctx, r: Claim) -> Result<(Reply, String)> {
         }
         let mut out = json!({"id": format!("k{id}"), "claimed_by": who.agent, "expires_at": until});
         let wait: String = tx.query_row(&format!("SELECT {WAITS_FOR} FROM tasks t WHERE t.id = ?1"), [id], |r| r.get(0)).map_err(db_err)?;
-        let wait = waits(&wait);
+        let wait = strings(&wait);
         if !wait.is_empty() {
             out["waits_for"] = wait.into();
         }
@@ -561,11 +679,11 @@ pub(crate) fn list(b: &Brain, ctx: &Ctx, r: List) -> Result<(Reply, String)> {
     let (tasks, more) = b.0.store.read(|c| {
         let project = match r.project.as_deref().map(str::trim) {
             Some("*") => None,
-            p => project(c, ctx, p)?,
+            p => project(c, ctx.project_id, p)?,
         };
         let mut st = c
             .prepare_cached(&format!(
-                "SELECT t.id, t.title, t.status, t.priority, t.assignee, l.holder_agent, e.name, {WAITS_FOR}
+                "SELECT t.id, t.title, t.status, t.priority, t.assignee, l.holder_agent, e.name, {WAITS_FOR}, t.labels
                  FROM tasks t LEFT JOIN entities e ON e.id = t.project_id
                  LEFT JOIN locks l ON l.resource = 'task:k' || t.id AND l.expires_at > ?1
                  WHERE t.deleted_at IS NULL AND t.status IN (SELECT value FROM json_each(?2))
@@ -596,9 +714,13 @@ pub(crate) fn list(b: &Brain, ctx: &Ctx, r: List) -> Result<(Reply, String)> {
                         o.insert(k.into(), v.into());
                     }
                 }
-                let wait = waits(&r.get::<_, String>(7)?);
+                let wait = strings(&r.get::<_, String>(7)?);
                 if !wait.is_empty() {
                     o.insert("waits_for".into(), wait.into());
+                }
+                let labels = strings(&r.get::<_, String>(8)?);
+                if !labels.is_empty() {
+                    o.insert("labels".into(), labels.into());
                 }
                 Ok(Value::Object(o))
             })
@@ -619,7 +741,8 @@ pub(crate) fn list(b: &Brain, ctx: &Ctx, r: List) -> Result<(Reply, String)> {
 
 /// The briefing's "Open tasks": tasks assigned to `agent` first, then unassigned ones in
 /// `project` (in every project without one), by priority; with `whole`, every open task of
-/// `project`. Lines and the total.
+/// `project`. The human's questions have a section of their own ([`questions`]). Lines and the
+/// total.
 pub(crate) fn briefing_lines(c: &Connection, agent: Option<&str>, project: Option<i64>, whole: bool) -> Result<(Vec<String>, usize)> {
     let mut st = c
         .prepare_cached(&format!(
@@ -629,6 +752,7 @@ pub(crate) fn briefing_lines(c: &Connection, agent: Option<&str>, project: Optio
              LEFT JOIN locks l ON l.resource = 'task:k' || t.id AND l.expires_at > ?1
              WHERE t.deleted_at IS NULL AND t.status IN ('open', 'in_progress', 'blocked')
                AND (t.assignee = ?2 OR ((?4 OR t.assignee IS NULL) AND (?3 IS NULL OR t.project_id = ?3)))
+               AND 'question' NOT IN (SELECT value FROM json_each(t.labels))
              ORDER BY t.assignee IS NOT ?2, t.priority, t.id LIMIT 8"
         ))
         .map_err(db_err)?;
@@ -652,7 +776,7 @@ pub(crate) fn briefing_lines(c: &Connection, agent: Option<&str>, project: Optio
             if let Some(h) = r.get::<_, Option<String>>(5)? {
                 tags.push(format!("claimed by {h}"));
             }
-            let wait = waits(&r.get::<_, String>("waits")?);
+            let wait = strings(&r.get::<_, String>("waits")?);
             if !wait.is_empty() {
                 tags.push(format!("waits for {}", wait.join(", ")));
             }
@@ -670,7 +794,7 @@ pub(crate) fn get(c: &Connection, id: i64) -> Result<Map<String, Value>> {
         .prepare_cached(
             "SELECT t.title, t.body, t.status, t.priority, t.assignee, t.project_id, e.name, t.depends_on, t.created_by,
                     t.session_id, t.created_at, t.updated_by, t.updated_at, t.version, t.deleted_at, t.deleted_reason,
-                    l.holder_agent, l.holder_session, l.expires_at
+                    l.holder_agent, l.holder_session, l.expires_at, t.labels
              FROM tasks t LEFT JOIN entities e ON e.id = t.project_id
              LEFT JOIN locks l ON l.resource = 'task:k' || t.id AND l.expires_at > ?2
              WHERE t.id = ?1",
@@ -692,6 +816,10 @@ pub(crate) fn get(c: &Connection, id: i64) -> Result<Map<String, Value>> {
                 let deps: Vec<String> = serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default();
                 if !deps.is_empty() {
                     o.insert("depends_on".into(), deps.into());
+                }
+                let labels = strings(&r.get::<_, String>(19)?);
+                if !labels.is_empty() {
+                    o.insert("labels".into(), labels.into());
                 }
                 o.insert("created_by".into(), r.get::<_, String>(8)?.into());
                 if let Some(s) = r.get::<_, Option<i64>>(9)? {
@@ -718,4 +846,371 @@ pub(crate) fn get(c: &Connection, id: i64) -> Result<Map<String, Value>> {
     row.ok_or_else(|| {
         Error::not_found(format!("k{id} not found: it never existed")).fix(LIST_EXAMPLE)
     })
+}
+
+/// Query of `GET /api/tasks`.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskList {
+    /// Project id (e7) or name; default: every project.
+    pub project: Option<String>,
+    /// Comma-separated statuses; default: every status but cancelled.
+    pub status: Option<String>,
+    /// Only tasks assigned to this agent id.
+    pub assignee: Option<String>,
+    /// Only tasks with this label, e.g. `question`.
+    pub label: Option<String>,
+    /// Words that must each be in the title or the body (case-insensitive for ASCII).
+    pub query: Option<String>,
+    /// 1-500, default 200.
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+}
+
+/// Body of `POST /api/tasks` (`title` required) and `PATCH /api/tasks/{id}`: only the fields to
+/// set.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskPatch {
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub status: Option<Status>,
+    /// 1 (urgent) to 5 (someday).
+    pub priority: Option<u8>,
+    /// Agent id; `""` unassigns.
+    pub assignee: Option<String>,
+    /// Project id (e7) or name.
+    pub project: Option<String>,
+    /// Task ids this one waits for, e.g. `["k3"]`.
+    pub depends_on: Option<Vec<String>>,
+    /// Replaces the labels, e.g. `["question"]`.
+    pub labels: Option<Vec<String>>,
+    /// The version the form showed: a Conflict when the task changed since.
+    pub if_version: Option<i64>,
+}
+
+/// Body of `POST /api/ask`: a question from the human for one agent.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ask {
+    /// The agent's id, e.g. `claude-code`.
+    pub agent: String,
+    /// 1-2000 chars.
+    pub question: String,
+    /// Project id (e7) or name the question is about.
+    pub project: Option<String>,
+}
+
+/// Columns of a task as the human's API shows it ([`human_row`]).
+const HUMAN_COLS: &str = "t.id, t.title, t.body, t.status, t.priority, t.assignee, t.project_id, e.name, t.labels, t.depends_on,
+    l.holder_agent, l.holder_session, l.expires_at, t.created_by, t.created_at, t.updated_by, t.updated_at, t.version";
+
+/// Joins for [`HUMAN_COLS`]; `?1` is now.
+const HUMAN_FROM: &str = "FROM tasks t LEFT JOIN entities e ON e.id = t.project_id
+    LEFT JOIN locks l ON l.resource = 'task:k' || t.id AND l.expires_at > ?1";
+
+/// `{id, title, body, status, priority, assignee, project: {id, name} | null, labels,
+/// depends_on, waits_for, claim: {by, session, expires_at} | null, created_by, created_at,
+/// updated_by, updated_at, version}`; the [`WAITS_FOR`] array is the last column.
+fn human_row(r: &rusqlite::Row) -> rusqlite::Result<Value> {
+    let claim = match r.get::<_, Option<String>>(10)? {
+        Some(by) => json!({"by": by, "session": r.get::<_, Option<i64>>(11)?.map(|s| format!("s{s}")), "expires_at": r.get::<_, String>(12)?}),
+        None => Value::Null,
+    };
+    Ok(json!({
+        "id": format!("k{}", r.get::<_, i64>(0)?),
+        "title": r.get::<_, String>(1)?,
+        "body": r.get::<_, String>(2)?,
+        "status": r.get::<_, String>(3)?,
+        "priority": r.get::<_, i64>(4)?,
+        "assignee": r.get::<_, Option<String>>(5)?,
+        "project": crate::human::item_ref('e', r.get(6)?, r.get(7)?),
+        "labels": strings(&r.get::<_, String>(8)?),
+        "depends_on": strings(&r.get::<_, String>(9)?),
+        "waits_for": strings(&r.get::<_, String>(18)?),
+        "claim": claim,
+        "created_by": r.get::<_, String>(13)?,
+        "created_at": r.get::<_, String>(14)?,
+        "updated_by": r.get::<_, String>(15)?,
+        "updated_at": r.get::<_, String>(16)?,
+        "version": r.get::<_, i64>(17)?,
+    }))
+}
+
+/// One of the human's open questions to an agent.
+pub(crate) struct Question {
+    pub id: i64,
+    pub title: String,
+    pub asked_at: String,
+    /// The title cut the question: the body holds it whole (only the human sets it until the
+    /// answer replaces it).
+    pub cut: bool,
+}
+
+impl Question {
+    /// The question as one line, pointing at its whole text when the title cut it.
+    pub(crate) fn text(&self) -> String {
+        let whole = if self.cut { format!(r#" (whole question: brain_get({{"id":"k{}"}}))"#, self.id) } else { String::new() };
+        format!("{}{whole}", line(&self.title, 200))
+    }
+}
+
+/// The human's open questions to `agent`, oldest first, for its briefing and the hint on its
+/// next tool reply.
+pub(crate) fn questions(c: &Connection, agent: &str) -> Result<Vec<Question>> {
+    c.prepare_cached(
+        "SELECT id, title, created_at, body <> '' FROM tasks
+         WHERE assignee = ?1 AND status IN ('open', 'in_progress', 'blocked') AND deleted_at IS NULL
+           AND 'question' IN (SELECT value FROM json_each(labels))
+         ORDER BY id LIMIT 20",
+    )
+    .and_then(|mut st| st.query_map([agent], |r| Ok(Question { id: r.get(0)?, title: r.get(1)?, asked_at: r.get(2)?, cut: r.get(3)? }))?.collect())
+    .map_err(db_err)
+}
+
+/// `(+2 more: k14 k15; brain_get({"id":"k14"}) reads one)` for questions not named yet: their
+/// ids, since every list call filters by project or ranks them among tasks. `rest` is not empty.
+pub(crate) fn more_questions(rest: &[i64]) -> String {
+    let ids: Vec<String> = rest.iter().map(|id| format!("k{id}")).collect();
+    format!(r#"(+{} more: {}; brain_get({{"id":"{}"}}) reads one)"#, ids.len(), ids.join(" "), ids[0])
+}
+
+/// The call that answers question `id`.
+pub(crate) fn answer_call(id: i64) -> String {
+    format!(r#"tasks_update({{"id":"k{id}","body":"<your answer>","status":"done"}})"#)
+}
+
+fn human_task_id(id: &str) -> Result<i64> {
+    match id.parse::<ItemId>() {
+        Ok(ItemId::Task(n)) => Ok(n),
+        _ => Err(Error::invalid(format!("'{id}' is not a task id")).fix("pass a task id like k12 from GET /api/tasks")),
+    }
+}
+
+impl TaskPatch {
+    fn into_update(self, id: Option<String>) -> (Update, Option<Vec<String>>) {
+        let u = Update {
+            id,
+            title: self.title,
+            body: self.body,
+            status: self.status,
+            priority: self.priority,
+            assignee: self.assignee,
+            project: self.project,
+            depends_on: self.depends_on,
+            if_version: self.if_version,
+        };
+        (u, self.labels)
+    }
+}
+
+impl Brain {
+    /// `{"tasks":[…], "next_cursor"}` (rows as [`human_row`]), by priority then id; paged by
+    /// offset (`o200`).
+    pub fn tasks(&self, q: TaskList) -> Result<Value> {
+        let limit = limit(q.limit, 200, 500);
+        let offset = cursor(q.cursor.as_deref(), 'o')?.unwrap_or(0);
+        let statuses: Vec<String> = match q.status.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            None => ["open", "in_progress", "blocked", "done"].map(String::from).to_vec(),
+            Some(list) => list
+                .split(',')
+                .map(|s| {
+                    let s = s.trim();
+                    serde_json::from_value::<Status>(Value::from(s)).map(|st| st.as_str().to_string()).map_err(|_| {
+                        Error::invalid(format!("unknown task status '{s}'")).fix("use any of: open, in_progress, blocked, done, cancelled")
+                    })
+                })
+                .collect::<Result<_>>()?,
+        };
+        let words: Vec<String> = q.query.as_deref().unwrap_or("").split_whitespace().map(crate::human::like_pattern).collect();
+        let rows = self.0.store.read(|c| {
+            let project = project(c, None, q.project.as_deref())?;
+            let sql = format!(
+                "SELECT {HUMAN_COLS}, {WAITS_FOR} {HUMAN_FROM}
+                 WHERE t.deleted_at IS NULL AND t.status IN (SELECT value FROM json_each(?2))
+                   AND (?3 IS NULL OR t.project_id = ?3) AND (?4 IS NULL OR t.assignee = ?4)
+                   AND (?5 IS NULL OR ?5 IN (SELECT value FROM json_each(t.labels)))
+                   AND NOT EXISTS (SELECT 1 FROM json_each(?6) w WHERE t.title NOT LIKE w.value ESCAPE '\\' AND t.body NOT LIKE w.value ESCAPE '\\')
+                 ORDER BY t.priority, t.id LIMIT ?7 OFFSET ?8"
+            );
+            let mut st = c.prepare_cached(&sql).map_err(db_err)?;
+            let args = params![
+                now(),
+                serde_json::to_string(&statuses)?,
+                project,
+                q.assignee.as_deref().map(slug),
+                q.label.as_deref().map(util::norm_tag),
+                serde_json::to_string(&words)?,
+                limit + 1,
+                offset
+            ];
+            st.query_map(args, human_row).map_err(db_err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)
+        })?;
+        let more = rows.len() as i64 > limit;
+        let rows: Vec<Value> = rows.into_iter().take(limit as usize).collect();
+        Ok(json!({"tasks": rows, "next_cursor": more.then(|| format!("o{}", offset + limit))}))
+    }
+
+    /// One task as in [`Brain::tasks`] plus `history: [{version, changed_by, changed_at, reason,
+    /// data}]` (replaced versions, newest first).
+    pub fn task(&self, id: &str) -> Result<Value> {
+        let n = human_task_id(id)?;
+        self.0.store.read(|c| {
+            let sql = format!("SELECT {HUMAN_COLS}, {WAITS_FOR} {HUMAN_FROM} WHERE t.id = ?2 AND t.deleted_at IS NULL");
+            let row = c.prepare_cached(&sql).and_then(|mut st| st.query_row(params![now(), n], human_row).optional()).map_err(db_err)?;
+            let mut o = row.ok_or_else(|| not_found(n).fix("reload the task board"))?;
+            o["history"] = crate::human::history(c, &format!("k{n}"))?;
+            Ok(o)
+        })
+    }
+
+    /// Creates a task as the human: `{id, action, version, note?}`.
+    pub fn human_create_task(&self, p: TaskPatch) -> Result<Value> {
+        self.human("api.task.create", serde_json::to_value(&p)?, |who| {
+            let (u, labels) = p.into_update(None);
+            apply(self, who, None, u, labels).map(|(v, _)| v)
+        })
+    }
+
+    /// Changes a task as the human, whoever holds its claim: `{id, action, version, note?}`.
+    pub fn human_patch_task(&self, id: &str, p: TaskPatch) -> Result<Value> {
+        let n = human_task_id(id)?;
+        let mut args = serde_json::to_value(&p)?;
+        args["id"] = id.into();
+        self.human("api.task.patch", args, |who| {
+            let (u, labels) = p.into_update(Some(format!("k{n}")));
+            apply(self, who, None, u, labels).map(|(v, _)| v)
+        })
+    }
+
+    /// Ends the live claim on a task (a stale lease of a crashed agent): `{id, released, was}`
+    /// (`was`: who held it until when).
+    pub fn human_release_task(&self, id: &str) -> Result<Value> {
+        let n = human_task_id(id)?;
+        self.human("api.task.release", json!({"id": id}), |who| {
+            self.write(|tx| {
+                let t = load(tx, n)?.ok_or_else(|| not_found(n).fix("reload the task board"))?;
+                let Some(lease) = &t.lease else {
+                    return Err(Error::new(ErrorCode::Conflict, format!("k{n} has no live claim (it may have just expired or been released)"))
+                        .fix("reload the task board"));
+                };
+                let was = holder(lease);
+                release(tx, who, &t, "released by the human")?;
+                Ok(json!({"id": format!("k{n}"), "released": true, "was": was}))
+            })
+        })
+    }
+
+    /// Asks `agent` a question: a task assigned to it, labelled `question`, priority 2. The
+    /// agent's next tool reply carries a one-line hint naming it, its briefing lists it, and it
+    /// answers with `tasks_update` (body + done). `{id, agent, status}`.
+    pub fn human_ask(&self, a: Ask) -> Result<Value> {
+        self.human("api.ask", serde_json::to_value(&a)?, |who| {
+            let agent = slug(&a.agent);
+            let q = a.question.trim();
+            let n = q.chars().count();
+            if !(1..=2000).contains(&n) {
+                return Err(Error::invalid(format!("the question is {n} chars; ask in 1-2000")).fix("type the question, then send it again"));
+            }
+            let known: Vec<String> = self.0.store.read(|c| {
+                c.prepare_cached("SELECT id FROM agents ORDER BY last_seen_at DESC")
+                    .and_then(|mut st| st.query_map([], |r| r.get(0))?.collect())
+                    .map_err(db_err)
+            })?;
+            if agent == HUMAN || !known.contains(&agent) {
+                let list = if known.is_empty() { "none has connected yet".to_string() } else { known.join(", ") };
+                return Err(Error::not_found(format!("no agent '{}' has connected to this brain", a.agent))
+                    .fix(format!("ask one of the agents GET /api/agents lists: {list}")));
+            }
+            // The title is one line of at most 200 chars; the body keeps the question as typed
+            // when that changed it, until the answer replaces it.
+            let title = line(q, 200);
+            let body = if title == q { String::new() } else { q.to_string() };
+            let u = Update {
+                id: None,
+                title: Some(title),
+                body: Some(body),
+                status: None,
+                priority: Some(2),
+                assignee: Some(agent.clone()),
+                project: a.project.clone(),
+                depends_on: None,
+                if_version: None,
+            };
+            let (out, _) = apply(self, who, None, u, Some(vec![QUESTION.to_string()]))?;
+            Ok(json!({"id": out["id"], "agent": agent, "status": "open"}))
+        })
+    }
+
+    /// Where a question stands: `{id, agent, question, status, answered, answer, answered_by,
+    /// answered_at}`. `answer` is the task's body once an agent set it done (null before).
+    pub fn ask_state(&self, id: &str) -> Result<Value> {
+        let n = human_task_id(id)?;
+        self.0.store.read(|c| {
+            type Row = (String, String, String, Option<String>, String, i64, String, String);
+            let row: Option<Row> = c
+                .query_row(
+                    "SELECT title, body, status, assignee, labels, version, updated_by, updated_at FROM tasks WHERE id = ?1 AND deleted_at IS NULL",
+                    [n],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
+                )
+                .optional()
+                .map_err(db_err)?;
+            let Some((title, body, status, agent, _labels, version, by, at)) = row.filter(|r| is_question(&r.4)) else {
+                return Err(Error::not_found(format!("k{n} is not a question of the human's")).fix("pass the id POST /api/ask returned"));
+            };
+            // The question as asked: version 1's body when the title had to cut it.
+            let first: (String, String) = if version == 1 {
+                (title.clone(), body.clone())
+            } else {
+                let data: Option<String> = c
+                    .query_row("SELECT data FROM memory_versions WHERE item_id = ?1 AND version = 1", [format!("k{n}")], |r| r.get(0))
+                    .optional()
+                    .map_err(db_err)?;
+                let d: Value = data.and_then(|d| serde_json::from_str(&d).ok()).unwrap_or_default();
+                (d["title"].as_str().unwrap_or(&title).to_string(), d["body"].as_str().unwrap_or_default().to_string())
+            };
+            let question = if first.1.is_empty() { first.0 } else { first.1.clone() };
+            let answered = status == "done" && by != HUMAN;
+            let answer = (answered && body != first.1).then_some(body);
+            Ok(json!({
+                "id": format!("k{n}"),
+                "agent": agent,
+                "question": question,
+                "status": status,
+                "answered": answered,
+                "answer": answer,
+                "answered_by": answered.then_some(&by),
+                "answered_at": answered.then_some(&at),
+            }))
+        })
+    }
+
+    /// On `ctx`'s replies: a one-line hint naming the oldest of the human's questions to its
+    /// agent that this connection was not told about yet (`session_start` counts the ones its
+    /// briefing showed as told).
+    pub(crate) fn ask_hint(&self, ctx: &mut Ctx, tool: &str, reply: Reply) -> Reply {
+        let Some(agent) = ctx.agent_id.clone().filter(|_| ctx.session_id.is_some() && tool != "session_start") else { return reply };
+        let qs = match self.0.store.read(|c| questions(c, &agent)) {
+            Ok(q) => q,
+            Err(e) => {
+                tracing::warn!("questions for {agent}: {e}");
+                return reply;
+            }
+        };
+        let new: Vec<&Question> = qs.iter().filter(|q| !ctx.hinted.contains(&q.id)).collect();
+        let Some(q) = new.first() else { return reply };
+        ctx.hinted.push(q.id);
+        let rest: Vec<i64> = new[1..].iter().map(|q| q.id).collect();
+        let more = if rest.is_empty() { String::new() } else { format!(" {}", more_questions(&rest)) };
+        let hint = format!("The human asks (k{}): {} Answer with {}{more}", q.id, q.text(), answer_call(q.id));
+        match reply {
+            Reply::Json(Value::Object(mut m)) => {
+                m.insert("human_asks".into(), hint.into());
+                Reply::Json(Value::Object(m))
+            }
+            Reply::Text(t) => Reply::Text(format!("{t}\n\n{hint}")),
+            other => other,
+        }
+    }
 }

@@ -25,6 +25,12 @@ impl Who {
     }
 }
 
+/// Whether a row last written by `by` at `at` is a human edit agents may not overwrite yet:
+/// human edits win over agent edits made in the same minute (AGENTSUITE.md, editing rules).
+pub(crate) fn human_wins(by: &str, at: &str) -> bool {
+    by == HUMAN && at > agentsuite_core::fmt_ts(chrono::Utc::now() - chrono::Duration::seconds(60)).as_str()
+}
+
 /// Appends a timeline event. `summary` is squeezed to one line of at most 160 chars. Every
 /// event but `tool.called` and `note` (sent live on their own) is queued as a live `event`,
 /// sent when the write commits.

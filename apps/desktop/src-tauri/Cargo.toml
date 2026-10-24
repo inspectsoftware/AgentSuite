@@ -25,6 +25,8 @@ tauri-plugin-single-instance = "2.5"
 tokio = { version = "1", features = ["time", "sync"] }
 
 [target.'cfg(windows)'.dependencies]
+# The same version Tauri builds on: only the shell's folder picker is added.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
 winreg = "0.56"
 
 [dev-dependencies]

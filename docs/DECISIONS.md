@@ -830,3 +830,222 @@ mirror reading a note back, so a note still reads back exactly the tags it was w
 table: each tool argument comes from the path, the query, the body, a fixed value, or is left
 on purpose to the tool's other route (`omit`, or a short list such as `restore` on
 `DELETE /v1/memories/{id}`), so a new tool argument cannot silently miss its REST route.
+
+## 2026-10-24 — Phase 3: the daemon side of the viewer
+
+**Ask mode is a task plus a hint, not `sampling/createMessage`.** Sampling asks the client's
+model a fresh completion: no conversation, no tools, no knowledge of the work, and the client
+shows its user an approval prompt for a request the same user just typed. It would answer
+"which port does staging use?" by guessing. The agent that holds the context should answer, and
+every client can be reached through what already exists: the question is a task assigned to it
+(label `question`, priority 2), its next tool reply carries one `human_asks` line naming the
+call that answers it (once per session, oldest unasked first), and its briefing lists the open
+ones first. Answering is the `tasks_update` the agent already knows. Nothing for sampling was
+built (it would also need a registry of live MCP peers the daemon can call outside a request).
+
+**The hint costs one indexed read per call** (`tasks(assignee, status)` plus a `json_each` over
+labels), cheaper than keeping a counter in sync with every write that could assign a question.
+A question goes to an agent that has connected before (404 naming the known ones otherwise), so
+a typo never parks a question nobody will see.
+
+**Labels are a column, not a convention in the title.** `tasks.labels` (migration 4) is a JSON
+array like memory tags (same normalization). Only the human sets them for now; agents see them
+in `tasks_list` and `brain_get`. Adding them to `tasks_update` would grow the tool surface for a
+need nobody has shown yet.
+
+**The human wins on the task board.** Human edits go through the agents' own `apply` (same
+validation, versions, events) but ignore another session's claim, and a body they send replaces
+the old one (an agent's `blocked` note appends). Ending a claim is its own route, for the stale
+lease of a crashed agent.
+
+**`question.answered` is its own event**, beside `task.changed`, so the app can toast an answer
+from the live stream without knowing which task ids are questions. `scopes.changed` records the
+human's direct grants and revokes. Both stay out of the briefing's Recent activity (bookkeeping).
+
+**The brain map sorts in Rust and sends a string.** At 50k entities SQLite's sorter, a window
+count and the join with memory counts cost ~110 ms before a row came back, and building a
+`serde_json::Value` of 50k nodes then serializing it cost more than the queries. Plain scans (no
+ORDER BY), a `HashMap` of memory counts, `sort_by` and `serde` structs serialized once: 5k of 50k
+entities in ~95 ms, all 50k with 50k links in ~140 ms (release, `crates/brain/tests/perf.rs`);
+a brain of a few hundred entities answers in a few ms. The route sends the string as it is.
+`kinds` filters each side by its own kinds (entity kinds the entities, memory kinds the
+memories), so `kinds=project,decision&memories=true` means "projects and decisions"; digests
+are left out unless named, as in search. `size` is relative (entities 3 and up, growing with
+importance and log of their memory count; memories at most 2.5), so the app only scales it.
+Neighbourhood (n hops) is not a daemon filter: at 50k nodes the app has the whole graph.
+
+**The human's file preview is raw and capped at 2 MB**; agents get untrusted-wrapped pages, the
+app renders text as text. Restore reuses `files_write` as `human` with the current etag, so a
+restore is versioned, evented and never clobbers an agent's write made a moment before (the
+etag no longer matches: Conflict). A restore of a deleted file creates it again.
+
+**A grant or revoke reaches live connections at once.** Scopes are re-read on the 30 s session
+touch; for the human's scope changes the brain bumps the session-close counter, so every
+connection re-reads its session and scopes on its next call. A grant also approves a pending
+request for the same scope, so the queue does not keep asking for what was given.
+
+**Approvals carry a preview**: a delete's items as they are now (kind, title, found,
+forgotten), a scope's plain-words meaning and the agent's current scopes. What the human is
+deciding must be on the card, not one click away.
+
+**Dismissing an inbox item hides it from briefings too.** The human saying "not news" applies
+to every reader; the batch-joining of file changes never joins a dismissed item.
+
+**Config stays text; `values` comes beside it.** The app already edits config.toml as text
+(keeping its comments); `GET /api/config` adds the parsed settings with defaults, so lists like
+`[watcher] folders` are read without a TOML parser in the webview. Saving refuses a relative
+watched folder (it would be relative to wherever the daemon starts); an existing config with one
+still loads, so no daemon stops over it.
+
+**Times in Markdown are local, with their offset.** Dogfooding showed `10-23 10:00` read as
+local time when it was UTC. Briefings, entity pages and prompts now say `10-23 13:00 +03` (the
+offset keeps it unambiguous for a model and for logs read elsewhere); JSON keeps RFC 3339 UTC,
+which every program reads right. Lease ends in conflict messages already say "UTC" and stay.
+
+**The briefing's Project section skips what Core showed.** A pinned memory of the project
+appeared in both; its budget now goes to the next memories of the project, and Recent activity
+leaves out the creation of anything either section lists.
+
+## 2026-10-24 — Phase 3: the desktop views
+
+**sigma.js 3.0.3, not 4.** sigma 4.0.0 shipped on 2026-10-08 and had three patch releases in its
+first week; 3.0.3 is the settled line the contract names, with graphology 0.26 and
+graphology-layout-forceatlas2 0.10.1. Move to 4 once it has been quiet for a while.
+
+**ForceAtlas2 runs in our own module worker.** The library's worker builds a `blob:` URL, which
+the app's CSP (`script-src 'self'`) refuses, and adding `blob:` would loosen it for everything.
+`fa2.worker.ts` runs the library's own `iterate` step on the same matrices and streams positions
+back every ~40 ms of work. It stops when the average node moved less than 0.05 % of the layout's
+width in a batch, or after 6 s (12 s above 10,000 nodes). The human can stop it or run it again.
+
+**The layout is cached per brain and only recomputed when much is new.** Positions go to the
+webview's storage under `map.layout:<data folder>` (one decimal, merged, so memories hidden by the
+toggle keep their spots). Opening the map runs ForceAtlas2 only when more than 10 % of the nodes
+have no cached position; otherwise the first paint is the cached picture. Live updates re-fetch
+the graph (1.2 s after the first memory/entity/link event; later ones never postpone it) and sync it in place: new nodes start
+next to a placed neighbour and grow in over 0.5 s, and nothing else moves.
+
+**Map filters run in the app; the daemon filters too once the map is cut.** Kind, agent, date,
+project neighbourhood and focus are instant over the nodes on hand. When `/api/graph` says
+`truncated`, kind, agent and `since` also go to the daemon, so what the human narrows to fits under
+the cap. Hover refreshes only the two neighbourhoods involved (sigma's partial refresh), so it stays
+cheap at 50k nodes; search dims everything else.
+
+**One drawer at a time, with Back.** A drawer opens over any view; links inside it stack (Back,
+at most ten), anything opened from a view replaces it. Each drawer kind keeps its last 50 items,
+so reopening paints from the cache in the same frame and refreshes behind it.
+`performance.measure('drawer')` records click to content for the < 100 ms check.
+
+**The memory drawer sends edits to Memories.** The Memories form already keeps a draft across
+views, warns when an agent changes the memory meanwhile, and handles proposals; a second form in
+the drawer would have to repeat all of it. Pin, forget, restore, the version diff and restore work
+in the drawer itself.
+
+**Diffs are Myers over words (and lines for files).** The common start and end are cut first, so
+a typical edit costs almost nothing; past 1,200 edits (2,000 for file lines) the middle is shown as
+one deletion and one addition, which keeps memory at O(D²). Inline or side by side, remembered per
+viewer. Entity restore calls `/api/entities/{id}/revert`; against a daemon without that route it
+writes the old version's fields back with PATCH.
+
+**Ctrl/Cmd+K opens the palette everywhere.** The header's search box is now the palette's button;
+Memories keeps its own search. Prefixes: `>` actions, `@` agents, `#` entities, `?` ask. Ranking:
+whole label 1000, prefix 800, word start 600, substring 400, letters in order up to 200, shorter
+labels first on ties; ids, hints and action keywords count at a discount. Local matches at
+word-start strength come before the daemon's hybrid memory hits, weaker ones after; what the
+daemon matched on text the row does not show (a summary, a task body) stays, last.
+
+**Ask mode keeps the session's questions on screen.** Asked questions and their answers are listed
+under `?`; the answer arrives with the task's event (`GET /api/ask/{id}` once anything about the
+task happens) and shows as a toast. The app keeps them in memory; the task board keeps them for good.
+
+**Ten views; Ctrl+1–9 and Ctrl+0.** Live, Brain map, Memories, Tasks, Files, Timeline, Agents,
+Approvals, Inbox, Settings. Memories moved from Ctrl+2 to Ctrl+3; the order follows how often each
+is used.
+
+**Watched folders are checked in Rust before they reach config.toml** (`check_folder`): a full
+path, an existing folder, and neither inside nor around the data folder, whose workspaces are
+watched already and whose own writes would echo back as inbox items. The array is written back on
+one line and the rest of config.toml stays as it was. The picker is the shell's folder dialog
+through the `windows` crate version Tauri already builds on: no dialog plugin, no new capability.
+
+**Retention settings start at 1.** Snapshot and forgotten-item retention of 0 days would delete
+today's snapshot or purge a forget at once; the form refuses it (the daemon's own rule for idle
+sessions is the same).
+
+**A new key's secret lives only in its dialog.** It is shown once, held in that dialog's state and
+dropped when the dialog closes; Copy writes it to the clipboard only on the human's click.
+
+## 2026-10-24 — Phase 3: the integration run
+
+**The human's note on an approval reaches the agent.** Approve and Deny take an optional note
+(at most 500 characters; no body still works). It is kept on the approval (`note`, migration 4)
+and ends the asking agent's inbox line ("denied a3: scope files:garden-sensors for codex (note:
+Garden is paused; keep notes in the brain)"), so its next briefing says why, and `brain_get` on
+the approval shows it. A note only the app kept would tell the agent nothing.
+
+**A human edit of an entity stands for a minute.** `brain_link` leaves an entity alone when the
+human changed it less than 60 s ago and answers `"action":"kept"` with a note naming it
+(AGENTSUITE.md: human edits win over agent edits made in the same minute). Memories were already
+safe: once the human writes or edits one, agents' changes become proposals. After the minute an
+agent's update applies as usual and is versioned, so nothing is lost either way.
+
+**Esc closes the drawer wherever the focus is.** The drawer handles Esc when it has the focus;
+after a click on the view behind it, a window-level handler closes it unless something else (a
+dialog, the map's selection) took the key first.
+
+**The root is the containing block.** `html, body` clip their overflow, but absolutely placed
+`.sr-only` labels deep in a scrolled view still extended the root's scrollable area, so a
+scrollIntoView (the palette's Settings sections) scrolled the whole window and cut off the
+sidebar. `position: relative` on `html, body` keeps them inside.
+
+**Version rows say who wrote each version.** A kept row is that version's content, so it names
+its own author and time (`data.updated_by`, `data.updated_at`); what replaced it, and why, is the
+second line. Before, "edited by the human" on a row read as if that version was the human's.
+
+## 2026-10-24 — Phase 3 fixes: questions, human task edits, lifecycle scopes
+- The human's questions belong to their assignee. On a task labelled `question`, any agent but the assignee is refused (Forbidden) for tasks_update, a blocker flag, tasks_claim and session_end's done. The assignee only answers (body + status done) or sets in_progress, and agents do not reopen a done question. The title therefore stays the human's own words, so the hint and briefing use the live title. A version-1 lookup would hide the human's own later edits of a question.
+- Human edits of tasks win for a minute, as with entities. Within 60 s of a human edit (version > 1, updated_by human), an agent's tasks_update without if_version, or session_end's done, is a Conflict that names the time. Passing the current if_version (the agent has read the change) or flagging a blocker still goes through. The human creating a task is not an edit, so a fast answer to a fresh question works.
+- session_note and a session_end with only a summary need no scope, like session_start. A read-only or files-only key therefore closes what it opens without filing a brain:write approval. learned, decided, next and done still need brain:write.
+- Questions the briefing has no room for are named by id (`+2 more: k14 k15; brain_get({"id":"k14"}) reads one`), because every list call filters by project or ranks questions among tasks. Only the questions shown count as told; the rest come as hints. A cut question points at its whole text (`whole question: brain_get`).
+- The briefing budgets fit the 6000-char cap. The asks section's bytes come out of Recent activity, and the Inbox gets what is left before How to use. When nothing fits, the Inbox is skipped and not marked seen.
+- A scope granted from the agent drawer approves the matching pending request the same way the Approvals view does: an approval.decided event and an inbox item.
+
+## 2026-10-24 — Phase 3 fixes: the app
+
+**The app names who really answered.** An Ask question keeps `answered_by`; when someone other
+than the agent asked answers, the toast and the palette say so ("X (not codex, who was asked)").
+A question the human closed shows as closed, not answered, as `GET /api/ask` reports it. The
+daemon already refuses other agents' answers; this is the second layer.
+
+**The brain map asks the daemon whenever the whole brain is cut.** Whether to reload depends on
+the request (filters, dates), not on the last answer, so narrowing a cut map always fetches what
+fits. Date filters are local calendar days, sent as RFC 3339 `since`/`until`. Live events reload
+the map at most every 1.2 s (a throttle, so a busy agent cannot postpone it).
+
+**A task-edit conflict rebases the form.** On a 409 the dialog reads the task again: fields only
+the agent changed take the new values, the human's edits stay, and the next Save wins. The toast
+says what changed in plain words.
+
+**Cancelling a task offers Undo, and the palette lists cancelled tasks**, so one cancelled by
+mistake is found and opened. The board keeps its four columns.
+
+**The human's inbox leaves out `approval` items.** They tell the agents what the human decided
+(with the note); listing them let the human dismiss the agent's only channel for it. The daemon
+leaves them out of `GET /api/inbox` and refuses to dismiss one (400 naming
+`/api/approvals`), so every client gets the same rule; the Approvals view has the decisions.
+
+**Task search matches every word, in the title or the body.** `GET /api/tasks?query=fix login`
+finds "Fix the login redirect loop" and a task whose body mentions both. Words are ANDed (one
+`NOT EXISTS` over `json_each`, so any number of words is one prepared statement); LIKE's own
+`%` and `_` are literal. The palette sends the query as typed; a task matched only on its body
+is listed after the label matches.
+
+## 2026-10-24 — Phase 3: the final pass
+
+**Stopping the daemon ends the mirror's pass.** A big brain's first start writes every note
+(50k entities: about 2 minutes; 100k memories: about 2.5), on the watcher's thread, which only read
+its Stop message after the pass. `agentsuited stop` gave up after 10 s and the daemon ran on for
+minutes (measured: stop failed at 10,049 ms, the daemon still up 70 s later). `Watcher::stop` now
+sets a flag the pass checks every 500 notes (stop: 386 ms on the same brain). The stopped pass
+writes no marker, so the next start writes every note again and finishes (50,000 notes in 105 s
+on the next start, marker written).

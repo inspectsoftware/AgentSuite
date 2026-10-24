@@ -3,9 +3,13 @@
 //! human's approval decisions. Requests and decisions are timeline events
 //! (`approval.requested`, `approval.decided`), sent live like every event.
 
+use std::collections::HashMap;
+
 use agentsuite_core::{Error, ErrorCode, ItemId, Result, now, slug};
 use agentsuite_perms::approvals::{self, Filed, Request};
 use agentsuite_perms::{NewCredential, Principal, credentials};
+use agentsuite_store::rusqlite::{self, Connection, OptionalExtension, Row};
+use agentsuite_store::db_err;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -57,27 +61,40 @@ impl Brain {
     }
 
     /// `{"approvals":[{id, kind, agent, session, subject, reason, details, status, created_at,
-    /// expires_at, decided_at, decided_by}], "next_cursor"}`, newest first. `details` of a delete:
-    /// `{ids, reason}`.
+    /// expires_at, decided_at, decided_by, preview}], "next_cursor"}`, newest first. `details` of
+    /// a delete: `{ids, reason}`. `preview` of a delete: `{items: [{id, kind, title, found,
+    /// forgotten}]}` (what each item is now); of a scope: `{grants, agent_scopes}` (what it
+    /// allows, what the agent holds now); null for other kinds.
     pub fn approvals(&self, q: ApprovalList) -> Result<Value> {
         let limit = limit(q.limit, 50, 100);
         let before = cursor(q.cursor.as_deref(), 'b')?;
-        let rows = self.0.store.read(|c| approvals::list(c, q.status.as_deref(), before, limit + 1))?;
+        let rows = self.0.store.read(|c| {
+            let mut rows = approvals::list(c, q.status.as_deref(), before, limit + 1)?;
+            for a in &mut rows {
+                a["preview"] = preview(c, a)?;
+            }
+            Ok(rows)
+        })?;
         Ok(keyset("approvals", rows, limit, 'a'))
     }
 
     /// The human approves or denies pending approval `id` (`a7`): `{id, status, kind, agent,
-    /// subject}`. Approving a scope grants it to the agent; approving a delete forgets its items
-    /// as the human and adds `results` (`[{id, result}]`).
-    pub fn human_decide_approval(&self, id: &str, approve: bool) -> Result<Value> {
+    /// subject, note}`. Approving a scope grants it to the agent; approving a delete forgets its
+    /// items as the human and adds `results` (`[{id, result}]`). `note` (optional, at most 500
+    /// chars) is kept on the approval and told to the asking agent through its inbox.
+    pub fn human_decide_approval(&self, id: &str, approve: bool, note: Option<&str>) -> Result<Value> {
         let Ok(ItemId::Approval(n)) = id.parse::<ItemId>() else {
             return Err(Error::invalid(format!("'{id}' is not an approval id")).fix("pass an approval id like a7 from GET /api/approvals"));
         };
+        let note = note.map(str::trim).filter(|t| !t.is_empty());
+        if note.is_some_and(|t| t.chars().count() > NOTE_MAX) {
+            return Err(Error::invalid(format!("the note is longer than {NOTE_MAX} characters")).fix("shorten the note, or decide without one"));
+        }
         let (op, verb) = if approve { ("api.approval.approve", "approved") } else { ("api.approval.deny", "denied") };
-        self.human(op, json!({"id": id}), |who| {
+        self.human(op, json!({"id": id, "note": note}), |who| {
             self.write(|tx| {
-                let d = approvals::decide(tx, n, approve)?;
-                let mut out = json!({"id": format!("a{n}"), "status": verb, "kind": d.kind, "agent": d.agent, "subject": d.subject});
+                let d = approvals::decide(tx, n, approve, note)?;
+                let mut out = json!({"id": format!("a{n}"), "status": verb, "kind": d.kind, "agent": d.agent, "subject": d.subject, "note": note});
                 if approve && d.kind == approvals::DELETE {
                     let reason = format!("{} (approved a{n}, asked by {})", d.reason.as_deref().unwrap_or("bulk forget"), d.agent);
                     let ids = d.details.as_ref().and_then(|v| v["ids"].as_array()).cloned().unwrap_or_default();
@@ -96,15 +113,7 @@ impl Brain {
                     }
                     out["results"] = results.into();
                 }
-                let what = if d.kind == approvals::DELETE { format!("forget {}", d.subject) } else { format!("{} {}", d.kind, d.subject) };
-                let summary = format!("{verb} a{n}: {what} for {}", d.agent);
-                util::event(tx, who, "approval.decided", Some(ItemId::Approval(n)), None, &summary, Some(&json!({"status": verb})))?;
-                // News for the next briefings: the asking agent's session may have ended meanwhile.
-                tx.execute(
-                    "INSERT INTO inbox(kind, summary, data, created_at) VALUES ('approval', ?1, ?2, ?3)",
-                    (&summary, json!({"id": format!("a{n}"), "status": verb, "agent": d.agent, "subject": d.subject}).to_string(), now()),
-                )
-                .map_err(agentsuite_store::db_err)?;
+                record_decision(tx, who, &d, verb, note)?;
                 Ok(out)
             })
         })
@@ -167,12 +176,32 @@ impl Brain {
     }
 }
 
+/// Records the human's decision `d` (`verb`: approved or denied): `approval.decided`, and an
+/// inbox item, which tells the asking agent even when its session ended meanwhile.
+fn record_decision(c: &Connection, who: &Who, d: &approvals::Decided, verb: &str, note: Option<&str>) -> Result<()> {
+    let n = d.id;
+    let what = if d.kind == approvals::DELETE { format!("forget {}", d.subject) } else { format!("{} {}", d.kind, d.subject) };
+    let mut summary = format!("{verb} a{n}: {what} for {}", d.agent);
+    if let Some(t) = note {
+        summary.push_str(&format!(" (note: {t})"));
+    }
+    util::event(c, who, "approval.decided", Some(ItemId::Approval(n)), None, &summary, Some(&json!({"status": verb, "note": note})))?;
+    c.execute(
+        "INSERT INTO inbox(kind, summary, data, created_at) VALUES ('approval', ?1, ?2, ?3)",
+        (&summary, json!({"id": format!("a{n}"), "status": verb, "agent": d.agent, "subject": d.subject, "note": note}).to_string(), now()),
+    )
+    .map_err(db_err)?;
+    Ok(())
+}
+
 /// Most approval requests one agent may have waiting at once.
 const PENDING_MAX: i64 = 10;
+/// Longest note the human may give with a decision, in characters.
+const NOTE_MAX: usize = 500;
 
-/// Where the human decides approval `id` today (the app's Approvals view comes in Phase 3).
+/// Where the human decides approval `id`.
 pub(crate) fn how_to_approve(id: i64) -> String {
-    format!("README, Approvals: POST /api/approvals/a{id}/approve with daemon.token; it expires in 24 h")
+    format!("in the AgentSuite app's Approvals view, or POST /api/approvals/a{id}/approve with daemon.token; it expires in 24 h")
 }
 
 /// A credential bound to an agent (agent token, API key) acts only as that agent: `session_start`
@@ -192,4 +221,193 @@ pub(crate) fn check_agent(ctx: &Ctx, asked: Option<&str>) -> Result<()> {
     }
     Err(Error::new(ErrorCode::Forbidden, format!("this credential acts only as agent '{bound}', not '{asked}'"))
         .fix(format!(r#"session_start({{"agent_name":"{bound}","model":"<your model id>"}})"#)))
+}
+
+/// Body of `POST /api/agents/{id}/scopes`.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScopeChange {
+    /// Scopes to grant, e.g. `["files:webapp"]`.
+    pub grant: Option<Vec<String>>,
+    /// Scopes to take away.
+    pub revoke: Option<Vec<String>>,
+}
+
+/// One agent's row for the app: see [`Brain::agents`].
+fn agent_row(r: &Row, memories: &HashMap<String, i64>) -> rusqlite::Result<Value> {
+    let id: String = r.get(0)?;
+    let list = |i: usize| -> rusqlite::Result<Value> { Ok(serde_json::from_str(&r.get::<_, String>(i)?).unwrap_or_else(|_| json!([]))) };
+    Ok(json!({
+        "id": id,
+        "name": r.get::<_, String>(1)?,
+        "model": r.get::<_, Option<String>>(2)?,
+        "models": list(5)?,
+        "created_at": r.get::<_, String>(3)?,
+        "last_seen_at": r.get::<_, String>(4)?,
+        "scopes": list(6)?,
+        "sessions_open": r.get::<_, i64>(7)?,
+        "sessions_total": r.get::<_, i64>(8)?,
+        "credentials": r.get::<_, i64>(9)?,
+        "memories": memories.get(&id).copied().unwrap_or(0),
+    }))
+}
+
+const AGENT_SQL: &str = "SELECT a.id, a.name, a.model, a.created_at, a.last_seen_at,
+        (SELECT json_group_array(model) FROM (SELECT DISTINCT model FROM sessions WHERE agent_id = a.id AND model IS NOT NULL ORDER BY model)),
+        (SELECT json_group_array(scope) FROM (SELECT scope FROM permissions WHERE agent_id = a.id ORDER BY scope)),
+        (SELECT count(*) FROM sessions WHERE agent_id = a.id AND ended_at IS NULL),
+        (SELECT count(*) FROM sessions WHERE agent_id = a.id),
+        (SELECT count(*) FROM credentials WHERE agent_id = a.id AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?1))
+     FROM agents a WHERE ?2 IS NULL OR a.id = ?2 ORDER BY a.last_seen_at DESC";
+
+/// Live memories written per agent (one pass over the memories).
+fn memories_by_agent(c: &Connection) -> Result<HashMap<String, i64>> {
+    let mut st = c.prepare_cached("SELECT created_by, count(*) FROM memories WHERE deleted_at IS NULL GROUP BY created_by").map_err(db_err)?;
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).and_then(|r| r.collect()).map_err(db_err)
+}
+
+/// `{"items": [...]}` for a delete approval's ids: what each item is now (`found`, `forgotten`),
+/// so the human sees what would go; or, for a scope, what it allows and what the agent holds.
+fn preview(c: &Connection, a: &Value) -> Result<Value> {
+    match a["kind"].as_str() {
+        Some(approvals::DELETE) => {
+            let ids = a["details"]["ids"].as_array().cloned().unwrap_or_default();
+            let mut items = Vec::new();
+            for id in ids.iter().filter_map(Value::as_str) {
+                let row: Option<(String, String, bool)> = match id.parse::<ItemId>() {
+                    Ok(ItemId::Memory(n)) => c
+                        .query_row(
+                            "SELECT kind, CASE WHEN source = 'untrusted' THEN '[untrusted] ' ELSE '' END || title, deleted_at IS NOT NULL FROM memories WHERE id = ?1",
+                            [n],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        )
+                        .optional(),
+                    Ok(ItemId::Entity(n)) => {
+                        c.query_row("SELECT kind, name, deleted_at IS NOT NULL FROM entities WHERE id = ?1", [n], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()
+                    }
+                    Ok(ItemId::Link(n)) => c
+                        .query_row("SELECT 'link', src || ' ' || rel || ' ' || dst, deleted_at IS NOT NULL FROM links WHERE id = ?1", [n], |r| {
+                            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                        })
+                        .optional(),
+                    _ => Ok(None),
+                }
+                .map_err(agentsuite_store::db_err)?;
+                items.push(match row {
+                    Some((kind, title, forgotten)) => json!({"id": id, "kind": kind, "title": title, "found": true, "forgotten": forgotten}),
+                    None => json!({"id": id, "found": false}),
+                });
+            }
+            Ok(json!({"items": items}))
+        }
+        Some(approvals::SCOPE) => {
+            let subject = a["subject"].as_str().unwrap_or_default();
+            let held = agentsuite_perms::scopes(c, a["agent"].as_str().unwrap_or_default())?;
+            Ok(json!({"grants": agentsuite_perms::describe_scope(subject), "agent_scopes": held}))
+        }
+        _ => Ok(Value::Null),
+    }
+}
+
+impl Brain {
+    /// `{"agents": [{id, name, model, models, created_at, last_seen_at, scopes, sessions_open,
+    /// sessions_total, credentials, memories}], "scopes_available": [..]}`, most recently seen
+    /// first. `credentials` counts live tokens and keys (`GET /api/credentials` has them),
+    /// `memories` the live memories it wrote; `scopes_available` lists every grantable scope,
+    /// with `files:<slug>` for each project and workspace.
+    pub fn agents(&self) -> Result<Value> {
+        let dirs: Vec<String> = std::fs::read_dir(agentsuite_core::paths::workspaces(&self.0.home))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| slug(n) == *n)
+            .collect();
+        self.0.store.read(|c| {
+            let mems = memories_by_agent(c)?;
+            let mut st = c.prepare_cached(AGENT_SQL).map_err(db_err)?;
+            let agents = st
+                .query_map(rusqlite::params![now(), None::<String>], |r| agent_row(r, &mems))
+                .and_then(|r| r.collect::<rusqlite::Result<Vec<_>>>())
+                .map_err(db_err)?;
+            let mut st = c.prepare_cached("SELECT name FROM entities WHERE kind = 'project' AND deleted_at IS NULL").map_err(db_err)?;
+            let projects: Vec<String> = st.query_map([], |r| r.get(0)).and_then(|r| r.collect()).map_err(db_err)?;
+            let mut files: Vec<String> = projects.iter().map(|p| slug(p)).chain(dirs).filter(|s| !s.is_empty()).map(|s| format!("files:{s}")).collect();
+            files.sort();
+            files.dedup();
+            let mut all: Vec<String> = ["brain:read", "brain:write", "env:exec", "env:network", "plugins:create"].map(String::from).to_vec();
+            all.extend(files);
+            Ok(json!({"agents": agents, "scopes_available": all}))
+        })
+    }
+
+    /// One agent as in [`Brain::agents`].
+    pub fn agent(&self, id: &str) -> Result<Value> {
+        let id = slug(id);
+        self.0.store.read(|c| {
+            let mems = memories_by_agent(c)?;
+            let row = c.prepare_cached(AGENT_SQL).and_then(|mut st| st.query_row(rusqlite::params![now(), id], |r| agent_row(r, &mems)).optional());
+            row.map_err(db_err)?.ok_or_else(|| unknown_agent(&id))
+        })
+    }
+
+    /// Grants and revokes scopes of agent `id` as the human: `{agent, scopes}`. Takes effect at
+    /// the agent's next call (its connections re-read their scopes); a pending scope request for a
+    /// granted scope is approved with it, recorded like any decision (`approval.decided`, the
+    /// agent's inbox). Records `scopes.changed`.
+    pub fn human_set_scopes(&self, id: &str, ch: ScopeChange) -> Result<Value> {
+        let agent = slug(id);
+        let args = json!({"agent": agent, "grant": ch.grant, "revoke": ch.revoke});
+        self.human("api.agent.scopes", args, |who| {
+            let (grant, revoke) = (ch.grant.unwrap_or_default(), ch.revoke.unwrap_or_default());
+            if grant.is_empty() && revoke.is_empty() {
+                return Err(Error::invalid("nothing to change").fix(r#"send {"grant":["files:webapp"]} or {"revoke":["brain:write"]}"#));
+            }
+            for s in grant.iter().chain(&revoke) {
+                agentsuite_perms::check_scope(s)?;
+            }
+            let scopes = self.write(|tx| {
+                let known: bool = tx.query_row("SELECT count(*) > 0 FROM agents WHERE id = ?1", [&agent], |r| r.get(0)).map_err(db_err)?;
+                if !known || agent == agentsuite_core::HUMAN {
+                    return Err(unknown_agent(&agent));
+                }
+                let ts = now();
+                for s in &grant {
+                    tx.execute("INSERT OR IGNORE INTO permissions(agent_id, scope, granted_by, granted_at) VALUES (?1, ?2, ?3, ?4)", (&agent, s, &who.agent, &ts))
+                        .map_err(db_err)?;
+                    // A request this grant answers is approved with it, and told like any decision.
+                    let pending: Vec<i64> = tx
+                        .prepare_cached("SELECT id FROM approvals WHERE kind = 'scope' AND agent_id = ?1 AND subject = ?2 AND status = 'pending' AND expires_at > ?3")
+                        .and_then(|mut st| st.query_map((&agent, s, &ts), |r| r.get(0))?.collect())
+                        .map_err(db_err)?;
+                    for n in pending {
+                        let d = approvals::decide(tx, n, true, None)?;
+                        record_decision(tx, who, &d, "approved", None)?;
+                    }
+                }
+                for s in &revoke {
+                    tx.execute("DELETE FROM permissions WHERE agent_id = ?1 AND scope = ?2", (&agent, s)).map_err(db_err)?;
+                }
+                let mut what = Vec::new();
+                if !grant.is_empty() {
+                    what.push(format!("granted {}", grant.join(", ")));
+                }
+                if !revoke.is_empty() {
+                    what.push(format!("revoked {}", revoke.join(", ")));
+                }
+                let data = json!({"agent": agent, "grant": grant, "revoke": revoke});
+                util::event(tx, who, "scopes.changed", None, None, &format!("{} for {agent}", what.join("; ")), Some(&data))?;
+                agentsuite_perms::scopes(tx, &agent)
+            })?;
+            // Every connection re-reads its session and scopes on its next call, so a revoked
+            // scope stops working at once rather than within 30 s.
+            self.0.session_closes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(json!({"agent": agent, "scopes": scopes}))
+        })
+    }
+}
+
+fn unknown_agent(id: &str) -> Error {
+    Error::not_found(format!("no agent '{id}' has connected to this brain")).fix("GET /api/agents lists the agents")
 }

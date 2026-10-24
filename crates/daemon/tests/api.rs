@@ -112,7 +112,7 @@ async fn tool(client: &RunningService<RoleClient, ()>, name: &str, args: Value) 
     r.content[0].as_text().unwrap().text.clone()
 }
 
-const ROUTES: [(&str, &str); 22] = [
+const ROUTES: [(&str, &str); 40] = [
     ("GET", "/api/status"),
     ("GET", "/api/events"),
     ("GET", "/api/sessions"),
@@ -135,6 +135,24 @@ const ROUTES: [(&str, &str); 22] = [
     ("GET", "/api/config"),
     ("PUT", "/api/config"),
     ("GET", "/api/log"),
+    ("POST", "/api/entities/e1/revert"),
+    ("GET", "/api/graph"),
+    ("GET", "/api/tasks"),
+    ("POST", "/api/tasks"),
+    ("GET", "/api/tasks/k1"),
+    ("PATCH", "/api/tasks/k1"),
+    ("POST", "/api/tasks/k1/release"),
+    ("POST", "/api/ask"),
+    ("GET", "/api/ask/k1"),
+    ("GET", "/api/files"),
+    ("GET", "/api/files/webapp"),
+    ("GET", "/api/files/webapp/notes/a.md"),
+    ("POST", "/api/files/webapp/notes/a.md/restore"),
+    ("GET", "/api/agents"),
+    ("GET", "/api/agents/codex"),
+    ("POST", "/api/agents/codex/scopes"),
+    ("GET", "/api/inbox"),
+    ("POST", "/api/inbox/i1/dismiss"),
 ];
 
 #[tokio::test]
@@ -270,6 +288,117 @@ async fn routes_answer_and_teach() {
     d.refused(Method::POST, "/api/sessions/m1/end", None).await;
     let s = d.ok(Method::GET, "/api/sessions?open=false", None).await;
     assert_eq!((&s["sessions"][0]["end_kind"], &s["sessions"][0]["summary"]), (&json!("human"), &json!("ended by the human")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phase3_routes_answer_and_teach() {
+    let home = home("");
+    let d = start(home.path(), &[]);
+    let client = d.mcp().await;
+    tool(&client, "session_start", json!({"agent_name": "codex", "model": "test", "project": "webapp"})).await;
+    let link = json!({"entities": [{"name": "api", "kind": "project"}], "links": [{"from": "webapp", "to": "api", "rel": "depends_on"}]});
+    tool(&client, "brain_link", link).await;
+    tool(&client, "brain_remember", json!({"text": "Staging runs behind the VPN", "kind": "decision"})).await;
+
+    // The brain map, sent as the brain serialized it.
+    let resp = reqwest::Client::new().get(d.url("/api/graph?memories=true&limit=10")).bearer_auth(&d.token).send().await.unwrap();
+    assert_eq!(resp.headers()["content-type"], "application/json");
+    let g: Value = resp.json().await.unwrap();
+    assert_eq!((g["nodes"].as_array().unwrap().len(), &g["truncated"], &g["total"]), (3, &json!(false), &json!(3)), "{g}");
+    assert!(g["edges"].as_array().unwrap().iter().any(|e| e["rel"] == "depends_on") && g["edges"].as_array().unwrap().iter().any(|e| e["rel"] == "about"));
+    d.refused(Method::GET, "/api/graph?kinds=widget", None).await;
+    d.refused(Method::GET, "/api/graph?limit=x", None).await;
+
+    // Ask mode: HTTP in, an MCP reply carries it, the answer comes back live and by id.
+    let a = d.ok(Method::POST, "/api/ask", Some(json!({"agent": "codex", "question": "Which port does staging use?"}))).await;
+    assert_eq!(a, json!({"id": "k1", "agent": "codex", "status": "open"}));
+    assert_eq!(d.refused(Method::POST, "/api/ask", Some(json!({"agent": "nobody", "question": "?"}))).await.0, StatusCode::NOT_FOUND);
+    let reply: Value = serde_json::from_str(&tool(&client, "brain_search", json!({"query": "staging"})).await).unwrap();
+    assert!(reply["human_asks"].as_str().unwrap().starts_with("The human asks (k1): Which port"), "{reply}");
+    let mut sse = reqwest::Client::new().get(d.url("/api/events")).bearer_auth(&d.token).send().await.unwrap();
+    tool(&client, "tasks_update", json!({"id": "k1", "body": "8443", "status": "done"})).await;
+    let mut seen = String::new();
+    let until = Instant::now() + Duration::from_secs(20);
+    while !seen.contains("question.answered") {
+        let left = until.saturating_duration_since(Instant::now());
+        let chunk = tokio::time::timeout(left, sse.chunk()).await.unwrap_or_else(|_| panic!("events so far:\n{seen}"));
+        seen += &String::from_utf8_lossy(&chunk.unwrap().expect("stream open"));
+    }
+    let answered = d.ok(Method::GET, "/api/ask/k1", None).await;
+    assert_eq!((&answered["answered"], &answered["answer"], &answered["answered_by"]), (&json!(true), &json!("8443"), &json!("codex")));
+
+    // The task board: the human wins over a claim and can release it.
+    assert_eq!(d.ok(Method::POST, "/api/tasks", Some(json!({"title": "Write the docs", "project": "webapp"}))).await["id"], "k2");
+    tool(&client, "tasks_claim", json!({"id": "k2"})).await;
+    assert_eq!(d.ok(Method::PATCH, "/api/tasks/k2", Some(json!({"priority": 1, "labels": ["docs"]}))).await["version"], 3);
+    let board = d.ok(Method::GET, "/api/tasks?project=webapp&label=docs", None).await;
+    assert_eq!((&board["tasks"][0]["id"], &board["tasks"][0]["claim"]["by"], &board["tasks"][0]["priority"]), (&json!("k2"), &json!("codex"), &json!(1)));
+    assert_eq!(d.ok(Method::POST, "/api/tasks/k2/release", None).await["released"], true);
+    assert_eq!(d.refused(Method::POST, "/api/tasks/k2/release", None).await.0, StatusCode::CONFLICT);
+    assert!(d.ok(Method::GET, "/api/tasks/k2", None).await["history"].as_array().unwrap().len() >= 2);
+    d.refused(Method::PATCH, "/api/tasks/k2", Some(json!({"status": "later"}))).await;
+    d.refused(Method::GET, "/api/tasks?status=later", None).await;
+    assert_eq!(d.refused(Method::GET, "/api/tasks/k99", None).await.0, StatusCode::NOT_FOUND);
+
+    // A scope request, previewed and approved, leaves an inbox item; scopes granted directly.
+    let args = json!({"path": "x.md", "text": "x", "project": "api"});
+    let Value::Object(args) = args else { unreachable!() };
+    let r = client.call_tool(CallToolRequestParams::new("files_write").with_arguments(args)).await.unwrap();
+    assert_eq!(r.is_error, Some(true));
+    let pending = d.ok(Method::GET, "/api/approvals?status=pending", None).await;
+    assert_eq!(pending["approvals"][0]["preview"]["grants"], "read and write the files of workspace api");
+    assert_eq!(d.ok(Method::GET, "/api/status", None).await["approvals_pending"], 1);
+    d.refused(Method::POST, "/api/approvals/a1/approve", Some(json!({"comment": "x"}))).await;
+    assert_eq!(d.ok(Method::POST, "/api/approvals/a1/approve", Some(json!({"note": "for the API docs"}))).await["note"], "for the API docs");
+    assert_eq!(d.ok(Method::GET, "/api/approvals?status=approved", None).await["approvals"][0]["note"], "for the API docs");
+    // The decision is the agent's news (i1): the human's inbox leaves it out and keeps it.
+    assert!(tool(&client, "brain_get", json!({"id": "i1"})).await.contains("(note: for the API docs)"));
+    assert_eq!(d.ok(Method::GET, "/api/inbox", None).await["items"], json!([]));
+    let (code, error) = d.refused(Method::POST, "/api/inbox/i1/dismiss", None).await;
+    assert!(code == StatusCode::BAD_REQUEST && error.contains("what you decided"), "{error}");
+    let s = d.ok(Method::POST, "/api/agents/codex/scopes", Some(json!({"grant": ["files:webapp"]}))).await;
+    assert_eq!(s["scopes"], json!(["brain:read", "brain:write", "files:api", "files:webapp"]));
+    d.refused(Method::POST, "/api/agents/codex/scopes", Some(json!({"grant": ["root"]}))).await;
+    assert_eq!(d.refused(Method::GET, "/api/agents/nobody", None).await.0, StatusCode::NOT_FOUND);
+    let agents = d.ok(Method::GET, "/api/agents", None).await;
+    assert_eq!((&agents["agents"][0]["id"], &agents["agents"][0]["sessions_open"]), (&json!("codex"), &json!(1)));
+    assert_eq!(d.ok(Method::GET, "/api/agents/codex", None).await["models"], json!(["test"]));
+
+    // Workspace files: list, tree, content and versions, restore.
+    let w: Value = serde_json::from_str(&tool(&client, "files_write", json!({"path": "notes/a.md", "text": "one"})).await).unwrap();
+    tool(&client, "files_write", json!({"path": "notes/a.md", "text": "two", "if_match": w["etag"]})).await;
+    let ws = d.ok(Method::GET, "/api/files", None).await;
+    let names: Vec<&str> = ws["workspaces"].as_array().unwrap().iter().map(|w| w["project"].as_str().unwrap()).collect();
+    assert_eq!(names, ["webapp"], "a folder exists once something is written");
+    assert_eq!(d.ok(Method::GET, "/api/files?query=notes", None).await["files"][0]["path"], "notes/a.md");
+    let tree = d.ok(Method::GET, "/api/files/webapp", None).await;
+    assert_eq!(tree["entries"].as_array().unwrap().iter().map(|e| e["path"].as_str().unwrap()).collect::<Vec<_>>(), ["notes", "notes/a.md"]);
+    let f = d.ok(Method::GET, "/api/files/webapp/notes/a.md", None).await;
+    assert_eq!((&f["text"], &f["version"], &f["versions"][0]["version"]), (&json!("two"), &json!(2), &json!(1)));
+    assert_eq!(d.ok(Method::GET, "/api/files/webapp/notes/a.md?version=1", None).await["text"], "one");
+    assert_eq!(d.ok(Method::POST, "/api/files/webapp/notes/a.md/restore", Some(json!({"version": 1}))).await["version"], 3);
+    assert_eq!(fs::read_to_string(home.path().join("workspaces").join("webapp").join("notes").join("a.md")).unwrap(), "one");
+    assert_eq!(d.refused(Method::POST, "/api/files/webapp/notes/a.md", Some(json!({"version": 1}))).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(d.refused(Method::GET, "/api/files/webapp/..%2Fsecret", None).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(d.refused(Method::GET, "/api/files/nowhere", None).await.0, StatusCode::NOT_FOUND);
+
+    // Entity history: revert; the timeline by entity.
+    d.ok(Method::PATCH, "/api/entities/e1", Some(json!({"status": "beta"}))).await;
+    assert_eq!(d.ok(Method::POST, "/api/entities/e1/revert", Some(json!({"version": 1}))).await, json!({"id": "e1", "version": 3}));
+    assert_eq!(d.ok(Method::GET, "/api/entities/e1", None).await["status"], Value::Null);
+    let t = d.ok(Method::GET, "/api/timeline?entity=e1&limit=1", None).await;
+    assert!(t["events"][0]["summary"].as_str().unwrap().starts_with("reverted project e1"), "{t}");
+    assert_eq!(d.ok(Method::GET, "/api/sessions?agent=codex", None).await["sessions"][0]["agent"], "codex");
+
+    // Watched folders and limits through the config routes, with values the app can read.
+    let cfg = d.ok(Method::GET, "/api/config", None).await;
+    assert_eq!((&cfg["values"]["watcher"]["folders"], &cfg["values"]["limits"]["writes_per_minute"]), (&json!([]), &json!(60)));
+    let with = |folder: &str| format!("{}[watcher]\nfolders = ['{folder}']\n", cfg["text"].as_str().unwrap());
+    assert!(d.refused(Method::PUT, "/api/config", Some(json!({"text": with("relative/dir")}))).await.1.contains("absolute"));
+    let downloads = home.path().join("downloads").display().to_string();
+    let text = with(&downloads);
+    d.ok(Method::PUT, "/api/config", Some(json!({"text": text}))).await;
+    assert_eq!(d.ok(Method::GET, "/api/config", None).await["values"]["watcher"]["folders"], json!([downloads]));
 }
 
 #[tokio::test(flavor = "multi_thread")]

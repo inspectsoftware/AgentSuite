@@ -25,6 +25,8 @@ use crate::{Brain, audit, forget, link, memory_embed_text, remember};
 pub struct SessionList {
     /// Only open (true) or only ended (false) sessions.
     pub open: Option<bool>,
+    /// Only this agent's sessions.
+    pub agent: Option<String>,
     /// 1-100, default 50.
     pub limit: Option<u32>,
     pub cursor: Option<String>,
@@ -43,6 +45,8 @@ pub struct MemoryList {
     pub flagged: Option<bool>,
     /// Forgotten memories instead of live ones.
     pub deleted: Option<bool>,
+    /// Only memories this agent wrote (`created_by`).
+    pub agent: Option<String>,
     /// 1-100, default 50.
     pub limit: Option<u32>,
     pub cursor: Option<String>,
@@ -69,6 +73,8 @@ pub struct TimelineList {
     pub agent: Option<String>,
     /// Session id (s5).
     pub session: Option<String>,
+    /// Entity id or name: events filed under it (its memories, tasks, sessions, files).
+    pub entity: Option<String>,
     /// Include `tool.called` and `note` events (when `types` is not given).
     pub calls: Option<bool>,
     /// 1-200, default 100.
@@ -172,12 +178,12 @@ impl Brain {
                             (SELECT json_extract(data, '$.tool') FROM events WHERE session_id = s.id AND type = 'tool.called' ORDER BY id DESC LIMIT 1),
                             (SELECT summary FROM events WHERE session_id = s.id AND type = 'tool.called' ORDER BY id DESC LIMIT 1)
                      FROM sessions s LEFT JOIN entities e ON e.id = s.project_id
-                     WHERE (?1 IS NULL OR (s.ended_at IS NULL) = ?1) AND (?2 IS NULL OR s.id < ?2)
+                     WHERE (?1 IS NULL OR (s.ended_at IS NULL) = ?1) AND (?2 IS NULL OR s.id < ?2) AND (?4 IS NULL OR s.agent_id = ?4)
                      ORDER BY s.id DESC LIMIT ?3",
                 )
                 .map_err(db_err)?;
             let rows = st
-                .query_map(params![q.open, before, limit + 1], |r| {
+                .query_map(params![q.open, before, limit + 1, q.agent.as_deref().map(agentsuite_core::slug)], |r| {
                     let id: i64 = r.get(0)?;
                     let next: Option<String> = r.get(12)?;
                     Ok(json!({
@@ -215,6 +221,7 @@ impl Brain {
         let kind = q.kind.as_deref().map(str::parse::<MemoryKind>).transpose().map_err(|e| e.fix(KINDS))?;
         let deleted = q.deleted.unwrap_or(false);
         let query = q.query.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let agent = q.agent.as_deref().map(agentsuite_core::slug);
         let entity = match &q.entity {
             Some(e) => Some(self.0.store.read(|c| util::resolve_entity(c, e))?.0),
             None => None,
@@ -228,7 +235,7 @@ impl Brain {
                     kinds: Some(kinds.iter().map(|k| k.as_str().to_string()).collect()),
                     tags: None,
                     entity: entity.map(|e| format!("e{e}")),
-                    agent: None,
+                    agent: agent.clone(),
                     since: None,
                     include_entities: Some(false),
                     limit: None,
@@ -265,12 +272,12 @@ impl Brain {
                 "SELECT {MEMORY_COLS} FROM memories m LEFT JOIN entities e ON e.id = m.entity_id
                  WHERE (m.deleted_at IS NOT NULL) = ?1 AND (?2 IS NULL OR m.kind = ?2) AND (?3 IS NULL OR m.entity_id = ?3)
                    AND (?4 IS NULL OR (m.review IS NOT NULL) = ?4)
-                   AND (?5 IS NULL OR m.title LIKE ?5 ESCAPE '\\' OR m.text LIKE ?5 ESCAPE '\\')
+                   AND (?5 IS NULL OR m.title LIKE ?5 ESCAPE '\\' OR m.text LIKE ?5 ESCAPE '\\') AND (?8 IS NULL OR m.created_by = ?8)
                  ORDER BY m.updated_at DESC, m.id DESC LIMIT ?6 OFFSET ?7"
             );
             let mut st = c.prepare_cached(&sql).map_err(db_err)?;
             let rows = st
-                .query_map(params![deleted, kind.map(MemoryKind::as_str), entity, q.flagged, like, limit + 1, offset], |r| list_item(r, &[]))
+                .query_map(params![deleted, kind.map(MemoryKind::as_str), entity, q.flagged, like, limit + 1, offset, agent], |r| list_item(r, &[]))
                 .map_err(db_err)?;
             rows.map(|r| r.map(|(_, v)| v)).collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)
         })?;
@@ -580,67 +587,101 @@ impl Brain {
         let mut args = serde_json::to_value(&p)?;
         args["id"] = id.into();
         self.human("api.entity.patch", args, |who| {
-            let name = p.name.as_deref().map(|s| line(s, 1000));
-            if name.as_ref().is_some_and(|s| !(1..=200).contains(&s.chars().count())) {
-                return Err(Error::invalid("name must be 1-200 chars").fix("give the entity a name of at most 200 chars"));
+            self.edit_entity(who, n, &p, "edited by the human", |kind, name| format!("updated {kind} e{n} \"{name}\""))
+        })
+    }
+
+    /// Writes old version `version` of an entity back as a new version: `{"id", "version"}`.
+    /// Name, summary, status, importance and pin come back; the kind stays.
+    pub fn human_revert_entity(&self, id: &str, version: i64) -> Result<Value> {
+        let n = entity_id(id)?;
+        self.human("api.entity.revert", json!({"id": id, "version": version}), |who| {
+            let data: Option<String> = self.0.store.read(|c| {
+                c.query_row("SELECT data FROM memory_versions WHERE item_id = ?1 AND version = ?2", params![format!("e{n}"), version], |r| r.get(0))
+                    .optional()
+                    .map_err(db_err)
+            })?;
+            let Some(data) = data else {
+                return Err(Error::not_found(format!("e{n} has no stored version {version}"))
+                    .fix(format!("pick a version from the history of GET /api/entities/e{n}")));
+            };
+            let d: Map<String, Value> = serde_json::from_str(&data)?;
+            let s = |k: &str| d.get(k).and_then(Value::as_str).map(String::from);
+            let p = EntityPatch {
+                name: s("name"),
+                summary: s("summary"),
+                status: Some(s("status").unwrap_or_default()),
+                importance: d.get("importance").and_then(Value::as_u64).and_then(|i| u8::try_from(i).ok()),
+                pinned: d.get("pinned").and_then(Value::as_i64).map(|p| p != 0),
+            };
+            let reason = format!("reverted to version {version}");
+            self.edit_entity(who, n, &p, &reason, |kind, name| format!("reverted {kind} e{n} \"{name}\" to version {version}"))
+        })
+    }
+
+    /// Applies `p` to live entity `n` as a new version (`reason` in its history) and records
+    /// `entity.updated` with `summary(kind, name)`.
+    fn edit_entity(&self, who: &Who, n: i64, p: &EntityPatch, reason: &str, summary: impl Fn(&str, &str) -> String) -> Result<Value> {
+        let name = p.name.as_deref().map(|s| line(s, 1000));
+        if name.as_ref().is_some_and(|s| !(1..=200).contains(&s.chars().count())) {
+            return Err(Error::invalid("name must be 1-200 chars").fix("give the entity a name of at most 200 chars"));
+        }
+        let summary_text = p.summary.as_deref().map(str::trim);
+        if summary_text.is_some_and(|s| s.chars().count() > 2000) {
+            return Err(Error::invalid("summary is longer than 2000 chars").fix("shorten it; put details in memories"));
+        }
+        if p.status.as_ref().is_some_and(|s| s.chars().count() > 200) {
+            return Err(Error::invalid("status is longer than 200 chars").fix("keep the status to one short line"));
+        }
+        let status = p.status.as_deref().map(|s| line(s, 200));
+        let importance = p.importance.map(check_importance).transpose()?;
+        if name.is_none() && summary_text.is_none() && status.is_none() && importance.is_none() && p.pinned.is_none() {
+            return Err(Error::invalid("nothing to change").fix("send at least one of name, summary, status, importance, pinned"));
+        }
+        let (version, reembed) = self.write(|tx| {
+            let old: Option<(String, String, String, bool)> = tx
+                .query_row("SELECT kind, name, summary, deleted_at IS NOT NULL FROM entities WHERE id = ?1", [n], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })
+                .optional()
+                .map_err(db_err)?;
+            let Some((kind, old_name, old_summary, deleted)) = old else { return Err(not_found(&format!("e{n}"))) };
+            if deleted {
+                return Err(Error::new(ErrorCode::Conflict, format!("e{n} is forgotten")).fix("restore it before editing"));
             }
-            let summary = p.summary.as_deref().map(str::trim);
-            if summary.is_some_and(|s| s.chars().count() > 2000) {
-                return Err(Error::invalid("summary is longer than 2000 chars").fix("shorten it; put details in memories"));
-            }
-            if p.status.as_ref().is_some_and(|s| s.chars().count() > 200) {
-                return Err(Error::invalid("status is longer than 200 chars").fix("keep the status to one short line"));
-            }
-            let status = p.status.as_deref().map(|s| line(s, 200));
-            let importance = p.importance.map(check_importance).transpose()?;
-            if name.is_none() && summary.is_none() && status.is_none() && importance.is_none() && p.pinned.is_none() {
-                return Err(Error::invalid("nothing to change").fix("send at least one of name, summary, status, importance, pinned"));
-            }
-            let (version, reembed) = self.write(|tx| {
-                let old: Option<(String, String, String, bool)> = tx
-                    .query_row("SELECT kind, name, summary, deleted_at IS NOT NULL FROM entities WHERE id = ?1", [n], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-                    })
+            if let Some(name) = name.as_deref().filter(|m| !m.eq_ignore_ascii_case(&old_name)) {
+                let clash: Option<i64> = tx
+                    .query_row(
+                        "SELECT id FROM entities WHERE kind = ?1 AND name = ?2 COLLATE NOCASE AND deleted_at IS NULL AND id <> ?3",
+                        params![kind, name, n],
+                        |r| r.get(0),
+                    )
                     .optional()
                     .map_err(db_err)?;
-                let Some((kind, old_name, old_summary, deleted)) = old else { return Err(not_found(&format!("e{n}"))) };
-                if deleted {
-                    return Err(Error::new(ErrorCode::Conflict, format!("e{n} is forgotten")).fix("restore it before editing"));
+                if let Some(other) = clash {
+                    return Err(Error::new(ErrorCode::Conflict, format!("{kind} \"{name}\" already exists as e{other}"))
+                        .fix(format!("edit e{other} instead, or choose another name")));
                 }
-                if let Some(name) = name.as_deref().filter(|m| !m.eq_ignore_ascii_case(&old_name)) {
-                    let clash: Option<i64> = tx
-                        .query_row(
-                            "SELECT id FROM entities WHERE kind = ?1 AND name = ?2 COLLATE NOCASE AND deleted_at IS NULL AND id <> ?3",
-                            params![kind, name, n],
-                            |r| r.get(0),
-                        )
-                        .optional()
-                        .map_err(db_err)?;
-                    if let Some(other) = clash {
-                        return Err(Error::new(ErrorCode::Conflict, format!("{kind} \"{name}\" already exists as e{other}"))
-                            .fix(format!("edit e{other} instead, or choose another name")));
-                    }
-                }
-                util::version_entity(tx, n, who, "edited by the human")?;
-                tx.execute(
-                    "UPDATE entities SET name = coalesce(?2, name), summary = coalesce(?3, summary),
-                            status = CASE WHEN ?4 THEN nullif(?5, '') ELSE status END, importance = coalesce(?6, importance),
-                            pinned = coalesce(?7, pinned), updated_by = ?8, updated_at = ?9, version = version + 1
-                     WHERE id = ?1",
-                    params![n, name, summary, status.is_some(), status, importance, p.pinned, who.agent, now()],
-                )
-                .map_err(db_err)?;
-                let (name, version): (String, i64) =
-                    tx.query_row("SELECT name, version FROM entities WHERE id = ?1", [n], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db_err)?;
-                util::event(tx, who, "entity.updated", Some(ItemId::Entity(n)), Some(n), &format!("updated {kind} e{n} \"{name}\""), None)?;
-                let reembed = name != old_name || summary.is_some_and(|s| s != old_summary);
-                Ok((version, reembed))
-            })?;
-            if reembed {
-                link::embed_entities(self, &[n]);
             }
-            Ok(json!({"id": format!("e{n}"), "version": version}))
-        })
+            util::version_entity(tx, n, who, reason)?;
+            tx.execute(
+                "UPDATE entities SET name = coalesce(?2, name), summary = coalesce(?3, summary),
+                        status = CASE WHEN ?4 THEN nullif(?5, '') ELSE status END, importance = coalesce(?6, importance),
+                        pinned = coalesce(?7, pinned), updated_by = ?8, updated_at = ?9, version = version + 1
+                 WHERE id = ?1",
+                params![n, name, summary_text, status.is_some(), status, importance, p.pinned, who.agent, now()],
+            )
+            .map_err(db_err)?;
+            let (name, version): (String, i64) =
+                tx.query_row("SELECT name, version FROM entities WHERE id = ?1", [n], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db_err)?;
+            util::event(tx, who, "entity.updated", Some(ItemId::Entity(n)), Some(n), &summary(&kind, &name), None)?;
+            let reembed = name != old_name || summary_text.is_some_and(|s| s != old_summary);
+            Ok((version, reembed))
+        })?;
+        if reembed {
+            link::embed_entities(self, &[n]);
+        }
+        Ok(json!({"id": format!("e{n}"), "version": version}))
     }
 
     /// `{"events":[{id, ts, type, agent, session, item, summary, data}], "next_cursor"}`, newest
@@ -673,6 +714,11 @@ impl Brain {
             };
             sql += " AND session_id = ?";
             args.push(Sql::Integer(n));
+        }
+        if let Some(e) = &q.entity {
+            let (id, _) = self.0.store.read(|c| util::resolve_entity(c, e))?;
+            sql += " AND entity_id = ?";
+            args.push(Sql::Integer(id));
         }
         sql += " ORDER BY id DESC LIMIT ?";
         args.push(Sql::Integer(limit + 1));
@@ -836,7 +882,7 @@ fn links(c: &Connection, item: &str) -> Result<Value> {
 }
 
 /// Replaced versions of `item`, newest first: `[{version, changed_by, changed_at, reason, data}]`.
-fn history(c: &Connection, item: &str) -> Result<Value> {
+pub(crate) fn history(c: &Connection, item: &str) -> Result<Value> {
     let mut st = c
         .prepare_cached(
             "SELECT version, changed_by, changed_at, reason, data FROM memory_versions WHERE item_id = ?1 ORDER BY version DESC LIMIT 200",
@@ -857,7 +903,7 @@ fn history(c: &Connection, item: &str) -> Result<Value> {
 }
 
 /// `{"id":"e7","name":..}` (prefix `e`), or null.
-fn item_ref(prefix: char, id: Option<i64>, name: Option<String>) -> Value {
+pub(crate) fn item_ref(prefix: char, id: Option<i64>, name: Option<String>) -> Value {
     id.map_or(Value::Null, |id| json!({"id": format!("{prefix}{id}"), "name": name}))
 }
 
@@ -866,7 +912,7 @@ fn tags(json: &str) -> Value {
 }
 
 /// `%text%` for `LIKE … ESCAPE '\'`, with the user's `%`, `_` and `\` taken literally.
-fn like_pattern(s: &str) -> String {
+pub(crate) fn like_pattern(s: &str) -> String {
     let escaped = s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
     format!("%{escaped}%")
 }
@@ -951,6 +997,78 @@ fn check_importance(i: u8) -> Result<i64> {
         return Err(Error::invalid(format!("importance {i} is out of range")).fix("use 1 (low) to 5 (high)"));
     }
     Ok(i64::from(i))
+}
+
+
+/// Query of `GET /api/inbox`.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InboxList {
+    /// Dismissed items (true) instead of the ones still news (default).
+    pub dismissed: Option<bool>,
+    /// 1-100, default 50.
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+}
+
+impl Brain {
+    /// `{"items":[{id, kind, summary, data, project: {id, name} | null, created_at,
+    /// dismissed_at}], "next_cursor"}`, newest first: what the watcher saw (`files_changed`,
+    /// `download`, `note_edited`, `note_invalid`). Raw text (file names come from outside; the
+    /// app shows them as text). The `approval` items that echo the human's own decisions to the
+    /// agents are left out: they are the agents' news, not the human's.
+    pub fn inbox(&self, q: InboxList) -> Result<Value> {
+        let limit = limit(q.limit, 50, 100);
+        let before = cursor(q.cursor.as_deref(), 'b')?;
+        let rows = self.0.store.read(|c| {
+            let mut st = c
+                .prepare_cached(
+                    "SELECT i.id, i.kind, i.summary, i.data, i.project_id, e.name, i.created_at, i.dismissed_at
+                     FROM inbox i LEFT JOIN entities e ON e.id = i.project_id
+                     WHERE (i.dismissed_at IS NOT NULL) = ?1 AND i.kind <> 'approval' AND (?2 IS NULL OR i.id < ?2)
+                     ORDER BY i.id DESC LIMIT ?3",
+                )
+                .map_err(db_err)?;
+            let rows = st.query_map(params![q.dismissed.unwrap_or(false), before, limit + 1], |r| {
+                let data: Option<String> = r.get(3)?;
+                Ok(json!({
+                    "id": format!("i{}", r.get::<_, i64>(0)?),
+                    "kind": r.get::<_, String>(1)?,
+                    "summary": r.get::<_, String>(2)?,
+                    "data": data.and_then(|d| serde_json::from_str::<Value>(&d).ok()),
+                    "project": item_ref('e', r.get(4)?, r.get(5)?),
+                    "created_at": r.get::<_, String>(6)?,
+                    "dismissed_at": r.get::<_, Option<String>>(7)?,
+                }))
+            });
+            rows.and_then(|r| r.collect::<rusqlite::Result<Vec<_>>>()).map_err(db_err)
+        })?;
+        Ok(keyset("items", rows, limit, 'i'))
+    }
+
+    /// Dismisses inbox item `id` (`i30`): it leaves the app's inbox and no briefing shows it
+    /// again. `{"dismissed"}`. An `approval` item is refused: it is how the agents learn the
+    /// human's decision and note.
+    pub fn human_dismiss_inbox(&self, id: &str) -> Result<Value> {
+        let Ok(ItemId::Inbox(n)) = id.parse::<ItemId>() else {
+            return Err(Error::invalid(format!("'{id}' is not an inbox item id")).fix("pass an id like i30 from GET /api/inbox"));
+        };
+        self.human("api.inbox.dismiss", json!({"id": id}), |_| {
+            let done = self.write(|tx| {
+                tx.execute("UPDATE inbox SET dismissed_at = ?2 WHERE id = ?1 AND dismissed_at IS NULL AND kind <> 'approval'", params![n, now()]).map_err(db_err)
+            })?;
+            if done == 0 {
+                let kind = self.0.store.read(|c| c.query_row("SELECT kind FROM inbox WHERE id = ?1", [n], |r| r.get::<_, String>(0)).optional().map_err(db_err))?;
+                return Err(match kind.as_deref() {
+                    None => not_found(&format!("i{n}")),
+                    Some("approval") => Error::invalid(format!("i{n} tells the agents what you decided on an approval: it stays for their briefings"))
+                        .fix("see your decisions with GET /api/approvals?status=approved (or denied)"),
+                    Some(_) => Error::new(ErrorCode::Conflict, format!("i{n} is already dismissed")).fix("reload the inbox"),
+                });
+            }
+            Ok(json!({"dismissed": format!("i{n}")}))
+        })
+    }
 }
 
 #[cfg(test)]

@@ -594,7 +594,8 @@ const KEEP: &str = "
     INSERT INTO main.approvals SELECT * FROM old.approvals;
     INSERT INTO main.locks SELECT * FROM old.locks;
     INSERT INTO main.file_versions SELECT * FROM old.file_versions;
-    INSERT INTO main.inbox SELECT id, kind, summary, data, (SELECT id FROM main.entities WHERE id = o.project_id), created_at FROM old.inbox o;
+    INSERT INTO main.inbox(id, kind, summary, data, project_id, created_at, dismissed_at)
+      SELECT id, kind, summary, data, (SELECT id FROM main.entities WHERE id = o.project_id), created_at, dismissed_at FROM old.inbox o;
     INSERT INTO main.inbox_seen SELECT * FROM old.inbox_seen;
     INSERT INTO main.mirror_state SELECT * FROM old.mirror_state;";
 

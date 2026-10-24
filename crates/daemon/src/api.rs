@@ -10,7 +10,10 @@ use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use agentsuite_brain::{EntityList, EntityPatch, MemoryList, MemoryPatch, NewMemory, SessionList, TimelineList};
+use agentsuite_brain::{
+    Ask, EntityList, EntityPatch, FileQuery, FileVersion, GraphQuery, InboxList, MemoryList, MemoryPatch, NewMemory, ScopeChange,
+    SessionList, TaskList, TaskPatch, TimelineList,
+};
 use agentsuite_core::{Error, ErrorCode, Result, paths};
 use axum::body::Bytes;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
@@ -42,6 +45,21 @@ pub(crate) fn routes() -> Router<Arc<App>> {
         .route("/api/memories/{id}/revert", post(revert_memory))
         .route("/api/entities", get(entities))
         .route("/api/entities/{id}", get(entity).patch(patch_entity))
+        .route("/api/entities/{id}/revert", post(revert_entity))
+        .route("/api/graph", get(graph))
+        .route("/api/tasks", get(tasks).post(create_task))
+        .route("/api/tasks/{id}", get(task).patch(patch_task))
+        .route("/api/tasks/{id}/release", post(release_task))
+        .route("/api/ask", post(ask))
+        .route("/api/ask/{id}", get(ask_state))
+        .route("/api/files", get(workspaces))
+        .route("/api/files/{project}", get(workspace_tree))
+        .route("/api/files/{project}/{*path}", get(workspace_file).post(restore_file))
+        .route("/api/agents", get(agents))
+        .route("/api/agents/{id}", get(agent))
+        .route("/api/agents/{id}/scopes", post(set_scopes))
+        .route("/api/inbox", get(inbox))
+        .route("/api/inbox/{id}/dismiss", post(dismiss_inbox))
         .route("/api/timeline", get(timeline))
         .route("/api/snapshots", get(snapshots))
         .route("/api/snapshot", post(snapshot))
@@ -219,6 +237,106 @@ async fn patch_entity(State(app): Shared, Path(id): Path<String>, b: std::result
     blocking(move || app.brain.human_patch_entity(&id, p)).await
 }
 
+async fn revert_entity(State(app): Shared, Path(id): Path<String>, b: std::result::Result<Json<Revert>, JsonRejection>) -> Reply {
+    let r = body(b)?;
+    blocking(move || app.brain.human_revert_entity(&id, r.version)).await
+}
+
+/// Sent as the brain serialized it: a 50k-node graph is ~10 MB of JSON.
+async fn graph(State(app): Shared, q: std::result::Result<Query<GraphQuery>, QueryRejection>) -> std::result::Result<Response, ApiError> {
+    let q = query(q)?;
+    let json = tokio::task::spawn_blocking(move || app.brain.graph_json(q)).await.map_err(|e| Error::internal(format!("API task failed: {e}")))??;
+    Ok(([(axum::http::header::CONTENT_TYPE, "application/json")], json).into_response())
+}
+
+async fn tasks(State(app): Shared, q: std::result::Result<Query<TaskList>, QueryRejection>) -> Reply {
+    let q = query(q)?;
+    blocking(move || app.brain.tasks(q)).await
+}
+
+async fn task(State(app): Shared, Path(id): Path<String>) -> Reply {
+    blocking(move || app.brain.task(&id)).await
+}
+
+async fn create_task(State(app): Shared, b: std::result::Result<Json<TaskPatch>, JsonRejection>) -> Reply {
+    let p = body(b)?;
+    blocking(move || app.brain.human_create_task(p)).await
+}
+
+async fn patch_task(State(app): Shared, Path(id): Path<String>, b: std::result::Result<Json<TaskPatch>, JsonRejection>) -> Reply {
+    let p = body(b)?;
+    blocking(move || app.brain.human_patch_task(&id, p)).await
+}
+
+async fn release_task(State(app): Shared, Path(id): Path<String>) -> Reply {
+    blocking(move || app.brain.human_release_task(&id)).await
+}
+
+async fn ask(State(app): Shared, b: std::result::Result<Json<Ask>, JsonRejection>) -> Reply {
+    let a = body(b)?;
+    blocking(move || app.brain.human_ask(a)).await
+}
+
+async fn ask_state(State(app): Shared, Path(id): Path<String>) -> Reply {
+    blocking(move || app.brain.ask_state(&id)).await
+}
+
+async fn workspaces(State(app): Shared, q: std::result::Result<Query<FileQuery>, QueryRejection>) -> Reply {
+    let q = query(q)?;
+    blocking(move || app.brain.workspaces(q)).await
+}
+
+async fn workspace_tree(State(app): Shared, Path(project): Path<String>) -> Reply {
+    blocking(move || app.brain.workspace_tree(&project)).await
+}
+
+async fn workspace_file(
+    State(app): Shared,
+    Path((project, path)): Path<(String, String)>,
+    q: std::result::Result<Query<FileVersion>, QueryRejection>,
+) -> Reply {
+    let q = query(q)?;
+    blocking(move || app.brain.workspace_file(&project, &path, q)).await
+}
+
+/// `POST /api/files/{project}/{*path}/restore {version}`: the wildcard takes the rest of the
+/// path, so the route strips `/restore` itself.
+async fn restore_file(
+    State(app): Shared,
+    Path((project, path)): Path<(String, String)>,
+    b: std::result::Result<Json<Revert>, JsonRejection>,
+) -> Reply {
+    let Some(file) = path.strip_suffix("/restore").filter(|f| !f.is_empty()) else {
+        return Err(Error::not_found(format!("POST /api/files/{project}/{path} is no route"))
+            .fix(format!("POST /api/files/{project}/{path}/restore {{\"version\": N}} restores a kept version"))
+            .into());
+    };
+    let (file, version) = (file.to_string(), body(b)?.version);
+    blocking(move || app.brain.human_restore_file(&project, &file, version)).await
+}
+
+async fn agents(State(app): Shared) -> Reply {
+    blocking(move || app.brain.agents()).await
+}
+
+async fn agent(State(app): Shared, Path(id): Path<String>) -> Reply {
+    blocking(move || app.brain.agent(&id)).await
+}
+
+async fn set_scopes(State(app): Shared, Path(id): Path<String>, b: std::result::Result<Json<ScopeChange>, JsonRejection>) -> Reply {
+    let ch = body(b)?;
+    blocking(move || app.brain.human_set_scopes(&id, ch)).await
+}
+
+async fn inbox(State(app): Shared, q: std::result::Result<Query<InboxList>, QueryRejection>) -> Reply {
+    let q = query(q)?;
+    blocking(move || app.brain.inbox(q)).await
+}
+
+async fn dismiss_inbox(State(app): Shared, Path(id): Path<String>) -> Reply {
+    blocking(move || app.brain.human_dismiss_inbox(&id)).await
+}
+
 async fn timeline(State(app): Shared, q: std::result::Result<Query<TimelineList>, QueryRejection>) -> Reply {
     let q = query(q)?;
     blocking(move || app.brain.timeline(q)).await
@@ -280,7 +398,10 @@ async fn sync_now(State(app): Shared, b: Bytes) -> Reply {
     .await
 }
 
-/// `{"path", "text"}`: config.toml as written (empty when missing).
+/// `{"path", "text", "values"}`: config.toml as written (empty when missing), and every
+/// setting it gives, defaults filled in (`{server: {bind}, embedding: {model, idle_unload_secs},
+/// limits: {..}, maintenance: {..}, sync: {repo}, watcher: {folders}}`; null when the text does
+/// not parse), so the app reads values without parsing TOML.
 async fn get_config(State(app): Shared) -> Reply {
     blocking(move || {
         let path = paths::config(&app.home);
@@ -288,7 +409,8 @@ async fn get_config(State(app): Shared) -> Reply {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             res => res.map_err(|e| Error::internal(format!("cannot read {}: {e}", path.display())))?,
         };
-        Ok(json!({"path": path, "text": text}))
+        let values = config::values(&text);
+        Ok(json!({"path": path, "text": text, "values": values}))
     })
     .await
 }

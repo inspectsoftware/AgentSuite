@@ -184,7 +184,14 @@ pub(crate) fn start(b: &Brain, ctx: &mut Ctx, r: Start) -> Result<(Reply, String
     ctx.scopes = scopes;
     ctx.last_touch = Some(Instant::now());
     ctx.closes_seen = closes;
-    let briefing = if ctx.no_briefing { String::new() } else { b.briefing(ctx)? };
+    let briefing = if ctx.no_briefing {
+        String::new()
+    } else {
+        // The questions it shows count as told; hints name the rest.
+        let (text, told) = b.brief(ctx)?;
+        ctx.hinted = told;
+        text
+    };
     Ok((Reply::Text(briefing), format!("session_start s{sid}")))
 }
 

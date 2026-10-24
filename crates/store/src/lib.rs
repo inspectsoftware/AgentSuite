@@ -12,7 +12,8 @@ pub use rusqlite;
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
 /// Migrations by `PRAGMA user_version`. Append only; never edit a shipped entry.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("migration2.sql"), include_str!("migration3.sql")];
+const MIGRATIONS: &[&str] =
+    &[include_str!("schema.sql"), include_str!("migration2.sql"), include_str!("migration3.sql"), include_str!("migration4.sql")];
 
 /// Schema version (`PRAGMA user_version`) this build migrates databases to.
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;

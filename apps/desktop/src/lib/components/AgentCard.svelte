@@ -16,7 +16,7 @@
 	<div class="top">
 		<span class="adot" style:background={agentColor(s.agent)}></span>
 		<div class="who">
-			<div class="name ellipsis">{s.agent}</div>
+			<button type="button" class="name ellipsis" title="Open {s.agent}" onclick={() => suite.openDrawer({ kind: 'agent', id: s.agent, label: s.agent })}>{s.agent}</button>
 			<div class="meta mono ellipsis">{s.model ?? 'unknown model'} · {sid(s.id)}{s.project?.name ? ` · ${s.project.name}` : ''}</div>
 		</div>
 		<button type="button" class="btn sm danger-text" aria-label="End session {sid(s.id)}" title="End this session (it is closed with a digest)" onclick={() => suite.endSession(s)}>End</button>
@@ -65,6 +65,14 @@
 
 	.name {
 		font-weight: 600;
+		border: 0;
+		background: none;
+		padding: 0;
+		text-align: left;
+	}
+
+	.name:hover {
+		color: var(--primary);
 	}
 
 	.meta {

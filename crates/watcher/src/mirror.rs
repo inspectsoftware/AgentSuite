@@ -12,6 +12,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use agentsuite_brain::{Brain, EntityPatch, Error, ErrorCode, MemoryPatch, NewMemory, NoteItem, NoteRef, Result};
@@ -46,6 +48,9 @@ pub(crate) struct Mirror {
     full_due: bool,
     /// The marker last written.
     marker: Option<(i64, String)>,
+    /// Set by `Watcher::stop`: a pass ends at its next chunk, unmarked, so the daemon stops at
+    /// once even while it writes a big brain's notes; the next start finishes the pass.
+    pub(crate) stopping: Arc<AtomicBool>,
 }
 
 /// What the mirror wrote: each item's note path and the sha256 written there, also found by
@@ -131,7 +136,7 @@ struct Report {
 
 impl Mirror {
     pub fn new(brain: Brain, home: &Path) -> Self {
-        Self { brain, root: paths::notes(home), state: State::default(), dirty: HashSet::new(), dirty_since: None, full_due: false, marker: None }
+        Self { brain, root: paths::notes(home), state: State::default(), dirty: HashSet::new(), dirty_since: None, full_due: false, marker: None, stopping: Arc::default() }
     }
 
     fn load_state(&mut self) -> Result<()> {
@@ -230,6 +235,10 @@ impl Mirror {
         let ids = self.brain.note_ids()?;
         let mut written = 0;
         for chunk in ids.chunks(500) {
+            if self.stopping.load(Ordering::Relaxed) {
+                tracing::info!("notes: stopping after {written} of {} notes; the next start finishes them", ids.len());
+                return Ok(json!({"notes": ids.len(), "written": written, "stopped": true, "ms": started.elapsed().as_millis() as u64}));
+            }
             for it in self.brain.note_items(chunk)? {
                 match self.write(&it, force) {
                     Ok(w) => written += usize::from(w),
@@ -944,6 +953,24 @@ mod tests {
         assert_eq!(link_target(" webapp "), "webapp");
         assert!(mirror_named("memories/x (m4).md", ItemId::Memory(4)) && !mirror_named("memories/x (m5).md", ItemId::Memory(4)));
         assert!(!mirror_named("mine/x (m4).md", ItemId::Memory(4)) && mirror_named("webapp.md", ItemId::Entity(1)) && !mirror_named("a/webapp.md", ItemId::Entity(1)));
+    }
+
+    #[test]
+    fn a_stopped_pass_ends_unmarked_and_the_next_one_finishes() {
+        let d = tempfile::tempdir().unwrap();
+        let b = Brain::open(d.path(), agentsuite_brain::Config { embedding_model: "hash".into(), ..Default::default() }).unwrap();
+        for t in ["Stop fast", "Finish later"] {
+            let m = NewMemory { text: format!("{t}."), title: Some(t.into()), kind: None, tags: None, importance: None, entity: None, pinned: None };
+            b.human_create_memory(m).unwrap();
+        }
+        let mut m = Mirror::new(b.clone(), d.path());
+        m.stopping.store(true, Ordering::Relaxed);
+        let r = m.pass(true).unwrap();
+        assert_eq!((&r["written"], &r["stopped"]), (&json!(0), &json!(true)));
+        assert!(!m.root.join(MARKER).exists(), "unmarked: the next start writes every note");
+        m.stopping.store(false, Ordering::Relaxed);
+        assert_eq!(m.pass(true).unwrap()["written"], 2);
+        assert!(m.root.join(MARKER).exists() && m.root.join(MEMORIES).join("Stop fast (m1).md").exists());
     }
 
     #[test]

@@ -13,6 +13,7 @@ mod embed;
 mod files;
 mod forget;
 mod get;
+mod graph;
 mod human;
 mod link;
 mod live;
@@ -32,7 +33,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-pub use access::ApprovalList;
+pub use access::{ApprovalList, ScopeChange};
 pub use agentsuite_core::{Error, ErrorCode, Result};
 use agentsuite_core::{now, paths, truncate};
 pub use agentsuite_perms::{NewCredential, Principal};
@@ -40,9 +41,11 @@ use agentsuite_store::rusqlite::{Connection, Transaction};
 use agentsuite_store::{Store, db_err, rusqlite};
 pub use docs::{INSTRUCTIONS, PromptDoc, ResourceDoc, ToolDoc, prompts, resource_templates, resources, tools};
 pub use embed::{HASH_DIMS, entity_embed_text, hash_embed, memory_embed_text};
-pub use files::{FILE_MAX, WorkspaceFile, reindex_workspaces, replace_workspaces, workspace_files};
-pub use human::{EntityList, EntityPatch, MemoryList, MemoryPatch, NewMemory, SessionList, TimelineList};
+pub use files::{FILE_MAX, FileQuery, FileVersion, WorkspaceFile, reindex_workspaces, replace_workspaces, workspace_files};
+pub use graph::GraphQuery;
+pub use human::{EntityList, EntityPatch, InboxList, MemoryList, MemoryPatch, NewMemory, SessionList, TimelineList};
 pub use live::LiveEvent;
+pub use tasks::{Ask, Status, TaskList, TaskPatch};
 pub use timeline::EVENT_TYPES;
 pub use notes::{NoteItem, NoteRef};
 pub use util::norm_tag;
@@ -123,6 +126,8 @@ pub struct Ctx {
     large_writes: bool,
     /// `session_start` builds no briefing: nobody would read it (`/v1` implicit sessions).
     no_briefing: bool,
+    /// The human's questions this session was told about (briefing or hint), `k12` as 12.
+    hinted: Vec<i64>,
 }
 
 impl Ctx {
@@ -337,7 +342,8 @@ impl Brain {
     }
 
     /// Runs one tool: look up → parse args → session → scope → rate limit → run → timeline
-    /// `tool.called` + audit line + live `call` event → maybe a one-time nudge.
+    /// `tool.called` + audit line + live `call` event → maybe a one-time nudge, and a hint
+    /// naming a question the human asked this agent that it was not told about yet.
     pub fn call(&self, ctx: &mut Ctx, tool: &str, args: Value) -> Result<Reply> {
         let tool = tool.replace('.', "_");
         // Sessions and notes have timeline events of their own.
@@ -345,7 +351,8 @@ impl Brain {
         let audit_args = audit::redact(&args);
         self.traced(ctx, &tool, audit_args, quiet, |b, ctx| {
             let (reply, summary) = b.run(ctx, &tool, args)?;
-            Ok((b.nudge(ctx, &tool, reply), summary))
+            let reply = b.nudge(ctx, &tool, reply);
+            Ok((b.ask_hint(ctx, &tool, reply), summary))
         })
     }
 
@@ -427,7 +434,9 @@ impl Brain {
         if docs::needs_session(tool) {
             self.require_session(ctx)?;
             ws = files::workspace_of(self, ctx, &req)?;
-            self.require_scope(ctx, tool, &docs::scope(tool, ws.as_ref()))?;
+            if let Some(scope) = docs::scope(&req, tool, ws.as_ref()) {
+                self.require_scope(ctx, tool, &scope)?;
+            }
             if docs::writes(tool) {
                 self.rate_limit(ctx.agent_id.as_deref().unwrap_or_default())?;
             }
@@ -539,8 +548,9 @@ impl Brain {
     }
 
     /// `{"version","embedder","model","memories","entities","links","sessions_open",
-    /// "sessions_total","flagged"}` for `/health` and the app: counts, never content. Memories,
-    /// entities and links count live rows; `flagged` is live memories awaiting the human's review.
+    /// "sessions_total","flagged","approvals_pending"}` for `/health` and the app: counts, never
+    /// content. Memories, entities and links count live rows; `flagged` is live memories awaiting
+    /// the human's review, `approvals_pending` requests waiting for the human (the app's badge).
     pub fn status(&self) -> Value {
         let counts = self.0.store.read(|c| {
             c.query_row(
@@ -549,13 +559,14 @@ impl Brain {
                         (SELECT count(*) FROM links WHERE deleted_at IS NULL),
                         (SELECT count(*) FROM sessions WHERE ended_at IS NULL),
                         (SELECT count(*) FROM sessions),
-                        (SELECT count(*) FROM memories WHERE deleted_at IS NULL AND review IS NOT NULL)",
-                [],
-                |r| (0..6).map(|i| r.get::<_, i64>(i)).collect::<rusqlite::Result<Vec<_>>>(),
+                        (SELECT count(*) FROM memories WHERE deleted_at IS NULL AND review IS NOT NULL),
+                        (SELECT count(*) FROM approvals WHERE status = 'pending' AND expires_at > ?1)",
+                [now()],
+                |r| (0..7).map(|i| r.get::<_, i64>(i)).collect::<rusqlite::Result<Vec<_>>>(),
             )
             .map_err(db_err)
         });
-        let n = counts.unwrap_or_else(|_| vec![0; 6]);
+        let n = counts.unwrap_or_else(|_| vec![0; 7]);
         serde_json::json!({
             "version": env!("CARGO_PKG_VERSION"),
             "embedder": self.0.embed.status(),
@@ -566,6 +577,7 @@ impl Brain {
             "sessions_open": n[3],
             "sessions_total": n[4],
             "flagged": n[5],
+            "approvals_pending": n[6],
         })
     }
 }

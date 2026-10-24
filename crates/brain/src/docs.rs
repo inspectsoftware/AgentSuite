@@ -390,11 +390,16 @@ pub(crate) fn writes(tool: &str) -> bool {
 }
 
 /// The scope one call needs (inside a session): `files:<project>` for the workspace a `files_*`
-/// call resolved ([`files::workspace_of`]), else `brain:write` or `brain:read`.
-pub(crate) fn scope(tool: &str, ws: Option<&files::Workspace>) -> Cow<'static, str> {
-    match ws {
-        Some(w) => format!("files:{}", w.slug).into(),
-        None => if writes(tool) { "brain:write" } else { "brain:read" }.into(),
+/// call resolved ([`files::workspace_of`]), else `brain:write` or `brain:read`. None for
+/// `session_note` and a `session_end` that saves nothing (no learned, decided, next or done):
+/// like `session_start`, they are the session's own lifecycle, so a read-only or files-only key
+/// closes what it opens without asking the human for brain:write.
+pub(crate) fn scope(req: &Req, tool: &str, ws: Option<&files::Workspace>) -> Option<Cow<'static, str>> {
+    match (req, ws) {
+        (_, Some(w)) => Some(format!("files:{}", w.slug).into()),
+        (Req::Note(_), _) => None,
+        (Req::SessionEnd(e), _) if e.learned.is_empty() && e.decided.is_empty() && e.next.is_empty() && e.done.is_empty() => None,
+        _ => Some(if writes(tool) { "brain:write" } else { "brain:read" }.into()),
     }
 }
 
@@ -570,7 +575,7 @@ const HELP_SESSION_START: &str = r#"Registers you (first call creates your agent
 - `project`: project id (`e7`) or name. A new name creates a project entity (that needs scope brain:write). The briefing then shows that project, and memories you save default to it.
 
 ## Response
-Markdown: session id, agent, scopes, search mode · Core (profile, preferences, focus, pinned facts) · Project · Active projects · Recent activity (news such as handoffs; task and inbox bookkeeping stays in their sections) · Open tasks (assigned to you, then unassigned in the project) · Inbox (what the watcher saw and the human decided on approvals since your last briefing, as untrusted data) · How to use. Cut sections end with `(+N more: <call>)`. Without scope brain:read only the first line comes back.
+Markdown: session id, agent, scopes, search mode · The human asks you (questions the human typed in the app for you, oldest first, with the call that answers them) · Core (profile, preferences, focus, pinned facts) · Project (its memories Core does not already show) · Active projects · Recent activity (news such as handoffs; task and inbox bookkeeping stays in their sections) · Open tasks (assigned to you, then unassigned in the project) · Inbox (what the watcher saw and the human decided on approvals since your last briefing, as untrusted data) · How to use. Cut sections end with `(+N more: <call>)`. Times are this computer's local time with their UTC offset (`10-23 13:00 +03`). Without scope brain:read only the first line comes back.
 
 ## Examples
 - `session_start({"agent_name":"claude-code","model":"claude-opus-4"})`
@@ -589,7 +594,7 @@ const HELP_SESSION_END: &str = r#"Ends your session: saves `learned` and `decide
 - `decided`: decisions with their reasons; default kind `decision`.
 - `next`: concrete next steps (≤ 20, each ≤ 500 chars). Each becomes an open task (tasks_list); a step whose title matches a task still open in the project reuses it.
 - `done`: ids of tasks you finished, e.g. `["k3"]`: set to done and their claims end, so the next agent does not find them open. A task another session holds is a Conflict (nothing is saved).
-At most 25 learned + decided items.
+At most 25 learned + decided items. Only what it saves needs scope brain:write: a session_end with just a summary needs no scope, so a read-only key ends the sessions it opens.
 
 ## Response
 `{"ended":"s5","saved":[{"id":"m12","action":"created"}],"tasks":["k3","k4"],"done":["k2"]}` — action is created, merged, updated or proposed; `tasks` are the next steps' task ids; `done` appears when you passed it.
@@ -602,6 +607,7 @@ At most 25 learned + decided items.
 - `no session`: you already ended it, never started one, or the human ended it in the app.
 - `write limit reached`: wait the stated seconds; batch facts into fewer items.
 - A bad item (empty text, kind digest) fails the whole call before anything is saved.
+- `the human changed k12 at 14:30:05 UTC`: leave it out of done; brain_get it, then set it with tasks_update and if_version if it is still done.
 "#;
 
 const HELP_SEARCH: &str = r#"Hybrid search: FTS5 keywords (title ×5, tags ×2) plus semantic vectors, fused by weighted reciprocal rank (keyword hits weighted by how many query terms they contain, vector hits by relative similarity) and boosted by importance, recency and pinning. Returns short results; call brain_get for full text. Mode is `keyword` while the embedding model is loading or disabled.
@@ -687,7 +693,7 @@ const HELP_LINK: &str = r#"Creates or updates entities and typed links in one tr
 - `links` (≤ 50): `{from, to, rel, note?}`. `from`/`to` are ids (e7, m42) or entity names, including entities created earlier in the same call. `rel`: relates_to, depends_on, part_of, decided_in, authored_by. An existing from+to+rel link is updated (note).
 
 ## Response
-`{"entities":[{"id":"e3","action":"created"}],"links":[{"id":"l4","action":"created"}]}` — actions: created, updated, unchanged. Entity changes keep the old row as a version.
+`{"entities":[{"id":"e3","action":"created"}],"links":[{"id":"l4","action":"created"}]}` — actions: created, updated, unchanged, kept (the human edited that entity less than a minute ago: their version stands, with a `note`). Entity changes keep the old row as a version.
 
 ## Examples
 - `brain_link({"entities":[{"name":"webapp","kind":"project","status":"beta","summary":"Customer portal (SvelteKit + Rust API)"}]})`
@@ -746,7 +752,7 @@ const HELP_TIMELINE: &str = r#"The append-only event log, newest first. Event ty
 - `unknown event type`: use one of the types above.
 "#;
 
-const HELP_NOTE: &str = r#"Records one line of narration as a `note` event in your session: what you are doing or why. The human watching the AgentSuite app sees it live next to your tool calls. Optional, and cheap: notes are not memories, stay out of the briefing and digests, and timeline_query shows them only when asked (`types: ["note"]`). Counts toward the write limit.
+const HELP_NOTE: &str = r#"Records one line of narration as a `note` event in your session: what you are doing or why. The human watching the AgentSuite app sees it live next to your tool calls. Optional, and cheap: notes are not memories, stay out of the briefing and digests, and timeline_query shows them only when asked (`types: ["note"]`). Needs no scope; counts toward the write limit.
 
 ## Parameters
 - `text` (required, 1-500 chars): one line, e.g. what you are checking and why.
@@ -864,7 +870,7 @@ const HELP_TASKS_LIST: &str = r#"The shared task board, sorted by priority (1 = 
 - `limit` (default 10, max 50), `cursor`.
 
 ## Response
-`{"tasks":[{"id":"k12","title":"Add refresh tokens","status":"in_progress","priority":2,"assignee":"codex","claimed_by":"codex","project":"webapp","waits_for":["k9"]}],"next_cursor":"o10"}`. `claimed_by` appears only while a claim is live; `waits_for` lists dependencies not yet done or cancelled. brain_get({"id":"k12"}) gives the body, depends_on, the claim's expiry and (history:true) versions.
+`{"tasks":[{"id":"k12","title":"Add refresh tokens","status":"in_progress","priority":2,"assignee":"codex","claimed_by":"codex","project":"webapp","waits_for":["k9"]}],"next_cursor":"o10"}`. `claimed_by` appears only while a claim is live; `waits_for` lists dependencies not yet done or cancelled; `labels` appears when the task has any (`["question"]`: the human asks you something). brain_get({"id":"k12"}) gives the body, depends_on, the claim's expiry and (history:true) versions.
 
 ## Examples
 - `tasks_list({})`
@@ -882,6 +888,12 @@ const HELP_TASKS_UPDATE: &str = r#"Creates a task (no `id`) or changes one. Ever
 - `assignee`: agent id; "" unassigns. `project`: id or name (default: the session's). `depends_on`: task ids.
 - `if_version`: the version you read; a Conflict if the task changed since.
 
+## Questions from the human
+The human can ask you something from the app: a task assigned to you, labelled `question`, listed first in your briefing and named once in a `human_asks` hint on a tool reply; those a briefing has no room for are named by id (`+2 more: k14 k15`) and come as hints next. Answer it with `tasks_update({"id":"k12","body":"<your answer>","status":"done"})`: the body is what the human reads. A question too long for its one-line title ends in `(whole question: brain_get({"id":"k12"}))`: its body holds the whole text, so read it before you answer. A question is its assignee's alone: other agents cannot change, claim or finish it, and you only answer it (or set it in_progress).
+
+## The human's edits
+A task the human changed in the app less than a minute ago keeps their change: an agent's edit without `if_version` is a Conflict saying when they changed it. brain_get the task, then retry with its version if your change still applies. Flagging a blocker always works.
+
 ## Claims
 While another session holds a claim (tasks_claim), only its holder edits the task, with one exception: anyone may set `status: blocked` with a `body` (and nothing else), which adds the body as a dated note under the task's text instead of replacing it.
 
@@ -896,6 +908,8 @@ While another session holds a claim (tasks_claim), only its holder edits the tas
 ## Common errors
 - `claimed by codex (s7) until 14:30 UTC`: pick another task, or flag a blocker as above.
 - `changed since you read it`: brain_get the task, then retry with its version.
+- `the human changed k12 at 14:30:05 UTC`: as above; their edit stands for a minute.
+- `k12 is the human's question to codex`: only its assignee answers it.
 "#;
 
 const HELP_TASKS_CLAIM: &str = r#"Claims a task for your session: a lease in `locks` that keeps other sessions from editing it (they get a Conflict naming you and when the lease ends). Claim before you start work; claim again to renew. A lease ends when it expires, on release, when the task is done or cancelled, and when your session ends (session_end or auto-close). Claiming an open task sets it in_progress; releasing does not change its status.

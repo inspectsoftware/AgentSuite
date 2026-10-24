@@ -4,14 +4,21 @@
 	import AskDialog from '../lib/components/AskDialog.svelte';
 	import Banner from '../lib/components/Banner.svelte';
 	import Dock from '../lib/components/Dock.svelte';
+	import Drawer from '../lib/components/Drawer.svelte';
+	import Palette from '../lib/components/Palette.svelte';
 	import Sidebar from '../lib/components/Sidebar.svelte';
 	import Toasts from '../lib/components/Toasts.svelte';
 	import { suite, VIEWS } from '../lib/suite.svelte';
 	import { term } from '../lib/term.svelte';
 	import Agents from '../lib/views/Agents.svelte';
+	import Approvals from '../lib/views/Approvals.svelte';
+	import Files from '../lib/views/Files.svelte';
+	import Inbox from '../lib/views/Inbox.svelte';
 	import Live from '../lib/views/Live.svelte';
+	import BrainMap from '../lib/views/Map.svelte';
 	import Memories from '../lib/views/Memories.svelte';
 	import Settings from '../lib/views/Settings.svelte';
+	import Tasks from '../lib/views/Tasks.svelte';
 	import Timeline from '../lib/views/Timeline.svelte';
 
 	onMount(() => {
@@ -26,18 +33,24 @@
 		el?.select();
 	}
 
-	// Ctrl+K search, Ctrl+1–5 views, Ctrl+` terminal.
+	// Ctrl/Cmd+K palette, Ctrl+1–9 and Ctrl+0 views, Ctrl+` terminal. Esc closes the drawer even
+	// when the focus has moved to the view behind it (what had the focus handles Esc first).
 	function keydown(e: KeyboardEvent) {
-		if (!e.ctrlKey || e.altKey || e.metaKey || suite.ask) return;
+		if (e.key === 'Escape' && !e.defaultPrevented && suite.drawers.length && !document.querySelector('dialog[open]')) {
+			e.preventDefault();
+			suite.closeDrawer();
+			return;
+		}
+		if (!(e.ctrlKey || e.metaKey) || e.altKey || suite.ask) return;
 		const key = e.key.toLowerCase();
 		if (key === 'k') {
 			e.preventDefault();
-			if (!document.querySelector('[data-search]')) suite.view = 'memories';
-			focus('[data-search]');
-		} else if (/^[1-5]$/.test(key)) {
+			suite.palette = !suite.palette;
+		} else if (/^[0-9]$/.test(key) && !e.metaKey) {
 			e.preventDefault();
-			suite.view = VIEWS[Number(key) - 1].id;
-		} else if (key === '`') {
+			suite.palette = false;
+			suite.view = VIEWS[(Number(key) + 9) % 10].id;
+		} else if (key === '`' && !e.metaKey) {
 			e.preventDefault();
 			const opening = !suite.dockOpen || suite.dockTab !== 'terminal';
 			suite.setDock(opening, 'terminal');
@@ -55,12 +68,22 @@
 		<div class="view">
 			{#if suite.view === 'live'}
 				<Live />
+			{:else if suite.view === 'map'}
+				<BrainMap />
 			{:else if suite.view === 'memories'}
 				<Memories />
+			{:else if suite.view === 'tasks'}
+				<Tasks />
+			{:else if suite.view === 'files'}
+				<Files />
 			{:else if suite.view === 'timeline'}
 				<Timeline />
 			{:else if suite.view === 'agents'}
 				<Agents />
+			{:else if suite.view === 'approvals'}
+				<Approvals />
+			{:else if suite.view === 'inbox'}
+				<Inbox />
 			{:else}
 				<Settings />
 			{/if}
@@ -68,6 +91,8 @@
 		<Dock />
 	</main>
 </div>
+<Drawer />
+<Palette />
 <AskDialog />
 <Toasts />
 

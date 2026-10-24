@@ -4,7 +4,6 @@
 	import Icon from './Icon.svelte';
 
 	let { title, subtitle, search = true, children }: { title: string; subtitle: string; search?: boolean; children?: Snippet } = $props();
-	let query = $state('');
 </script>
 
 <header class="head">
@@ -13,19 +12,12 @@
 		<div class="sub">{subtitle}</div>
 	</div>
 	{#if search}
-		<form
-			class="search"
-			role="search"
-			onsubmit={(e) => {
-				e.preventDefault();
-				if (query.trim()) suite.globalSearch(query.trim());
-			}}
-		>
+		<!-- Opens the command palette (Ctrl+K), which searches everything. -->
+		<button type="button" class="search" aria-keyshortcuts="Control+K" onclick={() => (suite.palette = true)}>
 			<Icon name="search" stroke={2} />
-			<label class="sr-only" for="global-search">Search memories</label>
-			<input id="global-search" data-search type="search" placeholder="Search memories" bind:value={query} autocomplete="off" />
+			<span class="ph">Search memories, agents, everything</span>
 			<kbd>Ctrl K</kbd>
-		</form>
+		</button>
 	{/if}
 	{@render children?.()}
 </header>
@@ -68,24 +60,20 @@
 		height: 40px;
 		min-width: 260px;
 		color: var(--muted);
+		text-align: left;
 	}
 
-	.search:focus-within {
-		border-color: var(--primary);
+	.search:hover {
+		border-color: var(--line);
 	}
 
-	input {
+	.ph {
 		flex: 1;
-		background: transparent;
-		border: 0;
-		color: var(--text);
-		font-size: 13px;
-		outline: none;
-		min-width: 0;
-	}
-
-	input::placeholder {
 		color: var(--faint);
+		font-size: 13px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	kbd {

@@ -191,7 +191,16 @@ pub fn validate(text: &str) -> Result<(), String> {
     if !models.contains(&cfg.embedding.model.as_str()) {
         return Err(format!("[embedding] model = \"{}\" is not one of: {}", cfg.embedding.model, models.join(", ")));
     }
+    // A relative folder would be watched relative to wherever the daemon happens to start.
+    if let Some(f) = cfg.watcher.folders.iter().find(|f| !Path::new(f).is_absolute()) {
+        return Err(format!("[watcher] folders: '{f}' is not an absolute path; use one like 'C:\\Users\\you\\Downloads' or '/home/you/Downloads'"));
+    }
     Ok(())
+}
+
+/// Every setting `text` gives as JSON, defaults filled in; `None` when it does not parse.
+pub fn values(text: &str) -> Option<serde_json::Value> {
+    toml::from_str::<Config>(text).ok().and_then(|c| serde_json::to_value(c).ok())
 }
 
 /// Appends `[sync] repo = "<repo>"` to `config.toml` when the file has no `[sync]` table yet,

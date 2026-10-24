@@ -6,16 +6,41 @@ import { fromTimeline, toRow, WRITE_TOOLS, type LiveEvent, type Row } from './li
 import { store } from './store';
 import { term } from './term.svelte';
 
-export type View = 'live' | 'memories' | 'timeline' | 'agents' | 'settings';
+export type View = 'live' | 'map' | 'memories' | 'tasks' | 'files' | 'timeline' | 'agents' | 'approvals' | 'inbox' | 'settings';
 export type Theme = 'dark' | 'light' | 'system';
 
+/** The sidebar, in order; Ctrl+1–9 and Ctrl+0 switch to them. */
 export const VIEWS: { id: View; label: string }[] = [
 	{ id: 'live', label: 'Live' },
+	{ id: 'map', label: 'Brain map' },
 	{ id: 'memories', label: 'Memories' },
+	{ id: 'tasks', label: 'Tasks' },
+	{ id: 'files', label: 'Files' },
 	{ id: 'timeline', label: 'Timeline' },
 	{ id: 'agents', label: 'Agents' },
+	{ id: 'approvals', label: 'Approvals' },
+	{ id: 'inbox', label: 'Inbox' },
 	{ id: 'settings', label: 'Settings' }
 ];
+
+/** What a drawer shows: an entity (project, person, topic, …), an agent, or a memory. */
+export interface DrawerRef {
+	kind: 'entity' | 'agent' | 'memory';
+	id: string;
+	/** Known from where it was opened, shown before the details arrive. */
+	label?: string;
+}
+
+/** A question the human asked an agent through the palette (Ask mode). */
+export interface Question {
+	id: string;
+	agent: string;
+	question: string;
+	answer: string | null;
+	/** Who set it done: another agent than `agent` can, and the app says so. */
+	answeredBy: string | null;
+	at: string;
+}
 
 export interface Toast {
 	id: number;
@@ -64,6 +89,28 @@ class Suite {
 	search = $state<{ query: string; flagged?: boolean } | null>(null);
 	/** A memory to open in Memories. */
 	openMemory = $state<string | null>(null);
+	/** The open drawer, last, after the ones it was opened from (Back). */
+	drawers = $state<DrawerRef[]>([]);
+	/** Pending approvals (the sidebar badge). */
+	pending = $state(0);
+	/** Inbox items (the sidebar badge). */
+	inbox = $state(0);
+	palette = $state(false);
+	/** What the palette opens with ('' for search; `? ` for Ask mode); it takes it once. */
+	paletteText = $state('');
+	/** Questions asked through the palette, newest first. */
+	questions = $state<Question[]>([]);
+	/** A workspace (and file) for Files to open. */
+	openFile = $state<{ project: string; path?: string } | null>(null);
+	/** A project for Tasks to show ('' for all), and a task to open there. */
+	openTasks = $state<string | null>(null);
+	openTask = $state<string | null>(null);
+	/** An entity or memory for the brain map to select and centre once it shows it. */
+	mapFocus = $state<string | null>(null);
+	/** A Settings section to scroll to (its heading id). */
+	settingsAt = $state<string | null>(null);
+	/** The theme on screen (`system` resolved), for what reads colors in script (the map). */
+	dark = $state(true);
 	dockOpen = $state(store.get('dock.open') !== '0');
 	dockTab = $state<'terminal' | 'log'>('terminal');
 	theme = $state<Theme>((store.get('theme') as Theme) || 'dark');
@@ -75,6 +122,7 @@ class Suite {
 	private toastSeq = 0;
 	private sessionsSoon = false;
 	private statusSoon = false;
+	private countsSoon = false;
 
 	async init(): Promise<void> {
 		this.applyTheme();
@@ -89,6 +137,10 @@ class Suite {
 		setInterval(() => {
 			if (!document.hidden) this.refresh();
 		}, 5000);
+		// The watcher files inbox items without a live event of their own: the badges poll.
+		setInterval(() => {
+			if (!document.hidden && this.online) this.loadCounts();
+		}, 15000);
 		setInterval(() => (this.now = Date.now()), 1000);
 	}
 
@@ -112,10 +164,21 @@ class Suite {
 		if (on) {
 			this.startProblem = null;
 			this.loadSessions();
+			this.loadCounts();
 			this.prefill();
 		} else {
 			this.sessions = [];
 		}
+	}
+
+	/** The sidebar's badges: pending approvals and inbox items. */
+	async loadCounts(): Promise<void> {
+		const [a, i] = await Promise.all([
+			api<{ approvals: unknown[] }>('GET', `/api/approvals${qs({ status: 'pending', limit: 100 })}`).catch(() => null),
+			api<{ items: unknown[] }>('GET', `/api/inbox${qs({ limit: 100 })}`).catch(() => null)
+		]);
+		if (a) this.pending = a.approvals.length;
+		if (i) this.inbox = i.items.length;
 	}
 
 	private onLink(l: { online: boolean; live: boolean }): void {
@@ -151,6 +214,12 @@ class Suite {
 
 	private onEvent(ev: LiveEvent): void {
 		for (const fn of this.listeners) fn(ev);
+		if (ev.type === 'event' && ev.event === 'approval.requested') {
+			// In the app only: never an OS notification.
+			this.toast(ev.summary ? `${ev.agent} ${ev.summary}` : `${ev.agent} asks for approval`, { action: { label: 'Review', run: () => (this.view = 'approvals') } });
+		}
+		if (ev.type === 'event' && /^(approval|inbox)\./.test(ev.event)) this.soon('countsSoon', 300, () => this.loadCounts());
+		if (ev.type === 'event' && ev.item && this.questions.some((q) => q.id === ev.item && q.answer === null)) this.checkQuestion(ev.item);
 		if (ev.type === 'call' && ev.tool !== 'session_note') {
 			// Like /api/sessions: a note is not a call (the card shows it on its own line).
 			const s = this.sessions.find((x) => sid(x.id) === sid(ev.session));
@@ -175,7 +244,7 @@ class Suite {
 	}
 
 	/** Runs `fn` once `ms` from the first request; a steady stream of events cannot postpone it. */
-	private soon(flag: 'sessionsSoon' | 'statusSoon', ms: number, fn: () => void): void {
+	private soon(flag: 'sessionsSoon' | 'statusSoon' | 'countsSoon', ms: number, fn: () => void): void {
 		if (this[flag]) return;
 		this[flag] = true;
 		setTimeout(() => {
@@ -297,6 +366,30 @@ class Suite {
 		}
 	}
 
+	/** Exports the brain into a folder the human names (through the daemon, or the CLI when it is stopped). */
+	async exportBrain(): Promise<void> {
+		const a = await this.confirm({
+			title: 'Export the brain',
+			body: 'Writes every table as JSON lines plus a manifest into a brain folder inside the folder you name. Works while agents are connected.',
+			confirm: 'Export',
+			input: { label: 'Folder', placeholder: 'D:\\brain-backup' }
+		});
+		if (!a) return;
+		if (!this.online) return void term.run(`export "${a.value}"`);
+		try {
+			const r = await api<{ dir: string; counts?: Record<string, number> }>('POST', '/api/export', { dir: a.value });
+			this.toast(`Exported to ${r.dir}${r.counts?.memories !== undefined ? ` (${r.counts.memories} memories)` : ''}`);
+		} catch (e) {
+			this.fail(e);
+		}
+	}
+
+	/** Opens Settings at a section. */
+	showSettings(section: string): void {
+		this.view = 'settings';
+		this.settingsAt = section;
+	}
+
 	globalSearch(query: string, flagged?: boolean): void {
 		this.view = 'memories';
 		this.search = { query, flagged };
@@ -305,6 +398,102 @@ class Suite {
 	showMemory(id: string): void {
 		this.view = 'memories';
 		this.openMemory = id;
+	}
+
+	/** Opens a drawer over the current view; `stack` keeps the open one for Back. */
+	openDrawer(d: DrawerRef, stack = false): void {
+		const top = this.drawers[this.drawers.length - 1];
+		if (top?.kind === d.kind && top.id === d.id) return;
+		performance.mark('drawer:open');
+		this.drawers = stack ? [...this.drawers.slice(-9), d] : [d];
+	}
+
+	/** A drawer shows its item: measures `drawer` (from the click) for the < 100 ms check. */
+	drawerReady(): void {
+		performance.mark('drawer:ready');
+		try {
+			performance.measure('drawer', 'drawer:open', 'drawer:ready');
+		} catch {
+			// Opened before any mark (a reload): nothing to measure.
+		}
+	}
+
+	closeDrawer(): void {
+		this.drawers = [];
+	}
+
+	/** Back to the drawer this one was opened from. */
+	drawerBack(): void {
+		this.drawers = this.drawers.slice(0, -1);
+	}
+
+	/** Shows a workspace (and a file in it) in Files. */
+	showFile(project: string, path?: string): void {
+		this.view = 'files';
+		this.openFile = { project, path };
+	}
+
+	/**
+	 * Asks a connected agent a question (Ask mode). The daemon files it as a task for that agent,
+	 * whose next tool reply mentions it; the answer arrives as an event and a toast.
+	 */
+	async askAgent(agent: string, question: string): Promise<Question | null> {
+		try {
+			const r = await api<{ id: string }>('POST', '/api/ask', { agent, question });
+			const q: Question = { id: r.id, agent, question, answer: null, answeredBy: null, at: new Date().toISOString() };
+			this.questions = [q, ...this.questions].slice(0, 20);
+			return q;
+		} catch (e) {
+			this.fail(e);
+			return null;
+		}
+	}
+
+	/**
+	 * The human's questions the daemon keeps (tasks labelled `question`, newest first), so Ask
+	 * mode also shows those asked before this app session; an answer is the body of a done one.
+	 */
+	async loadQuestions(): Promise<void> {
+		try {
+			const r = await api<{ tasks: Record<string, unknown>[] }>('GET', `/api/tasks${qs({ label: 'question', status: 'open,in_progress,blocked,done', limit: 20 })}`);
+			const num = (id: string) => Number(id.replace(/^\D+/, '')) || 0;
+			const rows: Question[] = r.tasks.map((t) => {
+				const by = t.status === 'done' && typeof t.updated_by === 'string' ? t.updated_by : null;
+				return {
+					id: String(t.id),
+					agent: typeof t.assignee === 'string' ? t.assignee : '?',
+					question: typeof t.title === 'string' ? t.title : '',
+					// Like GET /api/ask/{id}: one the human closed has no answer.
+					answer: by === null ? null : by === 'human' ? '(you closed it before an answer came)' : typeof t.body === 'string' && t.body ? t.body : '(answered with no text)',
+					answeredBy: by === 'human' ? null : by,
+					at: typeof t.created_at === 'string' ? t.created_at : ''
+				};
+			});
+			const local = this.questions.filter((q) => !rows.some((x) => x.id === q.id));
+			this.questions = [...local, ...rows].sort((a, b) => num(b.id) - num(a.id)).slice(0, 20);
+		} catch {
+			// The questions asked here stay listed.
+		}
+	}
+
+	/** Re-reads a question; once it is answered, says so in a toast. */
+	async checkQuestion(id: string): Promise<void> {
+		try {
+			const r = await api<{ answered: boolean; answer: string | null; answered_by: string | null }>('GET', `/api/ask/${encodeURIComponent(id)}`);
+			const q = this.questions.find((x) => x.id === id);
+			if (!q || !r.answered || q.answer !== null) return;
+			q.answer = r.answer || '(answered with no text)';
+			q.answeredBy = r.answered_by;
+			this.toast(`${answerer(q)} answered: ${q.answer.slice(0, 160)}`, { action: { label: 'Show', run: () => this.showQuestions() } });
+		} catch {
+			// The next event about it tries again.
+		}
+	}
+
+	/** Opens the palette in Ask mode, where the questions and their answers are. */
+	showQuestions(): void {
+		this.paletteText = '? ';
+		this.palette = true;
 	}
 
 	confirm(a: Ask): Promise<Answer> {
@@ -338,6 +527,7 @@ class Suite {
 	private applyTheme(): void {
 		const dark = this.theme === 'system' ? matchMedia('(prefers-color-scheme: dark)').matches : this.theme === 'dark';
 		document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+		this.dark = dark;
 		// The native title bar follows too.
 		getCurrentWindow()
 			.setTheme(this.theme === 'system' ? null : this.theme)
@@ -352,3 +542,11 @@ class Suite {
 }
 
 export const suite = new Suite();
+
+/**
+ * Who answered `q`, as the human should read it: the agent asked, or the one that actually
+ * set it done, named as not the one asked (any agent with brain:write can close a task).
+ */
+export function answerer(q: Pick<Question, 'agent' | 'answeredBy'>): string {
+	return q.answeredBy && q.answeredBy !== q.agent ? `${q.answeredBy} (not ${q.agent}, who was asked)` : q.agent;
+}

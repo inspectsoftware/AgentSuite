@@ -10,6 +10,7 @@
 mod autostart;
 mod claude;
 mod daemon;
+mod folders;
 
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -74,6 +75,8 @@ fn main() -> ExitCode {
             claude_code_disconnect,
             autostart_get,
             autostart_set,
+            check_folder,
+            pick_folder,
         ])
         .run(tauri::generate_context!());
     match app {
@@ -204,4 +207,23 @@ fn autostart_get() -> Res<bool> {
 #[tauri::command]
 fn autostart_set(enabled: bool) -> Res<()> {
     autostart::set(enabled)
+}
+
+/// A folder for `[watcher] folders`, checked: its full path, or why it cannot be watched.
+#[tauri::command]
+async fn check_folder(path: String) -> Res<String> {
+    blocking(move || folders::check(&path, &agentsuite_core::paths::home())).await
+}
+
+/// The shell's folder picker over the app's window; `null` when the human cancels.
+#[tauri::command]
+async fn pick_folder(window: tauri::WebviewWindow) -> Res<Option<String>> {
+    #[cfg(windows)]
+    let owner = window.hwnd().ok().map(|h| h.0 as isize);
+    #[cfg(not(windows))]
+    let owner = {
+        let _ = window;
+        None
+    };
+    blocking(move || folders::pick(owner)).await
 }

@@ -15,8 +15,9 @@ mod mirror;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -49,6 +50,8 @@ impl Default for Options {
 pub struct Watcher {
     tx: Sender<Msg>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    /// Ends a long mirror pass early (see [`Watcher::stop`]).
+    stopping: Arc<AtomicBool>,
 }
 
 enum Msg {
@@ -64,11 +67,13 @@ impl Watcher {
         let (tx, rx) = mpsc::channel();
         let events = tx.clone();
         let home = home.to_path_buf();
+        let stopping = Arc::new(AtomicBool::new(false));
+        let stop = stopping.clone();
         let thread = std::thread::Builder::new()
             .name("agentsuite-watcher".into())
-            .spawn(move || Loop::new(brain, &home, opts, events).run(rx))
+            .spawn(move || Loop::new(brain, &home, opts, events, stop).run(rx))
             .map_err(|e| Error::internal(format!("cannot start the watcher thread: {e}")))?;
-        Ok(Watcher { tx, thread: Mutex::new(Some(thread)) })
+        Ok(Watcher { tx, thread: Mutex::new(Some(thread)), stopping })
     }
 
     /// Writes every note again from the brain (`agentsuited mirror --rebuild` while the daemon
@@ -79,8 +84,10 @@ impl Watcher {
         rx.recv().map_err(|_| Error::internal("the watcher stopped during the rebuild"))?
     }
 
-    /// Stops the thread and waits for it (pending batches are dropped).
+    /// Stops the thread and waits for it (pending batches are dropped). A mirror pass under way
+    /// (a big brain's first start writes every note for minutes) ends at its next 500 notes.
     pub fn stop(&self) {
+        self.stopping.store(true, Ordering::Relaxed);
         let _ = self.tx.send(Msg::Stop);
         if let Some(t) = self.thread.lock().unwrap_or_else(|p| p.into_inner()).take() {
             let _ = t.join();
@@ -137,11 +144,13 @@ const NOTES: usize = 1;
 const CHECK_ROOTS: Duration = Duration::from_secs(5);
 
 impl Loop {
-    fn new(brain: Brain, home: &Path, opts: Options, events: Sender<Msg>) -> Self {
+    fn new(brain: Brain, home: &Path, opts: Options, events: Sender<Msg>, stopping: Arc<AtomicBool>) -> Self {
         let root = |path: PathBuf, kind| Root { path, kind, watch: None, batch: BTreeMap::new(), since: None };
         let mut roots = vec![root(paths::workspaces(home), Kind::Workspaces), root(paths::notes(home), Kind::Notes)];
         roots.extend(opts.folders.into_iter().map(|f| root(f, Kind::Folder)));
-        Self { mirror: Mirror::new(brain.clone(), home), brain, home: home.to_path_buf(), quiet: opts.quiet, events, roots }
+        let mut mirror = Mirror::new(brain.clone(), home);
+        mirror.stopping = stopping;
+        Self { mirror, brain, home: home.to_path_buf(), quiet: opts.quiet, events, roots }
     }
 
     fn run(mut self, rx: mpsc::Receiver<Msg>) {

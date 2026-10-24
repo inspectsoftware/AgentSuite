@@ -1,0 +1,336 @@
+<script lang="ts">
+	import { untrack } from 'svelte';
+	import { api, qs, toProblem, type Approval, type Problem } from '../api';
+	import { wordDiff } from '../diff';
+	import Header from '../components/Header.svelte';
+	import { scopeText } from '../components/Scopes.svelte';
+	import { ago, agentColor, sid, span, stamp } from '../format';
+	import { suite } from '../suite.svelte';
+
+	let tab = $state<'pending' | 'decided'>('pending');
+	let items = $state<Approval[]>([]);
+	let next = $state<string | null>(null);
+	let loading = $state(false);
+	let problem = $state<Problem | null>(null);
+	let notes = $state<Record<string, string>>({});
+	/** Ids being decided: their buttons stay disabled, so one click is one decision. */
+	let busy = $state<Set<string>>(new Set());
+	let seq = 0;
+
+	const KIND: Record<string, string> = { scope: 'Scope request', delete: 'Bulk delete', plugin: 'New plugin', env_network: 'Network environment', terminal: 'Terminal command' };
+
+	async function load(more = false) {
+		const n = ++seq;
+		loading = true;
+		try {
+			const r = await api<{ approvals: Approval[]; next_cursor: string | null }>(
+				'GET',
+				`/api/approvals${qs({ status: tab === 'pending' ? 'pending' : '', limit: 100, cursor: more ? next : null })}`
+			);
+			if (n !== seq) return;
+			const rows = tab === 'pending' ? r.approvals : r.approvals.filter((a) => a.status !== 'pending');
+			items = more ? [...items, ...rows] : rows;
+			next = r.next_cursor;
+			problem = null;
+			if (tab === 'pending' && !more) suite.pending = rows.length;
+		} catch (e) {
+			if (n === seq) problem = toProblem(e);
+		} finally {
+			if (n === seq) loading = false;
+		}
+	}
+
+	async function decide(a: Approval, approve: boolean) {
+		if (busy.has(a.id)) return;
+		busy = new Set([...busy, a.id]);
+		try {
+			const note = notes[a.id]?.trim();
+			await api('POST', `/api/approvals/${encodeURIComponent(a.id)}/${approve ? 'approve' : 'deny'}`, note ? { note } : {});
+			suite.toast(`${approve ? 'Approved' : 'Denied'} ${a.id}: ${a.subject}`);
+			delete notes[a.id];
+		} catch (e) {
+			suite.fail(e);
+		} finally {
+			busy = new Set([...busy].filter((x) => x !== a.id));
+			load();
+			suite.loadCounts();
+		}
+	}
+
+	/** Seconds until it expires (and counts as denied), or null. */
+	const left = (a: Approval) => (a.expires_at ? (new Date(a.expires_at).getTime() - suite.now) / 1000 : null);
+	const str = (v: unknown) => (typeof v === 'string' ? v : v === undefined || v === null ? '' : JSON.stringify(v, null, 2));
+
+	$effect(() => {
+		void tab;
+		if (suite.online) untrack(() => load());
+	});
+
+	$effect(() =>
+		suite.onEventAny((e) => {
+			if (e.type === 'event' && e.event.startsWith('approval.')) load();
+		})
+	);
+</script>
+
+<div class="view">
+	<Header title="Approvals" subtitle="What agents asked to do that needs you first. Unanswered requests expire as denied." />
+
+	<div class="tabs" role="tablist" aria-label="Approvals">
+		<button type="button" role="tab" class="tab" aria-selected={tab === 'pending'} onclick={() => (tab = 'pending')}>Waiting · {suite.pending}</button>
+		<button type="button" role="tab" class="tab" aria-selected={tab === 'decided'} onclick={() => (tab = 'decided')}>Decided</button>
+	</div>
+
+	<div class="list">
+		{#each items as a (a.id)}
+			{@const t = left(a)}
+			<article class="panel card" aria-labelledby="ap-{a.id}">
+				<div class="r1">
+					<span class="kindtag k-{a.kind}">{KIND[a.kind] ?? a.kind}</span>
+					<h2 id="ap-{a.id}" class="subject mono">{a.subject}</h2>
+					<span class="mono faint">{a.id}</span>
+					{#if a.status === 'pending' && t !== null}
+						<span class="exp" class:soon={t < 3600} title="Expires {stamp(a.expires_at)}; then it counts as denied">{t > 0 ? `expires in ${span(t, true)}` : 'expiring'}</span>
+					{:else if a.status !== 'pending'}
+						<span class="st st-{a.status}">{a.status}{a.decided_by ? ` by ${a.decided_by}` : ''} · {ago(a.decided_at ?? a.created_at, suite.now)}</span>
+					{/if}
+				</div>
+				<div class="who">
+					<button type="button" class="link agent" style:color={agentColor(a.agent)} onclick={() => suite.openDrawer({ kind: 'agent', id: a.agent, label: a.agent })}>{a.agent}</button>
+					<span class="muted">asked {ago(a.created_at, suite.now)}{a.session ? ` in ${sid(a.session)}` : ''} · {stamp(a.created_at)}</span>
+				</div>
+				{#if a.reason}<p class="why"><span class="label-caps">Why</span> {a.reason}</p>{/if}
+				{#if a.note}<p class="why"><span class="label-caps">Your note</span> {a.note}</p>{/if}
+
+				<div class="preview">
+					{#if a.kind === 'scope'}
+						<p>{a.preview?.grants ?? scopeText(a.subject)}</p>
+						{#if a.preview?.agent_scopes}<p class="muted small">{a.agent} holds now: <span class="mono">{a.preview.agent_scopes.join(', ') || 'nothing'}</span></p>{/if}
+					{:else if a.kind === 'delete'}
+						{@const list = a.preview?.items ?? (Array.isArray(a.details?.ids) ? (a.details.ids as string[]).map((id) => ({ id, found: true, title: undefined, kind: undefined, forgotten: false })) : [])}
+						{@const n = `${list.length} item${list.length === 1 ? '' : 's'}`}
+						<p class="small muted">
+							{#if a.status === 'pending'}Forgets {n} as you (each can be restored from Forgotten for 30 days):{:else if a.status === 'approved'}Forgot {n} as you (each can be restored from Forgotten for 30 days):{:else}Would have forgotten {n}:{/if}
+						</p>
+						<ul class="items">
+							{#each list as it (it.id)}
+								<li>
+									<span class="mono faint">{it.id}</span>
+									{#if it.kind}<span class="kind {it.kind}">{it.kind}</span>{/if}
+									{#if !it.found}<span class="faint">no longer exists</span>{:else}
+										<button
+											type="button"
+											class="link ellipsis"
+											onclick={() => suite.openDrawer({ kind: it.id.startsWith('e') ? 'entity' : 'memory', id: it.id, label: it.title ?? it.id })}>{it.title ?? it.id}</button
+										>
+										{#if it.forgotten}<span class="faint small">{a.status === 'pending' ? 'already forgotten' : 'forgotten'}</span>{/if}
+									{/if}
+								</li>
+							{/each}
+						</ul>
+					{:else if a.kind === 'plugin'}
+						{#if a.details?.capabilities}<p class="small">Asks for: <span class="mono">{str(a.details.capabilities)}</span></p>{/if}
+						{#if a.details?.source}<pre class="pre">{str(a.details.source)}</pre>{/if}
+					{:else if a.kind === 'terminal'}
+						<pre class="pre">{str(a.details?.command ?? a.subject)}</pre>
+					{:else if a.details && 'before' in a.details && 'after' in a.details}
+						<div class="diff">
+							{#each wordDiff(str(a.details.before), str(a.details.after)) as s, i (i)}<span class={s.op}>{s.text}</span>{/each}
+						</div>
+					{:else if a.details && Object.keys(a.details).length}
+						<pre class="pre">{str(a.details)}</pre>
+					{/if}
+				</div>
+
+				{#if a.status === 'pending'}
+					<div class="decide">
+						<label class="sr-only" for="note-{a.id}">Note for {a.id} (optional)</label>
+						<input id="note-{a.id}" class="input" placeholder="Note for {a.agent} (optional)" maxlength="500" bind:value={notes[a.id]} />
+						<button type="button" class="btn md outline danger-text" disabled={busy.has(a.id)} onclick={() => decide(a, false)}>Deny</button>
+						<button type="button" class="btn md primary" disabled={busy.has(a.id)} onclick={() => decide(a, true)}>
+							{#if busy.has(a.id)}<span class="spin"></span>{/if}Approve
+						</button>
+					</div>
+				{/if}
+			</article>
+		{:else}
+			<div class="empty panel">
+				{#if problem}{problem.offline ? 'Start the daemon to see approvals.' : problem.message}{:else if suite.online === false}Start the daemon to see approvals.{:else if loading}Loading…{:else if tab === 'pending'}Nothing is waiting for you. Agents ask here when they need a scope, want to delete many items, or later, a plugin or a network environment.{:else}No decisions yet.{/if}
+			</div>
+		{/each}
+		{#if next}<button type="button" class="btn md outline more" disabled={loading} onclick={() => load(true)}>Load more</button>{/if}
+	</div>
+</div>
+
+<style>
+	.view {
+		display: flex;
+		flex-direction: column;
+		gap: 16px;
+		height: 100%;
+		min-height: 0;
+		overflow-y: auto;
+		padding-bottom: 16px;
+	}
+
+	.list {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+	}
+
+	.card {
+		padding: 16px 18px;
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+
+	.r1 {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		flex-wrap: wrap;
+	}
+
+	.kindtag {
+		font-size: 11px;
+		font-weight: 600;
+		padding: 2px 8px;
+		border-radius: 9px;
+		background: var(--warning-bg);
+		color: var(--warning);
+		white-space: nowrap;
+	}
+
+	.k-delete,
+	.k-terminal {
+		background: var(--danger-bg);
+		color: var(--danger);
+	}
+
+	.subject {
+		font-size: 14px;
+		font-weight: 600;
+		overflow-wrap: anywhere;
+	}
+
+	.exp {
+		margin-left: auto;
+		font-size: 12px;
+		color: var(--muted);
+	}
+
+	.exp.soon {
+		color: var(--warning);
+	}
+
+	.st {
+		margin-left: auto;
+		font-size: 12px;
+		font-weight: 600;
+	}
+
+	.st-approved {
+		color: var(--running);
+	}
+
+	.st-denied,
+	.st-expired {
+		color: var(--danger);
+	}
+
+	.who {
+		display: flex;
+		align-items: baseline;
+		gap: 8px;
+		flex-wrap: wrap;
+		font-size: 13px;
+	}
+
+	.agent {
+		font-weight: 600;
+		text-decoration: none;
+	}
+
+	.why {
+		font-size: 13px;
+		color: var(--text-2);
+		overflow-wrap: anywhere;
+	}
+
+	.why .label-caps {
+		margin-right: 6px;
+	}
+
+	.preview {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		font-size: 13px;
+		overflow-wrap: anywhere;
+	}
+
+	.preview:empty {
+		display: none;
+	}
+
+	.small {
+		font-size: 12px;
+	}
+
+	.items {
+		list-style: none;
+		margin: 0;
+		padding: 8px 10px;
+		background: var(--raised);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		max-height: 240px;
+		overflow-y: auto;
+	}
+
+	.items li {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
+	}
+
+	.diff {
+		white-space: pre-wrap;
+		background: var(--ground);
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		padding: 10px;
+	}
+
+	.add {
+		background: color-mix(in srgb, var(--running) 22%, transparent);
+	}
+
+	.del {
+		background: color-mix(in srgb, var(--danger) 22%, transparent);
+		text-decoration: line-through;
+	}
+
+	.decide {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		border-top: 1px solid var(--border-soft);
+		padding-top: 12px;
+	}
+
+	.decide .input {
+		flex: 1;
+		height: 34px;
+	}
+
+	.more {
+		align-self: center;
+	}
+</style>

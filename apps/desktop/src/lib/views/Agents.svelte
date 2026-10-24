@@ -85,9 +85,10 @@
 										<ul>{#each nextText(s.next) as n, i (i)}<li>{n}</li>{/each}</ul>
 									</div>
 								{/if}
-								{#if !s.ended_at}
-									<div class="wide acts"><button type="button" class="btn sm danger-text" onclick={() => suite.endSession(s)}>End session</button></div>
-								{/if}
+								<div class="wide acts">
+									<button type="button" class="btn sm outline" onclick={() => suite.openDrawer({ kind: 'agent', id: s.agent, label: s.agent })}>Open {s.agent}</button>
+									{#if !s.ended_at}<button type="button" class="btn sm danger-text" onclick={() => suite.endSession(s)}>End session</button>{/if}
+								</div>
 							</div>
 						{/if}
 					</div>

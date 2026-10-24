@@ -23,7 +23,7 @@
 			type="button"
 			class="nav"
 			aria-current={suite.view === v.id ? 'page' : undefined}
-			title="{v.label} (Ctrl+{i + 1})"
+			title="{v.label} (Ctrl+{(i + 1) % 10})"
 			onclick={() => (suite.view = v.id)}
 		>
 			<Icon name={v.id} size={18} />
@@ -33,6 +33,12 @@
 			{/if}
 			{#if v.id === 'agents' && suite.sessions.length}
 				<span class="badge end" aria-label="{suite.sessions.length} connected">{suite.sessions.length}</span>
+			{/if}
+			{#if v.id === 'approvals' && suite.pending}
+				<span class="badge end ask" aria-label="{suite.pending} waiting for you">{suite.pending}</span>
+			{/if}
+			{#if v.id === 'inbox' && suite.inbox}
+				<span class="badge end" aria-label="{suite.inbox} items">{suite.inbox}</span>
 			{/if}
 		</button>
 	{/each}
@@ -84,8 +90,8 @@
 		display: flex;
 		align-items: center;
 		gap: 10px;
-		min-height: 44px;
-		padding: 10px 12px;
+		min-height: 40px;
+		padding: 8px 12px;
 		border-radius: 8px;
 		border: 0;
 		background: transparent;
@@ -120,6 +126,12 @@
 
 	.nav[aria-current='page'] .badge {
 		background: var(--raised);
+	}
+
+	.badge.ask {
+		background: var(--warning-bg);
+		color: var(--warning);
+		font-weight: 600;
 	}
 
 	.daemon {

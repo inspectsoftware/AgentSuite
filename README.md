@@ -4,12 +4,14 @@ A local, persistent shared brain for every AI on your computer. Claude, a local 
 other MCP client connects, gets a short briefing in one call, and leaves what it learned for the
 next one.
 
-Status: **Phase 2 of 5**. Phase 1 is the brain core (memories, entities, links, hybrid search,
+Status: **Phase 3 of 5**. Phase 1 is the brain core (memories, entities, links, hybrid search,
 timeline, sessions, MCP over HTTP and stdio) with the Windows desktop app and its installer.
 Phase 2 adds shared project workspaces (files), a task board with claims, agent tokens and API
 keys with scopes the human approves, the REST API `/v1`, a watcher that tells agents what changed
-on disk, and a Markdown mirror of the brain you can open in Obsidian. The app's views for these,
-plugins and connectors come in later phases; see [AGENTSUITE.md](AGENTSUITE.md).
+on disk, and a Markdown mirror of the brain you can open in Obsidian. Phase 3 completes the app:
+a brain map, drawers with version diffs, approvals, the task board, files, the inbox, and a
+command palette that can ask an agent a question. Plugins, environments and connectors come in
+later phases; see [AGENTSUITE.md](AGENTSUITE.md).
 
 ## The desktop app
 
@@ -24,17 +26,41 @@ AgentSuite (`AgentSuite.exe`) shows what your agents do with the brain, as they 
   agent or writes, or pause the stream.
 - **Memories**: hybrid search, kinds, flagged and forgotten; each memory with its history and
   links; edit, pin, forget, restore, revert to an older version, or write a new one.
+- **Brain map**: every entity, and with a switch every memory, as a graph (WebGL, smooth at
+  50,000 nodes) with links between them; filter by kind, agent, dates or a project's
+  neighbourhood, search to highlight, focus on one node. It stays live while agents write.
+- **Tasks**: the board by status and project, with assignee, claim and lease countdown,
+  priority and dependencies; create, edit, reassign, cancel (with Undo) or release a stale claim.
+- **Files**: each project's workspace as a tree, with a preview, versions with a diff and restore.
+- **Approvals**: what agents ask of you (a scope, a bulk forget) with who, why, a preview of
+  what it allows or forgets and the time left; approve or deny with a note the agent reads.
+- **Inbox**: what the watcher saw (files changed in a workspace, new downloads, edited notes).
 - **Timeline** of everything that happened, **Agents** (open and recent sessions) and
-  **Settings** (connect Claude Desktop and Claude Code, sync repo, export and import,
-  snapshots and restore, engine and limits, start with Windows, theme).
+  **Settings** (connect Claude Desktop and Claude Code, agents and keys with their scopes,
+  watched folders, sync repo, export and import, snapshots and restore, engine and limits,
+  start with Windows, theme).
+- A **drawer** opens over any view for an entity, an agent or a memory: its memories, files,
+  tasks, links and every version with a word diff and one-click restore; an agent's scopes,
+  keys and sessions.
 - A **terminal** at the bottom runs `agentsuited` commands (`status`, `export`, `import`,
   `sync`, `restore`, `stop`, `--help`) and shows the daemon log.
 
 ![Memories: search, kinds, a memory with its details and history](docs/screenshots/memories.png)
 
-When the daemon is not running, every view says so and offers **Start daemon**. Ctrl+K searches
-memories, Ctrl+1–5 switch views, Ctrl+` opens the terminal. The app never holds the daemon's
-token in the page: its Rust side makes every call. Contract and details:
+![Brain map: entities and their links, coloured by kind](docs/screenshots/map.png)
+
+![Approvals: a scope request with its preview, and a note for the agent](docs/screenshots/approvals.png)
+
+**Ctrl+K** opens the command palette over everything: memories, entities, agents, tasks, files,
+approvals and actions (`>` actions, `@` agents, `#` entities). `?` asks a connected agent a
+question: it becomes a task for that agent, its next reply and briefing carry it, and the answer
+shows in the palette and as a toast.
+
+![The command palette](docs/screenshots/palette.png)
+
+When the daemon is not running, every view says so and offers **Start daemon**. Ctrl+1–9 and
+Ctrl+0 switch views, Ctrl+` opens the terminal, Esc closes a drawer. The app never holds the
+daemon's token in the page: its Rust side makes every call. Contract and details:
 [docs/DESKTOP.md](docs/DESKTOP.md).
 
 ## Install on Windows
@@ -239,7 +265,8 @@ curl -s -X POST -H "Authorization: Bearer $T" http://127.0.0.1:7878/api/approval
 
 Approving grants the scope (the agent's retry works), and the decision shows in every agent's
 next briefing. A forget beyond an agent's budget (5 items per hour) is filed the same way
-(`delete`); approving it forgets the items. The app's Approvals view comes in Phase 3.
+(`delete`); approving it forgets the items. The app's Approvals view does the same, with a note
+the agent's next briefing shows (`POST .../approve {"note":"..."}` here).
 
 ## Files, tasks and the inbox
 
@@ -256,7 +283,8 @@ task leases it to the agent's session (30 min by default, renewable); while it i
 agents can only flag it `blocked` with a note. Leases end on release, when the task is done, and
 when the session ends (an agent whose client restarted takes its own back with `takeover`).
 `session_end`'s next steps become open tasks and its `done` list closes finished ones, and each
-briefing lists the open tasks for the agent and its project.
+briefing lists the open tasks for the agent and its project. What you change on a task in the
+app stands for a minute: an agent's change in that minute is refused until it has read yours.
 
 The inbox collects what changed while agents were away: files you edit in a workspace
 (re-indexed for `files_search`), new files in folders you list under `[watcher] folders` (e.g.

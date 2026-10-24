@@ -543,9 +543,9 @@ pub(crate) fn skipped_dir(name: &str) -> bool {
 }
 
 /// Entries under `base` (whose root-relative path is `prefix`), sorted by path: one level, or
-/// every file below with `recursive` (but not in [`skipped_dir`]s). Links are listed, never
-/// followed. `true` when the walk stopped after `max` entries.
-fn walk(base: &Path, prefix: &str, recursive: bool, max: usize) -> (Vec<Entry>, bool) {
+/// every file below with `recursive` (but not in [`skipped_dir`]s; their folders too with
+/// `dirs`). Links are listed, never followed. `true` when the walk stopped after `max` entries.
+fn walk(base: &Path, prefix: &str, recursive: bool, dirs_too: bool, max: usize) -> (Vec<Entry>, bool) {
     let mut out = Vec::new();
     let mut dirs = vec![(base.to_path_buf(), prefix.to_string())];
     let mut seen = 0;
@@ -569,6 +569,9 @@ fn walk(base: &Path, prefix: &str, recursive: bool, max: usize) -> (Vec<Entry>, 
             let kind = if ft.is_symlink() { "link" } else if ft.is_dir() { "dir" } else { "file" };
             if recursive && kind == "dir" {
                 if !skip {
+                    if dirs_too {
+                        out.push(Entry { path: path.clone(), kind, size: 0, modified: mtime(&meta) });
+                    }
                     dirs.push((e.path(), path));
                 }
                 continue;
@@ -602,7 +605,7 @@ pub(crate) fn list(r: List, ws: Workspace) -> Result<(Reply, String)> {
         return Err(Error::not_found(format!("no folder '{prefix}' in workspace '{}'", ws.slug))
             .fix(format!(r#"files_list({{"project":"{}"}}) lists the root"#, ws.slug)));
     }
-    let (mut entries, cut) = walk(&base, &prefix, glob.is_some(), WALK_MAX);
+    let (mut entries, cut) = walk(&base, &prefix, glob.is_some(), false, WALK_MAX);
     if let Some(g) = &glob {
         let skip = if prefix.is_empty() { 0 } else { prefix.len() + 1 };
         entries.retain(|e| g.matches(&e.path[skip..]));
@@ -728,7 +731,7 @@ fn best_line(content: &str, marked: &str) -> Option<(usize, String, usize, Strin
 /// workspace was too big to walk whole.
 fn sync_index(b: &Brain, ws: &Workspace) -> Result<bool> {
     let root = fs::canonicalize(&ws.root)?;
-    let (files, cut) = walk(&root, "", true, WALK_MAX);
+    let (files, cut) = walk(&root, "", true, false, WALK_MAX);
     let known: Vec<(String, i64, String)> = b.0.store.read(|c| {
         let mut st = c.prepare_cached("SELECT path, size, mtime FROM files_index WHERE project = ?1").map_err(db_err)?;
         st.query_map([&ws.slug], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)
@@ -825,7 +828,7 @@ pub struct WorkspaceFile {
 pub fn workspace_files(home: &Path) -> (Vec<WorkspaceFile>, Vec<WorkspaceFile>) {
     let (mut carried, mut left) = (Vec::new(), Vec::new());
     for project in workspace_dirs(home) {
-        for e in walk(&paths::workspaces(home).join(&project), "", true, usize::MAX).0 {
+        for e in walk(&paths::workspaces(home).join(&project), "", true, false, usize::MAX).0 {
             let f = WorkspaceFile { project: project.clone(), path: e.path, size: e.size };
             if f.size <= FILE_MAX && clean_path(&f.path, "").is_ok_and(|p| p == f.path) { carried.push(f) } else { left.push(f) }
         }
@@ -912,7 +915,7 @@ pub fn reindex_workspaces(store: &Store, home: &Path) -> Result<usize> {
     let mut n = 0;
     for project in workspace_dirs(home) {
         let root = paths::workspaces(home).join(&project);
-        let (entries, _) = walk(&root, "", true, usize::MAX);
+        let (entries, _) = walk(&root, "", true, false, usize::MAX);
         let snaps = entries.into_iter().filter(|e| e.size <= FILE_MAX && clean_path(&e.path, "").is_ok()).filter_map(|e| Snapshot::take(&root, &e.path));
         n += index_all(store, &project, &root, snaps)?.len();
     }
@@ -970,6 +973,232 @@ fn glob_match(p: &[char], s: &[char]) -> bool {
         }
     }
     m[0]
+}
+
+
+/// Query of `GET /api/files`.
+#[derive(Debug, Default, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileQuery {
+    /// Part of a file path: the matching files of every workspace instead of the workspaces.
+    pub query: Option<String>,
+    /// With `query`: 1-200, default 50.
+    pub limit: Option<u32>,
+}
+
+/// Query of `GET /api/files/{project}/{*path}`.
+#[derive(Debug, Default, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileVersion {
+    /// A kept older version instead of the file now.
+    pub version: Option<i64>,
+}
+
+/// Most bytes of one file the human's API returns (the app previews; the file may be 10 MB).
+const PREVIEW_MAX: usize = 2 * 1024 * 1024;
+
+/// The human's side of a workspace: a project id, name or slug, as the app's routes name it.
+fn human_workspace(b: &Brain, project: &str, write: bool) -> Result<Workspace> {
+    let tool = if write { "files_write" } else { "files_list" };
+    workspace(b, &Ctx::default(), Some(project), tool).map_err(|e| e.fix("GET /api/files lists the workspaces"))
+}
+
+/// A path the app sent, checked like an agent's.
+fn human_path(p: &str) -> Result<String> {
+    clean_path(p, "").map_err(|e| e.fix("pick the file from GET /api/files/{project}"))
+}
+
+/// `{text}` (UTF-8 without NUL) or `{base64}`, cut at [`PREVIEW_MAX`] bytes (`truncated`).
+fn preview(mut out: Value, bytes: &[u8]) -> Value {
+    let cut = bytes.len() > PREVIEW_MAX;
+    let mut page = &bytes[..bytes.len().min(PREVIEW_MAX)];
+    out["is_text"] = is_text(bytes).into();
+    if is_text(bytes) {
+        // Back to a char boundary.
+        while std::str::from_utf8(page).is_err() {
+            page = &page[..page.len() - 1];
+        }
+        out["text"] = std::str::from_utf8(page).unwrap_or_default().into();
+    } else {
+        out["base64"] = BASE64_STANDARD.encode(page).into();
+    }
+    out["truncated"] = cut.into();
+    out
+}
+
+impl Brain {
+    /// Without `query`: `{workspaces: [{project, entity: {id, name} | null, root, files,
+    /// bytes}]}`, every workspace folder (counts from the index, which the watcher keeps
+    /// current). With it: `{files: [{project, path, size}]}`, indexed files whose path holds it.
+    pub fn workspaces(&self, q: FileQuery) -> Result<Value> {
+        if let Some(query) = q.query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let limit = crate::human::limit(q.limit, 50, 200);
+            let like = crate::human::like_pattern(query);
+            let files = self.0.store.read(|c| {
+                let mut st = c
+                    .prepare_cached("SELECT project, path, size FROM files_index WHERE path LIKE ?1 ESCAPE '\\' ORDER BY project, path LIMIT ?2")
+                    .map_err(db_err)?;
+                let rows = st.query_map(params![like, limit], |r| {
+                    Ok(json!({"project": r.get::<_, String>(0)?, "path": r.get::<_, String>(1)?, "size": r.get::<_, i64>(2)?}))
+                });
+                rows.and_then(|r| r.collect::<rusqlite::Result<Vec<_>>>()).map_err(db_err)
+            })?;
+            return Ok(json!({"files": files}));
+        }
+        let dirs = workspace_dirs(&self.0.home);
+        let out = self.0.store.read(|c| {
+            let mut st = c.prepare_cached("SELECT project, count(*), coalesce(sum(size), 0) FROM files_index GROUP BY project").map_err(db_err)?;
+            let counts: HashMap<String, (i64, i64)> =
+                st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))).and_then(|r| r.collect()).map_err(db_err)?;
+            let mut st = c.prepare_cached("SELECT id, name FROM entities WHERE kind = 'project' AND deleted_at IS NULL ORDER BY id DESC").map_err(db_err)?;
+            let projects: HashMap<String, (i64, String)> = st
+                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                .and_then(|r| r.collect::<rusqlite::Result<Vec<_>>>())
+                .map_err(db_err)?
+                .into_iter()
+                .map(|(id, name)| (slug(&name), (id, name)))
+                .collect();
+            Ok(dirs
+                .iter()
+                .map(|d| {
+                    let (files, bytes) = counts.get(d).copied().unwrap_or_default();
+                    let entity = projects.get(d).map_or(Value::Null, |(id, name)| json!({"id": format!("e{id}"), "name": name}));
+                    json!({"project": d, "entity": entity, "root": paths::workspaces(&self.0.home).join(d), "files": files, "bytes": bytes})
+                })
+                .collect::<Vec<_>>())
+        })?;
+        Ok(json!({"workspaces": out}))
+    }
+
+    /// One workspace as a tree: `{project, entity, root, entries: [{path, kind: file | dir |
+    /// link, size?, modified}], truncated}`, sorted by path, every level (hidden folders and
+    /// `node_modules` skipped, links listed but not followed, at most 10,000 entries). A project
+    /// with no folder yet has no entries.
+    pub fn workspace_tree(&self, project: &str) -> Result<Value> {
+        let ws = human_workspace(self, project, false)?;
+        let entity = match ws.entity {
+            Some(id) => self.0.store.read(|c| util::resolve_entity(c, &format!("e{id}"))).map(|(id, name)| json!({"id": format!("e{id}"), "name": name}))?,
+            None => Value::Null,
+        };
+        let (entries, cut) = if ws.root.is_dir() { walk(&fs::canonicalize(&ws.root)?, "", true, true, WALK_MAX) } else { (Vec::new(), false) };
+        let entries: Vec<Value> = entries
+            .into_iter()
+            .map(|e| {
+                let mut o = json!({"path": e.path, "kind": e.kind, "modified": e.modified});
+                if e.kind == "file" {
+                    o["size"] = e.size.into();
+                }
+                o
+            })
+            .collect();
+        Ok(json!({"project": ws.slug, "entity": entity, "root": ws.root, "entries": entries, "truncated": cut}))
+    }
+
+    /// One workspace file for the app's preview: `{project, path, size, etag, modified, version,
+    /// is_text, text | base64, truncated, versions: [{version, size, sha256, replaced_by,
+    /// replaced_at}]}` (newest first; `version` is the number the content now carries). With
+    /// `version`: that kept version instead (`modified` absent; `replaced_by`, `replaced_at`).
+    /// Raw content (the app renders it as text); at most 2 MB of it.
+    pub fn workspace_file(&self, project: &str, path: &str, q: FileVersion) -> Result<Value> {
+        let ws = human_workspace(self, project, false)?;
+        let rel = human_path(path)?;
+        let rel = if ws.root.is_dir() { locate(&ws.root, &rel)?.1 } else { rel };
+        let versions: Vec<Value> = self.0.store.read(|c| {
+            let mut st = c
+                .prepare_cached(
+                    "SELECT version, length(content), sha256, changed_by, changed_at FROM file_versions
+                     WHERE project = ?1 AND path = ?2 ORDER BY version DESC",
+                )
+                .map_err(db_err)?;
+            let rows = st.query_map(params![ws.slug, rel], |r| {
+                Ok(json!({
+                    "version": r.get::<_, i64>(0)?,
+                    "size": r.get::<_, i64>(1)?,
+                    "sha256": r.get::<_, String>(2)?,
+                    "replaced_by": r.get::<_, String>(3)?,
+                    "replaced_at": r.get::<_, String>(4)?,
+                }))
+            });
+            rows.and_then(|r| r.collect::<rusqlite::Result<Vec<_>>>()).map_err(db_err)
+        })?;
+        let current = versions.first().and_then(|v| v["version"].as_i64()).unwrap_or(0) + 1;
+        let head = json!({"project": ws.slug, "path": rel});
+        let mut out = if let Some(v) = q.version {
+            let row: Option<(Vec<u8>, String, String)> = self.0.store.read(|c| {
+                c.query_row(
+                    "SELECT content, changed_by, changed_at FROM file_versions WHERE project = ?1 AND path = ?2 AND version = ?3",
+                    params![ws.slug, rel, v],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(db_err)
+            })?;
+            let Some((content, by, at)) = row else {
+                return Err(Error::not_found(format!("'{rel}' has no kept version {v}")).fix("pick a version from this file's versions list"));
+            };
+            let mut o = preview(head, &content);
+            o["size"] = content.len().into();
+            o["etag"] = sha256_hex(&content).into();
+            o["version"] = v.into();
+            o["replaced_by"] = by.into();
+            o["replaced_at"] = at.into();
+            o
+        } else {
+            let missing = || {
+                let fix = if versions.is_empty() { "reload the tree" } else { "this file is gone; read a kept version with ?version=N, or restore one" };
+                Error::not_found(format!("no file '{rel}' in workspace '{}'", ws.slug)).fix(fix)
+            };
+            let full = ws.root.join(&rel);
+            let meta = fs::metadata(&full).ok().filter(|m| m.is_file()).ok_or_else(missing)?;
+            if meta.len() > FILE_MAX {
+                return Err(Error::invalid(format!("'{rel}' is {} bytes; the preview reads files up to 10 MB", meta.len())).fix("open the folder instead"));
+            }
+            let bytes = fs::read(&full).map_err(io_err("read", &rel))?;
+            let mut o = preview(head, &bytes);
+            o["size"] = bytes.len().into();
+            o["etag"] = sha256_hex(&bytes).into();
+            o["modified"] = mtime(&meta).into();
+            o["version"] = current.into();
+            o
+        };
+        out["versions"] = versions.into();
+        Ok(out)
+    }
+
+    /// Writes kept version `version` of a workspace file back as its content, as the human (the
+    /// content it replaces is kept as a version in turn; `file.written` by `human`): `{path,
+    /// etag, size, version}`. A file deleted meanwhile is created again.
+    pub fn human_restore_file(&self, project: &str, path: &str, version: i64) -> Result<Value> {
+        let args = json!({"project": project, "path": path, "version": version});
+        self.human("api.file.restore", args, |_| {
+            let ws = human_workspace(self, project, true)?;
+            let rel = human_path(path)?;
+            let rel = if ws.root.is_dir() { locate(&ws.root, &rel)?.1 } else { rel };
+            let old: Option<Vec<u8>> = self.0.store.read(|c| {
+                c.query_row("SELECT content FROM file_versions WHERE project = ?1 AND path = ?2 AND version = ?3", params![ws.slug, rel, version], |r| r.get(0))
+                    .optional()
+                    .map_err(db_err)
+            })?;
+            let Some(old) = old else {
+                return Err(Error::not_found(format!("'{rel}' has no kept version {version}")).fix(format!("pick a version from GET /api/files/{}/{rel}", ws.slug)));
+            };
+            let current = fs::read(ws.root.join(&rel)).ok();
+            let w = Write {
+                path: rel,
+                text: None,
+                base64: Some(BASE64_STANDARD.encode(&old)),
+                project: None,
+                mode: Some(if current.is_some() { Mode::Overwrite } else { Mode::Create }),
+                if_match: current.as_deref().map(sha256_hex),
+            };
+            let mut ctx = Ctx { agent_id: Some(agentsuite_core::HUMAN.into()), ..Ctx::default() };
+            ctx.allow_large_writes();
+            match write(self, &ctx, w, ws)?.0 {
+                Reply::Json(v) => Ok(v),
+                Reply::Text(t) => Ok(Value::String(t)),
+            }
+        })
+    }
 }
 
 #[cfg(test)]

@@ -18,6 +18,7 @@
 	import { tick, untrack } from 'svelte';
 	import { api, qs, toProblem, type MemoryItem, type Problem, type Ref } from '../api';
 	import Dialog from '../components/Dialog.svelte';
+	import History from '../components/History.svelte';
 	import Icon from '../components/Icon.svelte';
 	import { ago, count, sid, stamp } from '../format';
 	import { arrowNav } from '../keys';
@@ -418,7 +419,12 @@
 						<div>
 							<dt>Entity</dt>
 							<dd>
-								{#if m.entity}<button type="button" class="link" onclick={() => setFilter(() => (entity = m.entity))}>{m.entity.name ?? m.entity.id}</button>{:else}none{/if}
+								{#if m.entity}
+									<button type="button" class="link" title="Open {m.entity.name ?? m.entity.id}" onclick={() => m.entity && suite.openDrawer({ kind: 'entity', id: m.entity.id, label: m.entity.name ?? undefined })}
+										>{m.entity.name ?? m.entity.id}</button
+									>
+									<button type="button" class="link small" onclick={() => setFilter(() => (entity = m.entity))}>its memories</button>
+								{:else}none{/if}
 							</dd>
 						</div>
 						<div><dt>Importance</dt><dd>{m.importance} of 5</dd></div>
@@ -427,27 +433,12 @@
 						<div><dt>Updated</dt><dd>{stamp(m.updated_at)}{m.updated_by ? ` by ${m.updated_by}` : ''}</dd></div>
 					</dl>
 				{:else if tab === 'history'}
-					<div class="hist">
-						<div class="hrow current">
-							<span class="mono muted v">v{m.version}</span>
-							<div class="hw"><span>Current version</span><span class="muted small">{m.updated_by ?? m.created_by} · {stamp(m.updated_at)}</span></div>
-						</div>
-						{#each m.history as h (h.version)}
-							<div class="hrow">
-								<span class="mono muted v">v{h.version}</span>
-								<div class="hw">
-									<span class="ellipsis">{h.reason ?? (typeof h.data?.title === 'string' ? h.data.title : 'Earlier version')}</span>
-									<span class="muted small">replaced by {h.changed_by} · {stamp(h.changed_at)}</span>
-								</div>
-								<button
-									type="button"
-									class="btn sm outline"
-									title="Write this version's content as a new version"
-									onclick={() => act('POST', `${path(m.id)}/revert`, { version: h.version }, `Restored v${h.version} of ${m.id} as a new version`)}>Restore</button
-								>
-							</div>
-						{/each}
-					</div>
+					<History
+						current={{ version: m.version, by: m.updated_by ?? m.created_by, at: m.updated_at, data: { title: m.title, text: m.text, kind: m.kind, tags: m.tags, importance: m.importance, pinned: m.pinned } }}
+						history={m.history}
+						fields={['title', 'text', 'kind', 'tags', 'importance', 'pinned']}
+						restore={(v) => act('POST', `${path(m.id)}/revert`, { version: v }, `Restored v${v} of ${m.id} as a new version`)}
+					/>
 				{:else}
 					<div class="links">
 						{#each m.links as l (l.id)}
@@ -457,7 +448,7 @@
 								{#if l.other.startsWith('m')}
 									<button type="button" class="link ellipsis" onclick={() => select(l.other)}>{l.other} {l.other_title ?? ''}</button>
 								{:else if l.other.startsWith('e')}
-									<button type="button" class="link ellipsis" onclick={() => setFilter(() => (entity = { id: l.other, name: l.other_title }))}>{l.other} {l.other_title ?? ''}</button>
+									<button type="button" class="link ellipsis" onclick={() => suite.openDrawer({ kind: 'entity', id: l.other, label: l.other_title ?? undefined })}>{l.other} {l.other_title ?? ''}</button>
 								{:else}
 									<span class="ellipsis">{l.other} {l.other_title ?? ''}</span>
 								{/if}
@@ -826,34 +817,10 @@
 		min-width: 0;
 	}
 
-	.hist,
 	.links {
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
-	}
-
-	.hrow {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-		background: var(--raised);
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		padding: 10px 12px;
-	}
-
-	.hrow .v {
-		flex: 0 0 28px;
-		font-size: 12px;
-	}
-
-	.hw {
-		display: flex;
-		flex-direction: column;
-		min-width: 0;
-		flex: 1;
-		font-size: 13px;
 	}
 
 	.lrow {

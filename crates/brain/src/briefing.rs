@@ -1,6 +1,6 @@
 //! Read-only Markdown views: the session briefing, resources and prompts.
 
-use agentsuite_core::{Error, ItemId, Result, truncate, untrusted};
+use agentsuite_core::{Error, ItemId, Result, local_short, truncate, untrusted};
 use agentsuite_store::{db_err, rusqlite};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
@@ -23,6 +23,11 @@ const HOW_TO: &str = "\n## How to use
 impl Brain {
     /// The compact Markdown briefing `session_start` returns (also `agentsuite://briefing`).
     pub fn briefing(&self, ctx: &Ctx) -> Result<String> {
+        self.brief(ctx).map(|(text, _)| text)
+    }
+
+    /// [`Brain::briefing`] and the ids of the human's questions it showed (`k12` as 12).
+    pub(crate) fn brief(&self, ctx: &Ctx) -> Result<(String, Vec<i64>)> {
         let mode = match self.0.embed.keyword_reason() {
             None => "Search: hybrid (keyword + semantic).\n".to_string(),
             Some(r) => format!("Search: keyword-only ({r}).\n"),
@@ -33,25 +38,34 @@ impl Brain {
         };
         // What follows is brain content: a key made for files alone must not read it here.
         if ctx.session_id.is_some() && !ctx.scopes.iter().any(|s| s == "brain:read") {
-            return Ok(format!(
+            return Ok((format!(
                 "{head}The rest of the briefing (core profile, projects, recent activity, open tasks, inbox) needs scope brain:read, \
                  which this agent has not been granted. The tools your scopes allow work as usual; suite_help({{}}) explains them.\n"
-            ));
+            ), Vec::new()));
         }
-        let (out, newest) = self.0.store.read(|c| {
+        let (out, newest, told) = self.0.store.read(|c| {
             let mut out = head;
             out += &mode;
-            core(c, &mut out, 1400)?;
-            let listed = match ctx.project_id {
-                Some(p) => project(c, &mut out, p, 900)?,
+            let before = out.len();
+            let told = match ctx.agent_id.as_deref() {
+                Some(agent) => asks(c, &mut out, agent, 700)?,
                 None => Vec::new(),
             };
+            let asked = out.len() - before;
+            let mut listed = core(c, &mut out, 1400)?;
+            if let Some(p) = ctx.project_id {
+                let more = project(c, &mut out, p, &listed, 900)?;
+                listed.extend(more);
+            }
             active_projects(c, &mut out, ctx.project_id, 600)?;
-            recent(c, &mut out, ctx.session_id, &listed, 1000)?;
+            // The questions' room comes out of the news, so the sections stay within the cap.
+            recent(c, &mut out, ctx.session_id, &listed, 1000usize.saturating_sub(asked))?;
             open_tasks(c, &mut out, ctx.agent_id.as_deref(), ctx.project_id, false, 800)?;
-            let newest = inbox(c, &mut out, ctx.agent_id.as_deref(), 500)?;
+            // Last before How to use, in what is left: cap() never cuts an item it marks seen.
+            let room = BRIEFING_MAX.saturating_sub(out.len() + HOW_TO.len());
+            let newest = inbox(c, &mut out, ctx.agent_id.as_deref(), room.min(500))?;
             out += HOW_TO;
-            Ok((cap(out, BRIEFING_MAX), newest))
+            Ok((cap(out, BRIEFING_MAX), newest, told))
         })?;
         if let (Some(agent), Some(newest)) = (ctx.agent_id.as_deref(), newest) {
             let res = self.write(|tx| {
@@ -68,7 +82,7 @@ impl Brain {
                 tracing::warn!("inbox_seen for {agent}: {e}");
             }
         }
-        Ok(out)
+        Ok((out, told))
     }
 
     /// Reads `agentsuite://briefing`, `agentsuite://profile`, `agentsuite://project/{id}` or
@@ -226,8 +240,10 @@ fn lines(c: &Connection, sql: &str, args: impl rusqlite::Params, mut f: impl FnM
     Ok((rows, total))
 }
 
-/// Core layer: profile/preference/focus or pinned, never untrusted or flagged.
-fn core(c: &Connection, out: &mut String, budget: usize) -> Result<()> {
+/// Core layer: profile/preference/focus or pinned, never untrusted or flagged. Returns the ids
+/// (`m7`) of the memories it showed.
+fn core(c: &Connection, out: &mut String, budget: usize) -> Result<Vec<String>> {
+    let mut ids = Vec::new();
     let (lines, total) = lines(
         c,
         "SELECT id, kind, text, count(*) OVER () AS total FROM memories
@@ -235,19 +251,25 @@ fn core(c: &Connection, out: &mut String, budget: usize) -> Result<()> {
            AND (kind IN ('profile', 'preference', 'focus') OR pinned = 1)
          ORDER BY pinned DESC, importance DESC, updated_at DESC LIMIT 40",
         [],
-        |r| Ok(format!("- [{}] {} (m{})", r.get::<_, String>(1)?, line(&r.get::<_, String>(2)?, 240), r.get::<_, i64>(0)?)),
+        |r| {
+            let m = format!("m{}", r.get::<_, i64>(0)?);
+            let l = format!("- [{}] {} ({m})", r.get::<_, String>(1)?, line(&r.get::<_, String>(2)?, 240));
+            ids.push(m);
+            Ok(l)
+        },
     )?;
     if lines.is_empty() {
         out.push_str("\n## Core\n- (empty) Save who the user is and how they like to work: brain_remember({\"text\":\"...\",\"kind\":\"profile\"})\n");
-        return Ok(());
+        return Ok(ids);
     }
-    section(out, "Core", &lines, total, budget, r#"brain_search({"query":"...","kinds":["profile","preference","focus"]})"#);
-    Ok(())
+    let shown = section(out, "Core", &lines, total, budget, r#"brain_search({"query":"...","kinds":["profile","preference","focus"]})"#);
+    ids.truncate(shown);
+    Ok(ids)
 }
 
-/// The focused project's status, summary and top memories. Returns the ids (`m7`) of the
-/// memories it showed.
-fn project(c: &Connection, out: &mut String, id: i64, budget: usize) -> Result<Vec<String>> {
+/// The focused project's status, summary and top memories, leaving out the memories Core
+/// already showed (`shown`), so its budget goes to the others. Returns the ids (`m7`) it showed.
+fn project(c: &Connection, out: &mut String, id: i64, shown: &[String], budget: usize) -> Result<Vec<String>> {
     let row: Option<(String, String, Option<String>)> = c
         .query_row("SELECT name, summary, status FROM entities WHERE id = ?1 AND deleted_at IS NULL", [id], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -260,8 +282,9 @@ fn project(c: &Connection, out: &mut String, id: i64, budget: usize) -> Result<V
         c,
         "SELECT id, kind, title, count(*) OVER () AS total FROM memories
          WHERE entity_id = ?1 AND deleted_at IS NULL AND source <> 'untrusted' AND review IS NULL AND kind <> 'digest'
+           AND 'm' || id NOT IN (SELECT value FROM json_each(?2))
          ORDER BY importance DESC, updated_at DESC LIMIT 12",
-        [id],
+        params![id, serde_json::to_string(shown)?],
         |r| {
             let m = format!("m{}", r.get::<_, i64>(0)?);
             let l = format!("- {m} {} ({})", line(&r.get::<_, String>(2)?, 100), r.get::<_, String>(1)?);
@@ -308,18 +331,19 @@ fn active_projects(c: &Connection, out: &mut String, current: Option<i64>, budge
     Ok(())
 }
 
+/// `- 10-23 13:00 +03 codex: <summary>`: local time with its offset, as on the human's clock.
 fn event_line(ts: &str, agent: Option<String>, summary: &str) -> String {
-    let when = ts.get(5..16).unwrap_or(ts).replace('T', " ");
-    format!("- {when} {}: {summary}", agent.unwrap_or_else(|| "system".into()))
+    format!("- {} {}: {summary}", local_short(ts), agent.unwrap_or_else(|| "system".into()))
 }
 
 /// The last 10 events, except the caller's own session, `tool.called`, notes, bookkeeping other
 /// sections already carry (task created, claimed, released: Open tasks; files changed and
 /// approvals decided: Inbox, where outside file names are wrapped as untrusted), and the
-/// creation of memories the Project section lists (`listed`). What is left is news, such as
-/// handoffs ("ended s4: ...").
+/// creation of memories Core and the Project section list (`listed`). What is left is news,
+/// such as handoffs ("ended s4: ...").
 fn recent(c: &Connection, out: &mut String, session: Option<i64>, listed: &[String], budget: usize) -> Result<()> {
-    const SKIP: &str = "type NOT IN ('tool.called', 'note', 'task.created', 'task.claimed', 'task.released', 'file.changed', 'approval.decided')
+    const SKIP: &str = "type NOT IN ('tool.called', 'note', 'task.created', 'task.claimed', 'task.released', 'file.changed', 'approval.decided',
+                          'question.answered', 'scopes.changed')
         AND (?1 IS NULL OR session_id IS NOT ?1)
         AND NOT (type IN ('memory.created', 'decision.made') AND coalesce(item_id, '') IN (SELECT value FROM json_each(?2)))";
     let listed = serde_json::to_string(listed)?;
@@ -344,6 +368,35 @@ fn recent(c: &Connection, out: &mut String, session: Option<i64>, listed: &[Stri
     Ok(())
 }
 
+/// The human's open questions to `agent` (from the app's ask mode), first: they wait for an
+/// answer. Those left out are named by id. Returns the ids it showed: they count as told, and
+/// the others come one by one as hints on the next replies.
+fn asks(c: &Connection, out: &mut String, agent: &str, budget: usize) -> Result<Vec<i64>> {
+    let qs = crate::tasks::questions(c, agent)?;
+    let Some(first) = qs.first() else { return Ok(Vec::new()) };
+    let answer = format!("Answer each with {}\n", crate::tasks::answer_call(first.id));
+    // Room for the answer line and a "+N more" naming every id.
+    let reserve = answer.len() + 50 + 5 * qs.len();
+    let mut s = String::from("\n## The human asks you\n");
+    let mut told = Vec::new();
+    for q in &qs {
+        let l = format!("- k{} ({}) {}\n", q.id, local_short(&q.asked_at), q.text());
+        if !told.is_empty() && s.len() + l.len() + reserve > budget {
+            break;
+        }
+        s += &l;
+        told.push(q.id);
+    }
+    let rest: Vec<i64> = qs[told.len()..].iter().map(|q| q.id).collect();
+    if !rest.is_empty() {
+        s += &crate::tasks::more_questions(&rest);
+        s.push('\n');
+    }
+    out.push_str(&s);
+    out.push_str(&answer);
+    Ok(told)
+}
+
 /// Open tasks: assigned to `agent` first, then unassigned ones in `project`; with `whole`, every
 /// open task of `project`.
 fn open_tasks(c: &Connection, out: &mut String, agent: Option<&str>, project: Option<i64>, whole: bool, budget: usize) -> Result<()> {
@@ -360,33 +413,38 @@ fn open_tasks(c: &Connection, out: &mut String, agent: Option<&str>, project: Op
 
 /// Inbox items newer than the last ones `agent` was shown (max 5, newest first), in one
 /// untrusted block: the watcher's summaries carry file names from outside. Returns the newest
-/// id shown, which the caller records as seen.
+/// id shown, which the caller records as seen; nothing when no line fits `budget` (the items
+/// wait for the next briefing).
 fn inbox(c: &Connection, out: &mut String, agent: Option<&str>, budget: usize) -> Result<Option<i64>> {
     let seen: i64 = match agent {
         Some(a) => c.query_row("SELECT last_seen FROM inbox_seen WHERE agent_id = ?1", [a], |r| r.get(0)).optional().map_err(db_err)?.unwrap_or(0),
         None => 0,
     };
-    let mut st = c.prepare_cached("SELECT id, created_at, summary, count(*) OVER () FROM inbox WHERE id > ?1 ORDER BY id DESC LIMIT 5").map_err(db_err)?;
+    let mut st = c.prepare_cached("SELECT id, created_at, summary, count(*) OVER () FROM inbox WHERE id > ?1 AND dismissed_at IS NULL ORDER BY id DESC LIMIT 5").map_err(db_err)?;
     let mut total = 0usize;
     let rows: Vec<(i64, String)> = st
         .query_map([seen], |r| {
             total = r.get::<_, i64>(3)? as usize;
             let ts: String = r.get(1)?;
             let id: i64 = r.get(0)?;
-            Ok((id, format!("- i{id} {} {}", ts.get(5..16).unwrap_or(&ts).replace('T', " "), line(&r.get::<_, String>(2)?, 160))))
+            Ok((id, format!("- i{id} {} {}", local_short(&ts), line(&r.get::<_, String>(2)?, 160))))
         })
         .map_err(db_err)?
         .collect::<rusqlite::Result<_>>()
         .map_err(db_err)?;
     let Some(&(newest, _)) = rows.first() else { return Ok(None) };
     let mut lines = Vec::new();
-    let mut used = 120;
+    // The heading, the untrusted markers and the "+N older" line, so the section fits `budget`.
+    let mut used = 150;
     for (_, l) in &rows {
         if used + l.len() > budget {
             break;
         }
         used += l.len() + 1;
         lines.push(l.as_str());
+    }
+    if lines.is_empty() {
+        return Ok(None);
     }
     *out += &format!("\n## Inbox\n{}\n", untrusted::wrap(&lines.join("\n")));
     if total > lines.len() {

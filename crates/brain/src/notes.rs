@@ -435,7 +435,7 @@ fn record_changes(tx: &Connection, who: &Who, workspace: &str, project: Option<i
     util::event(tx, who, "file.changed", None, project, &format!("{n} file{} changed in {workspace}", plural(n)), Some(&data))?;
     let unseen: Option<(i64, String)> = tx
         .query_row(
-            "SELECT id, data FROM inbox WHERE id = (SELECT max(id) FROM inbox) AND kind = 'files_changed'
+            "SELECT id, data FROM inbox WHERE id = (SELECT max(id) FROM inbox) AND kind = 'files_changed' AND dismissed_at IS NULL
                AND id > (SELECT coalesce(max(last_seen), 0) FROM inbox_seen)",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),

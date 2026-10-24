@@ -93,3 +93,27 @@ MCP client declared the `sampling` capability, the daemon may instead ask throug
 - Drawer open < 100 ms (measured).
 - Tests: vitest for the new logic, cargo tests for new endpoints, the hidden-desktop CDP run
   covering each new view.
+
+## As built (2026-10-24)
+
+Everything above exists; where the code chose or differs (reasons in DECISIONS.md):
+
+- `GET /api/graph` also takes `until` and returns `total`, an entity's `memories` count and
+  `untrusted`. Neighbourhood (n hops) and focus are filters in the app, which holds the whole
+  graph; kind, agent and dates also go to the daemon whenever the brain is bigger than the map.
+- Ask mode is a task plus a hint; `sampling/createMessage` was not built. A question is its
+  assignee's to answer: other agents are refused, and its title stays the human's words. The
+  answer names who gave it.
+- Human edits win: an entity for a minute against `brain_link`, a task for a minute against
+  `tasks_update` without `if_version` and `session_end` `done`, memories through proposals.
+- The human's inbox leaves out the `approval` items that tell agents the human's decisions.
+  `GET /api/tasks?query=` matches every word, in the title or the body.
+
+Done checks, measured on the installed release build (hidden desktop, CDP, hash embedder):
+
+| Check | Result |
+| --- | --- |
+| Map at 50,000 nodes (49,999 links) while panning, ≥ 30 fps | 94 fps (p95 frame 34.8 ms); zooming 119 fps; while ForceAtlas2 runs 90 fps; fetch and build 1.4 s |
+| First paint of the map at 5,000 nodes, < 1.5 s | 462 ms and 251 ms, two opens with no cached layout (5,000 of a 50k-entity brain) |
+| Drawer open, < 100 ms | entity drawers: 4.3 ms cold and 1.4 ms warm (the app's mark, medians); click to paint 23.3 ms cold, 19.3 ms warm; every open of the run under 43 ms |
+| Every view on the hidden desktop | 90 of 90 checks: approvals with previews and notes, scopes, keys, files with diff and restore, the task board by keyboard and drag, drawers with history and restore, the palette and Ask mode, live stop, inbox, watched folders, limits, both themes, no console errors |

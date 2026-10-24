@@ -37,6 +37,21 @@ pub fn parse_ts(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
         .map(|t| t.and_utc())
 }
 
+/// A stored timestamp as this computer's local time with its UTC offset, for Markdown a model
+/// reads next to the human's own clock: `10-23 13:00 +03` (`+05:30` when the zone has minutes).
+/// JSON fields stay RFC 3339 UTC. Unparsable input comes back as it is.
+pub fn local_short(ts: &str) -> String {
+    parse_ts(ts).map_or_else(|| ts.to_string(), |t| short_at(t.with_timezone(&chrono::Local).fixed_offset()))
+}
+
+fn short_at(t: chrono::DateTime<chrono::FixedOffset>) -> String {
+    let off = t.offset().local_minus_utc();
+    let (sign, off) = if off < 0 { ('-', -off) } else { ('+', off) };
+    let (h, m) = (off / 3600, off % 3600 / 60);
+    let zone = if m == 0 { format!("{sign}{h:02}") } else { format!("{sign}{h:02}:{m:02}") };
+    format!("{} {zone}", t.format("%m-%d %H:%M"))
+}
+
 /// Rough token count used for budgets (4 chars per token).
 pub fn approx_tokens(s: &str) -> usize {
     s.len().div_ceil(4)
@@ -84,5 +99,18 @@ mod tests {
         assert!(parse_ts(&a).is_some());
         assert!(parse_ts("2026-10-22").is_some());
         assert!(parse_ts("yesterday").is_none());
+    }
+
+    #[test]
+    fn local_times_carry_their_offset() {
+        let t = parse_ts("2026-10-23T10:00:00.000Z").unwrap();
+        let at = |secs| short_at(t.with_timezone(&chrono::FixedOffset::east_opt(secs).unwrap()));
+        assert_eq!(at(3 * 3600), "10-23 13:00 +03");
+        assert_eq!(at(5 * 3600 + 1800), "10-23 15:30 +05:30");
+        assert_eq!(at(-11 * 3600), "10-22 23:00 -11");
+        assert_eq!(at(0), "10-23 10:00 +00");
+        let local = local_short("2026-10-23T10:00:00.000Z");
+        assert!(local.len() >= 15 && local[12..].starts_with(['+', '-']), "{local}");
+        assert_eq!(local_short("nonsense"), "nonsense");
     }
 }

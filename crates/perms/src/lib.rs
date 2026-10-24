@@ -29,6 +29,20 @@ pub fn check_scope(s: &str) -> Result<()> {
     if ok { Ok(()) } else { Err(Error::invalid(format!("'{s}' is not a scope")).fix(format!("use any of: {SCOPES}"))) }
 }
 
+/// What scope `s` lets an agent do, in a few words for the human deciding on it.
+pub fn describe_scope(s: &str) -> String {
+    match s.split_once(':') {
+        Some(("brain", "read")) => "read memories, entities, links, the timeline and tasks".into(),
+        Some(("brain", "write")) => "save, change and forget memories, entities, links and tasks".into(),
+        Some(("files", p)) => format!("read and write the files of workspace {p}"),
+        Some(("env", "exec")) => "run commands in sandboxed environments".into(),
+        Some(("env", "network")) => "give its environments network access".into(),
+        Some(("plugins", "create")) => "write and register new tools (plugins)".into(),
+        Some(("connector", c)) => format!("use the {c} connector"),
+        _ => format!("{s} (unknown scope)"),
+    }
+}
+
 /// The scopes granted to `agent`, sorted.
 pub fn scopes(c: &Connection, agent: &str) -> Result<Vec<String>> {
     let mut st = c.prepare_cached("SELECT scope FROM permissions WHERE agent_id = ?1 ORDER BY scope").map_err(db_err)?;

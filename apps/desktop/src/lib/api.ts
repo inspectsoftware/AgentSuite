@@ -170,3 +170,85 @@ export interface Snapshot {
 
 /** A page of `K` items plus the cursor of the next page. */
 export type Listing<K extends string, T> = { [P in K]: T[] } & { next_cursor?: string | null; mode?: string };
+
+/** An entity row in `/api/entities` lists. */
+export interface EntityItem {
+	id: string;
+	kind: string;
+	name: string;
+	summary: string;
+	status: string | null;
+	importance: number;
+	pinned: boolean;
+	memories: number;
+}
+
+/** `/api/entities/{id}`: the row, its 20 newest memories, links and replaced versions. */
+export interface Entity extends Omit<EntityItem, 'memories'> {
+	source: string;
+	created_by: string;
+	session: string | null;
+	created_at: string;
+	updated_by: string;
+	updated_at: string;
+	version: number;
+	deleted_at: string | null;
+	memories: { id: string; kind: string; title: string; updated_at: string }[];
+	memories_total: number;
+	links: MemoryLink[];
+	history: MemoryVersion[];
+}
+
+/** An approval as `/api/approvals` lists it; `details` depends on the kind (a delete's: `{ids, reason}`). */
+export interface Approval {
+	id: string;
+	kind: string;
+	agent: string;
+	session: Id | null;
+	subject: string;
+	reason: string | null;
+	details: Record<string, unknown> | null;
+	status: 'pending' | 'approved' | 'denied' | 'expired';
+	created_at: string;
+	expires_at: string | null;
+	decided_at: string | null;
+	decided_by: string | null;
+	note?: string | null;
+	/**
+	 * What deciding would do, as the daemon sees it now: a delete's items (`found`, `forgotten`),
+	 * a scope's meaning and the agent's current scopes; null for other kinds.
+	 */
+	preview?: {
+		items?: { id: string; kind?: string; title?: string; found: boolean; forgotten?: boolean }[];
+		grants?: string;
+		agent_scopes?: string[];
+	} | null;
+}
+
+/** An agent token or API key (never its secret, except once in the answer that creates it). */
+export interface Credential {
+	id: number;
+	kind: 'agent' | 'api_key';
+	name: string;
+	agent: string;
+	prefix: string;
+	scopes: string[];
+	rate_limit_per_min: number | null;
+	created_at: string;
+	expires_at: string | null;
+	last_used_at: string | null;
+	revoked_at: string | null;
+	status: 'active' | 'expired' | 'revoked';
+	secret?: string;
+	note?: string;
+}
+
+/** A watcher item: what changed, where, and for which project. */
+export interface InboxItem {
+	id: string;
+	kind: string;
+	summary: string;
+	data: Record<string, unknown> | null;
+	project: Ref | null;
+	created_at: string;
+}

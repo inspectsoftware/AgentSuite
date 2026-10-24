@@ -76,8 +76,8 @@ Later phases add `envs`, `plugins` as the spec's layout shows.
 ## Data model
 
 See `crates/store/src/schema.sql` and the migrations after it (`migration2.sql`: `end_kind` may be
-`human`, and a partial index makes the flagged count in every status cheap); they are the source
-of truth. Highlights:
+`human`, and a partial index makes the flagged count in every status cheap; `migration4.sql`:
+`tasks.labels`, `inbox.dismissed_at`); they are the source of truth. Highlights:
 
 - Ids are rowids shown with a prefix: `m42` memory, `e7` entity, `l3` link, `t9` timeline event,
   `s5` session, `k12` task, `a7` approval, `i30` inbox item. Agents are slugs (`claude-code`); `human` is reserved; daemon-written digests
@@ -136,6 +136,13 @@ impl Brain {
     pub fn authenticate(&self, secret: &str) -> Result<Option<Principal>>;
     pub fn credentials / human_create_credential / human_revoke_credential / approvals / human_decide_approval(..);
     pub fn workspace_changed(..); pub fn inbox_add(..); // + the mirror's note reads and writes, human_forget/human_restore
+    // Phase 3, the app's views (graph.rs, tasks.rs, files.rs, access.rs, human.rs):
+    pub fn graph(&self, q: GraphQuery) -> Result<Value>;  pub fn graph_json(&self, q: GraphQuery) -> Result<String>;
+    pub fn tasks / task / human_create_task / human_patch_task / human_release_task(..);
+    pub fn human_ask(&self, a: Ask) -> Result<Value>;     pub fn ask_state(&self, id: &str) -> Result<Value>;
+    pub fn workspaces / workspace_tree / workspace_file / human_restore_file(..);
+    pub fn agents / agent / human_set_scopes(..);         pub fn human_revert_entity(&self, id: &str, version: i64) -> Result<Value>;
+    pub fn inbox(&self, q: InboxList) -> Result<Value>;   pub fn human_dismiss_inbox(&self, id: &str) -> Result<Value>;
 }
 
 pub struct Ctx { … }   // one per MCP connection or /v1 session: Ctx::new(Some("client/version")); bind(agent), allow_large_writes(); session_id(), agent_id(), scopes(), project_id()
@@ -149,10 +156,12 @@ pub fn hash_embed(text) / memory_embed_text(..) / entity_embed_text(..);  // for
 `Brain::call` does, in order: look up the tool and deserialize args (`deny_unknown_fields`;
 teaching error with the tool's example on mismatch) → require a session (all tools except
 `session_start` and `suite_help`) → scope check (`docs::scope`: `brain:read` / `brain:write`,
-or `files:<project>` for the workspace a `files_*` call names) → rate limit for writes → run → record a `tool.called` event (not for `session_start`/`session_end`/
+or `files:<project>` for the workspace a `files_*` call names; `session_note` and a
+`session_end` with only a summary need none, so any key closes what it opens) → rate limit for writes → run → record a `tool.called` event (not for `session_start`/`session_end`/
 `session_note`, which have events of their own) and an `audit.log` line (agent, session, tool,
 redacted args, ok/error code, bytes, ms) → send a live `call` event → maybe append a one-time
-nudge.
+nudge, and a `human_asks` hint naming a question the human asked this agent that its session
+was not told about yet (one indexed read per call).
 
 Blocking: SQLite and ONNX are synchronous; async adapters call `Brain::call` inside
 `tokio::task::spawn_blocking`.
@@ -286,15 +295,19 @@ kinds, projects winning ties.
 
 `session_start` registers the agent (default scopes `brain:read brain:write`, granted only on
 first registration), opens a session, emits `session.started`, and returns the briefing (hard
-cap 6,000 chars ≈ 1,500 tokens): header (session id, agent, scopes, search mode) · Core ·
-Project (when given: status + top memories) · Active projects (one-line status) · Recent
-activity (last 10 events, excluding `tool.called`, the caller's own session, and the creation
-of memories the Project section lists) · Open tasks (max 8: open, in_progress or blocked tasks
+cap 6,000 chars ≈ 1,500 tokens): header (session id, agent, scopes, search mode) · The human
+asks you (the human's open questions to this agent, oldest first, with the `tasks_update` call
+that answers them) · Core · Project (when given: status + top memories, leaving out those Core
+already showed) · Active projects (one-line status) · Recent activity (last 10 events,
+excluding `tool.called`, the caller's own session, and the creation of memories Core and the
+Project section list) · Open tasks (max 8: open, in_progress or blocked tasks
 assigned to this agent in any project, then unassigned ones in the session's project, or in
 every project without one; by priority; `- k3 Title (P2 · other-project · for you · blocked ·
 claimed by codex)`) · Inbox (inbox items newer than the agent's `inbox_seen`, newest 5, in one
 untrusted block; the briefing then advances `inbox_seen`) · How to use (5 lines). Each section
-has a budget and ends with `(+N more: <call>)` when cut. The `resume-project` prompt shows every
+has a budget and ends with `(+N more: <call>)` when cut. Times in the briefing, entity pages
+and prompts are this computer's local time with the UTC offset (`10-23 13:00 +03`,
+`agentsuite_core::local_short`); JSON keeps RFC 3339 UTC. The `resume-project` prompt shows every
 open task of its project.
 
 `session_end` saves `learned` (default kind `fact`) and `decided` (kind `decision`) through the
@@ -360,6 +373,25 @@ release, on `done`/`cancelled`, and in the same transaction as `session_end` or 
 close (`task.released`, "(session ended)"). Priority 1 is the most urgent; lists sort by
 priority, then id.
 
+Phase 3: tasks have `labels` (JSON array; the human sets them). The human's edits
+(`/api/tasks`) go through the same `apply` as `tasks_update`, as `human`: they win over another
+session's claim and replace a body rather than appending a blocker note; the human can end a
+live claim (`release`). **Ask mode:** `POST /api/ask` creates a task assigned to the agent,
+labelled `question`, priority 2. `Brain::call` adds `human_asks` (JSON key, or a last Markdown
+line) naming the oldest open question of the caller's agent its `Ctx` was not told about; the
+briefing lists the ones that fit (a cut one points at `brain_get` for its whole text, the rest
+are named by id) and marks only those told. Questions stay out of "Open tasks". A question is
+its assignee's: any other agent's `tasks_update`, blocker flag, `tasks_claim` or `session_end`
+`done` on it is Forbidden, the assignee may only answer (body + `done`) or set `in_progress`, and
+a done question is not reopened, so its title stays the human's words. An agent setting one done
+records `question.answered`; `GET /api/ask/{id}` reads the answer (the body). See DECISIONS for
+why not `sampling/createMessage`.
+
+A human edit of a task stands for a minute (`util::human_wins`, shared with `brain_link`):
+within 60 s of it (version > 1, `updated_by` human), an agent's `tasks_update` without
+`if_version`, or `session_end` `done`, is a Conflict naming the time; the current `if_version`
+or a blocker flag still goes through.
+
 ## Watcher, inbox and the Markdown mirror (Phase 2)
 
 `crates/watcher`. `Watcher::start(brain, home, options)` spawns one thread that owns everything
@@ -383,9 +415,10 @@ root's changed paths are batched until it has been quiet for 5 s (at most 60 s),
 - **Notes** → the mirror reads them back (below).
 
 The human's approval decisions are inbox items too (`approval`: `approved a7: scope
-files:webapp for codex`), so an agent whose session ended before the decision learns it. The
-briefing shows inbox items newer than the agent's `inbox_seen` (max 5, one untrusted block) and
-advances it; `brain_get` reads `i30`.
+files:webapp for codex`), so an agent whose session ended before the decision learns it. They
+are the agents' news: `GET /api/inbox` leaves them out and the human cannot dismiss one (400).
+The briefing shows inbox items newer than the agent's `inbox_seen` (max 5, one untrusted block)
+and advances it; `brain_get` reads `i30`.
 
 **Mirror.** Entities at `notes/<Name>.md` (`<Name> (<kind>).md` when an older live entity of
 another kind has the name; ` (e7)` when a file of the human's or another item's note holds the
@@ -450,7 +483,9 @@ brain and nothing is read back; otherwise notes changed while nothing watched ar
 first, then what changed in the brain is written. `agentsuited mirror --rebuild` (through the
 running daemon's `POST /api/mirror/rebuild`, or on its own under the home lock) writes every note
 from the brain and moves notes that carry an id but are not their item's current note to
-`.trash/`: `{notes, written, moved_away, removed, ms}`.
+`.trash/`: `{notes, written, moved_away, removed, ms}`. Stopping the daemon ends a pass under
+way at its next 500 notes, before the marker is written, so a big brain's first start (minutes
+for 50k-100k notes) never holds up `agentsuited stop`; the next start writes every note again.
 
 **Memory.** Besides `mirror_state`, the mirror keeps what it wrote in RAM for the daemon's life:
 lowercased path → item and raw sha256, item → path (about 280 bytes a note, 28 MB at 100k). A
@@ -464,7 +499,8 @@ Event types: `session.started`, `session.ended`, `memory.created`, `memory.updat
 `memory.merged`, `memory.proposed`, `memory.forgotten`, `memory.restored`, `decision.made`,
 `entity.created`, `entity.updated`, `entity.forgotten`, `entity.restored`, `link.created`,
 `link.updated`, `link.forgotten`, `link.restored`, `digest.created`, `task.created`,
-`task.changed`, `task.claimed`, `task.released`, `file.written`, `file.changed`, `tool.called`, `note`.
+`task.changed`, `task.claimed`, `task.released`, `file.written`, `file.changed`, `question.answered`,
+`scopes.changed`, `tool.called`, `note`.
 `timeline_query` omits `tool.called` and `note` unless asked for in `types`; the briefing, entity
 pages, prompts and digests leave both out. Summaries quote titles up to 60 chars.
 
@@ -601,6 +637,13 @@ answering JSON on `/api` (401 carries `WWW-Authenticate: Bearer`).
 - Lists: sessions and the timeline page by id (`next_cursor` `b<id>`), memories and entities by
   offset (`o<n>`). Memories with `query` use the search ranking over all memory kinds (digests
   included); with `deleted=true` a `query` matches title or text instead.
+- Phase 3 (`docs/PHASE3.md`): the brain map (`graph.rs`: plain scans of entities, memory
+  counts, memories and links, sorted and cut in Rust and serialized from structs; the route
+  sends that string as is), the task board and ask mode, workspace files (tree, preview up to
+  2 MB, versions, restore through `files_write` as `human`), agents and scopes (a grant or revoke
+  bumps the session-close counter so every connection re-reads its scopes on its next call),
+  approval previews, entity revert, the inbox (dismissed items leave briefings too), and
+  `values` beside the raw config text.
 - `POST /api/sync` runs `sync` with `push_only`: an import (the repo's brain is newer) is a 409
   with fix `stop the daemon, then agentsuited sync`; one sync at a time. `PUT /api/config`
   validates TOML (line and column), types and the embedding model before writing (atomically);
@@ -874,11 +917,13 @@ Each crate also tests itself (unit tests next to the code, plus):
 | `crates/brain/tests/files.rs` | The `files:<project>` scope and project default; no-clobber writes (create, stale and missing etags, outside edits), versions (last 10, provenance), `file.written` events live; text pages and binary base64; adversarial paths (traversal, absolute, UNC, drive letters, streams, device names, trailing dots and spaces, control chars, long paths) create nothing; a `mklink /J` junction (symlink on Unix) out of the workspace refused for read, write and list and never followed by listings, the index or a watcher's report of a path through it; globs, paging; search over text, paths and files changed outside AgentSuite; a device transfer's file list (no links, hidden folders, `node_modules` or files over 10 MB) and its import (listings through a junction or with `..` refused before anything changes, replaced and removed files kept as `human` versions, files that never travel kept, the index rebuilt) |
 | `crates/brain/tests/tasks.rs` | Create/list/update with filters, cursors, `if_version`, history and versions; claims: conflicts naming the holder, blocker notes, renewal, release, expiry, done, session end and auto-close; task events; the briefing's Open tasks and once-only untrusted Inbox; `brain_get` of `k`, `a`, `i` ids |
 | `crates/api` unit tests | Query typing from tool schemas, path ids, body merging and refused keys, raw `PUT` bodies, fix translation, every route forwarding every argument of its tool, tool schemas surviving utoipa's model, one OpenAPI operation per route (a create route requiring what creating needs); `tests/openapi.rs`: `docs/openapi.json` is current (`UPDATE_OPENAPI=1` rewrites it when CHANGELOG.md has the version) |
-| `crates/watcher/tests/watcher.rs` | Real file events in temp homes (300 ms batches, polled with 30 s deadlines): the mirror's round trip (layout, frontmatter, wikilinks, footer; a human edit becomes version 2 and the note is rewritten; its own write is not read back; a deleted note forgets and lands in `.trash`); empty and new notes, a malformed note and an unknown id change nothing and are reported, an agent's change never overwrites an unread note; a rename renames the memory, a moved note keeps its place and an agent's later change (three-way merge); more than 10 deletes and a deleted `notes/` forget nothing and are written again and watched; offline edits read back at start, a replaced brain (marker) written instead; workspace drops re-indexed, `file.changed`, inbox and the next briefing, own writes and temp files ignored; a Downloads folder's finished download. Unit tests: frontmatter reading, refusals with line numbers, quoting round trips; file names; note parsing; ignored paths |
+| `crates/watcher/tests/watcher.rs` | Real file events in temp homes (300 ms batches, polled with 30 s deadlines): the mirror's round trip (layout, frontmatter, wikilinks, footer; a human edit becomes version 2 and the note is rewritten; its own write is not read back; a deleted note forgets and lands in `.trash`); empty and new notes, a malformed note and an unknown id change nothing and are reported, an agent's change never overwrites an unread note; a rename renames the memory, a moved note keeps its place and an agent's later change (three-way merge); more than 10 deletes and a deleted `notes/` forget nothing and are written again and watched; offline edits read back at start, a replaced brain (marker) written instead, a stopped pass left unmarked; workspace drops re-indexed, `file.changed`, inbox and the next briefing, own writes and temp files ignored; a Downloads folder's finished download. Unit tests: frontmatter reading, refusals with line numbers, quoting round trips; file names; note parsing; ignored paths |
+| `crates/brain/tests/viewer.rs` | Phase 3's daemon side: ask mode (the hint once per session, the briefing, the answer and `question.answered`; only the assignee answers and the title stays the human's; questions the briefing cuts are named by id), a human task edit standing for a minute, the task board (human wins over a claim, release, labels, every-word search over title and body), the brain map's shape, filters and cap, workspace trees, previews and restore, scopes granted and revoked (a drawer grant decides the pending request), approval previews, entity history and revert, the inbox (approval echoes neither listed nor dismissable by the human), local times in the briefing, list filters by agent and entity |
 | `crates/brain/tests/human.rs` | Live events (calls, events, notes, sessions; none for a rolled-back write), human edits (version, event, audit, proposals after, clearing a flag, revert, forget/restore), human session end with digest, lists, paging and snapshots |
 | `crates/daemon/tests/sync.rs` | `sync` on brains written in-process, through a local bare repo: daemon upkeep is not a change but agent work is, a workspace edit is a change and a pull keeps this device's keys and inbox (the removed file kept as a version), workspace files (binary too) travel both ways and one edited while no daemon ran is a change, work after a restore is never imported over, push refused with sessions open while the lock is held, symlinks in the repo checked out as plain files, `--repo` saved only once it clones, fix lines with `--home`, a mistyped import folder named before the running daemon |
 | `crates/shim/tests/proxy.rs` | The real `agentsuite-mcp` against a mock `/mcp` that checks sessions as rmcp does: proxying, wrong token, no daemon (an error, not a hang), a stopped daemon ends the session without an autostart, a restarted one ends it until a new `initialize` (nothing is sent without a session) |
 | `apps/desktop/src/lib/logic.test.ts` | vitest (`pnpm test`): live-stream rows, filters and the timeline cap, agent colors and formatting, the terminal (argument splitting, history, which commands stop the daemon, refusals before stopping it), API errors, config.toml edits |
+| `apps/desktop/src/lib/phase3.test.ts`, `config.test.ts` | vitest: word and line diffs (Myers, cut-off), the palette's prefixes, ranking and merge, the task board (columns, lease countdowns, the rebase of an edit form onto an agent's newer version), file trees and previews, the brain map's graph (filters, focus, local-day date ranges, live adds and drops, cached and seeded positions); watched folders written into config.toml |
 | `apps/desktop/src-tauri` unit tests | `cargo test` there: `/api` path check (the token never reaches `/mcp` or `/shutdown`), daemon lookup, `daemon.addr` trusted only under the lock, SSE parsing, CLI and HTTP errors as what + fix, Claude Desktop config merge/remove (only this install's entry for the uninstaller) and backups, the Run value in a throwaway key |
 
 Helpers in `tests/src/lib.rs` build `agentsuited` and `agentsuite-mcp` once per run into
@@ -890,13 +935,13 @@ two-package build does not invalidate the workspace build), run daemons in temp 
 
 | Target | Approach | Measured (Windows 11, release, 100k memories) |
 | --- | --- | --- |
-| Cold start < 200 ms | Bind before anything slow; no model load at start; migrations are no-ops after the first run | spawn → `/health` median 25.6 ms (in-process ready 6.0 ms) |
-| Search < 50 ms at 100k | FTS5 top-100 without joins + in-RAM int8 KNN + RRF in Rust | p50 26.8 ms, p95 46.1 ms (hash, 200 queries); kinds filter 28.0 ms; bge hybrid p50 33.5 ms (query embed 10.8 ms) |
-| Idle RAM < 80 MB | ONNX model (~200 MB) loaded on demand, unloaded when idle with the vector index; the mirror's record compact, SQLite caches dropped after its passes | 21.3 MB with `hash` 3 s after start; 47.8 MB with `hash` once 100k notes are mirrored (restart, settled: 30 s within 1 MB); 234.5 MB with bge + index loaded, 71.6 MB after the unload with 100k notes mirrored |
+| Cold start < 200 ms | Bind before anything slow; no model load at start; migrations are no-ops after the first run | spawn → `/health` median 21.8 ms (in-process ready 5.5 ms) |
+| Search < 50 ms at 100k | FTS5 top-100 without joins + in-RAM int8 KNN + RRF in Rust | p50 26.4 ms, p95 46.1 ms (hash, 200 queries); kinds filter 27.4 ms; bge hybrid p50 33.5 ms (query embed 10.8 ms) |
+| Idle RAM < 80 MB | ONNX model (~200 MB) loaded on demand, unloaded when idle with the vector index; the mirror's record compact, SQLite caches dropped after its passes | 21.4 MB with `hash` 3 s after start; 46.8 MB with `hash` once 100k notes are mirrored (restart, settled: 30 s within 1 MB); 234.1 MB with bge + index loaded, 70.9 MB after the unload with 100k notes mirrored |
 
 The bench builds the 100k brain once by bulk SQL with `hash` vectors and caches it in
 `target/agentsuite-bench/`; the mirror's 100k notes are written anew each run (a first start
 takes ~2–4 min for that, in the background, and ~450 MB of disk). Known slow paths: a selective filter (e.g. a tag on 1% of rows)
-takes the join fallback (~60–75 ms at 100k; 59.9 ms for a tag on ~3%); the first search after a
-bulk load builds the vector index (~0.35 s; after a model load it is built before the model counts
+takes the join fallback (~60–75 ms at 100k; 58.3 ms for a tag on ~3%); the first search after a
+bulk load builds the vector index (~0.39 s; after a model load it is built before the model counts
 as ready).

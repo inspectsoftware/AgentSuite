@@ -60,11 +60,11 @@ scope checks or forget budget, and are versioned, evented and audited like any o
 
 | Method + path | Body / query | Returns |
 | --- | --- | --- |
-| GET `/api/status` | | `{version, pid, addr, home, started_at, uptime_secs, rss_bytes, db_bytes, embedder, model, memories, entities, links, sessions_open, sessions_total, flagged, sync: {repo, last_sync_at} \| null}` |
+| GET `/api/status` | | `{version, pid, addr, home, started_at, uptime_secs, rss_bytes, db_bytes, embedder, model, memories, entities, links, sessions_open, sessions_total, flagged, approvals_pending, sync: {repo, last_sync_at} \| null}` |
 | GET `/api/events` | | SSE: `data: <LiveEvent JSON>` per event, `: ping` every 15 s |
-| GET `/api/sessions` | `open` (bool), `limit` (≤ 100, default 50), `cursor` | `{sessions: [{id, agent, model, purpose, client, project, started_at, last_seen_at, ended_at, end_kind, summary, next, calls, writes, last_tool, last_summary}], next_cursor}` newest first |
+| GET `/api/sessions` | `open` (bool), `agent`, `limit` (≤ 100, default 50), `cursor` | `{sessions: [{id, agent, model, purpose, client, project, started_at, last_seen_at, ended_at, end_kind, summary, next, calls, writes, last_tool, last_summary}], next_cursor}` newest first |
 | POST `/api/sessions/{id}/end` | | `{ended}`; reason "ended by the human"; digest rules as auto-end |
-| GET `/api/memories` | `query`, `kind`, `entity`, `flagged` (bool), `deleted` (bool), `limit` (≤ 100, default 50), `cursor` | `{items: [{id, kind, title, snippet, entity, tags, importance, pinned, source, review, created_by, updated_by, updated_at, deleted_at, score?}], mode?, next_cursor}`; with `query`: hybrid search ranking (digests included); without: newest `updated_at` first |
+| GET `/api/memories` | `query`, `kind`, `entity`, `agent` (created_by), `flagged` (bool), `deleted` (bool), `limit` (≤ 100, default 50), `cursor` | `{items: [{id, kind, title, snippet, entity, tags, importance, pinned, source, review, created_by, updated_by, updated_at, deleted_at, score?}], mode?, next_cursor}`; with `query`: hybrid search ranking (digests included); without: newest `updated_at` first |
 | GET `/api/memories/{id}` | | full row (raw text; `source` tells the UI to badge untrusted), `entity {id,name}`, `links [{id, rel, dir, other, other_title}]`, `history [{version, changed_by, changed_at, reason, data}]` |
 | POST `/api/memories` | `{text, title?, kind?, tags?, importance?, entity?, pinned?}` | `{id}`; source `human` |
 | PATCH `/api/memories/{id}` | any of `title, text, kind, tags, importance, entity, pinned`, `review: null` (clears a flag) | `{id, version}` |
@@ -74,21 +74,39 @@ scope checks or forget budget, and are versioned, evented and audited like any o
 | GET `/api/entities` | `query`, `kind`, `limit`, `cursor` | `{items: [{id, kind, name, summary, status, importance, pinned, memories}], next_cursor}` |
 | GET `/api/entities/{id}` | | entity row, `memories` (20 newest titles), `links`, `history` |
 | PATCH `/api/entities/{id}` | any of `name, summary, status, importance, pinned` | `{id, version}` |
-| GET `/api/timeline` | `types` (comma list), `agent`, `session`, `calls` (bool: include tool.called and note), `limit` (≤ 200, default 100), `cursor` | `{events: [{id, ts, type, agent, session, item, summary, data}], next_cursor}` newest first |
+| GET `/api/timeline` | `types` (comma list), `agent`, `session`, `entity` (id or name), `calls` (bool: include tool.called and note), `limit` (≤ 200, default 100), `cursor` | `{events: [{id, ts, type, agent, session, item, summary, data}], next_cursor}` newest first |
 | GET `/api/snapshots` | | `{snapshots: [{name, bytes, created_at, kind: "daily" \| "pre-import"}]}` newest first |
 | POST `/api/snapshot` | | `{name}` (snapshot now, named `brain-<date>-manual-<HHMMSS>.db`) |
 | POST `/api/export` | `{dir}` | `{dir, counts}` |
 | POST `/api/sync` | `{prefer?: "local"}` | `{outcome, message}` (push path only; when an import is needed: 409 with fix "stop the daemon, then agentsuited sync") |
-| GET `/api/config` | | `{path, text}` (raw config.toml) |
-| PUT `/api/config` | `{text}` | `{saved: true, restart_required: true}`; invalid TOML → 400 naming line and column |
+| GET `/api/config` | | `{path, text, values}`: raw config.toml, and `values` every setting it gives with defaults filled in (`{server: {bind}, embedding: {model, idle_unload_secs}, limits: {writes_per_minute, forgets_per_session}, maintenance: {snapshot_keep_days, soft_delete_days, session_idle_minutes}, sync: {repo}, watcher: {folders}}`; null when it does not parse) |
+| PUT `/api/config` | `{text}` | `{saved: true, restart_required: true}`; invalid TOML → 400 naming line and column; so is a `[watcher] folders` entry that is not an absolute path |
 | GET `/api/log` | `lines` (≤ 2000, default 300) | `{path, lines: [..]}` tail of `logs/agentsuited.log` |
 | GET `/api/credentials` | | `{credentials: [{id, kind: "agent" \| "api_key", name, agent, prefix, scopes, rate_limit_per_min, created_at, expires_at, last_used_at, revoked_at, status: "active" \| "expired" \| "revoked"}]}` newest first; `id` is a number, `scopes` the agent's current grants, never a secret |
 | POST `/api/credentials` | `{kind: "agent", agent, name?, expires_at?, rate_limit_per_min?}` or `{kind: "api_key", name, scopes: [..], expires_at?, rate_limit_per_min? (default 120)}` | the row plus `secret` (`as_agt_…` / `as_key_…`) and `note`: the only time the secret is shown. An API key acts as agent `key-<name>` with exactly its scopes; an agent token registers its agent (brain:read, brain:write) if new. A live credential's name is unique per kind (409) |
 | POST `/api/credentials/{id}/revoke` | | the row, `status: "revoked"`; requests with it get 401 at once |
-| GET `/api/approvals` | `status` (pending, approved, denied, expired), `limit` (≤ 100, default 50), `cursor` | `{approvals: [{id: "a7", kind: "scope" \| "delete", agent, session, subject, reason, details, status, created_at, expires_at, decided_at, decided_by}], next_cursor}` newest first; a delete's `details` is `{ids, reason}` |
-| POST `/api/approvals/{id}/approve` | | `{id, status: "approved", kind, agent, subject}`; a scope is granted to the agent; a delete forgets its items as `human` and adds `results: [{id, result}]` |
-| POST `/api/approvals/{id}/deny` | | `{id, status: "denied", kind, agent, subject}`; the same request is not filed again for 24 h |
+| GET `/api/approvals` | `status` (pending, approved, denied, expired), `limit` (≤ 100, default 50), `cursor` | `{approvals: [{id: "a7", kind: "scope" \| "delete", agent, session, subject, reason, details, status, created_at, expires_at, decided_at, decided_by, note, preview}], next_cursor}` newest first; a delete's `details` is `{ids, reason}`, its `preview` `{items: [{id, kind, title, found, forgotten}]}` (what each item is now); a scope's `preview` `{grants, agent_scopes}` (what it allows, what the agent holds now) |
+| POST `/api/approvals/{id}/approve` | `{note?}` (≤ 500 chars; no body is fine) | `{id, status: "approved", kind, agent, subject, note}`; the note is kept on the approval and ends the agent's inbox line (`… (note: …)`), so its next briefing says why; a scope is granted to the agent; a delete forgets its items as `human` and adds `results: [{id, result}]` |
+| POST `/api/approvals/{id}/deny` | `{note?}` | `{id, status: "denied", kind, agent, subject, note}`; the same request is not filed again for 24 h |
 | POST `/api/mirror/rebuild` | | `{notes, written, moved_away, removed, ms}`: every note of the Markdown mirror (`notes/`) written again from the brain, on the watcher's thread; notes carrying an id that are not their item's current note move to `notes/.trash/` (what `agentsuited mirror --rebuild` calls while the daemon runs) |
+| GET `/api/graph` | `kinds` (comma list of entity and/or memory kinds: each side's kinds filter its own nodes; a side with none listed is not filtered, and memories then leave out digests), `agent` (created_by), `since`, `until` (updated_at, `YYYY-MM-DD` or RFC 3339), `memories` (bool, default false), `limit` (default 5,000, max 50,000) | `{nodes: [{id, kind, label, importance, size, agent, updated_at, memories?, untrusted?}], edges: [{id, src, dst, rel}], truncated, total}`. Entities first (by importance, memory count, recency), then memories (importance, recency) while the cap allows. Edges: live links between returned nodes (`l3`, `rel` relates_to, depends_on, …) and memory → entity (`m42>e7`, rel `about`). `memories` is an entity's live memory count, `untrusted: true` marks untrusted memories, `size` is relative (entities 3+, memories ≤ 2.5), `label` one line ≤ 80 chars of raw text. `truncated`: nodes or edges were cut; `total`: nodes matching. ~100 ms at 50k entities + 50k links (release) |
+| GET `/api/tasks` | `project` (id or name; default all), `status` (comma list; default all but cancelled), `assignee`, `label` (e.g. `question`), `query` (words that must each be in the title or the body), `limit` (≤ 500, default 200), `cursor` | `{tasks: [{id, title, body, status, priority, assignee, project: {id, name} \| null, labels, depends_on, waits_for, claim: {by, session, expires_at} \| null, created_by, created_at, updated_by, updated_at, version}], next_cursor}` by priority then id; `claim` only while the lease is live |
+| GET `/api/tasks/{id}` | | the task as in the list, plus `history: [{version, changed_by, changed_at, reason, data}]` |
+| POST `/api/tasks` | `{title, body?, status?, priority?, assignee?, project?, depends_on?, labels?}` | `{id, action: "created", version, note?}`; created by `human`. `note` when the assignee never connected |
+| PATCH `/api/tasks/{id}` | any of `title, body, status, priority, assignee` (`""` unassigns)`, project, depends_on, labels` (replaces), `if_version` | `{id, action, version, note?}`. The human edits a task whatever session holds its claim (human wins); `done`/`cancelled` end the claim; a stale `if_version` is 409 |
+| POST `/api/tasks/{id}/release` | | `{id, released: true, was: "codex (s7) until 14:30 UTC"}`: ends the live claim (`task.released` by human); 409 when there is none |
+| POST `/api/ask` | `{agent, question (1-2000 chars), project?}` | `{id: "k12", agent, status: "open"}`: a task assigned to `agent`, labelled `question`, priority 2 (title: the question on one line, ≤ 200 chars; body: the question as typed when that cut it). The agent's next tool reply carries `human_asks: "The human asks (k12): … Answer with tasks_update({…})"` (JSON replies; a last line in Markdown ones), once per session; its briefing lists open questions first ("The human asks you"). Unknown agent → 404 naming the known ones |
+| GET `/api/ask/{id}` | | `{id, agent, question, status, answered, answer, answered_by, answered_at}`: `answered` once an agent set it done; `answer` is then the task's body (null if the agent left none). LiveEvent `event` with `event: "question.answered"`, `item: "k12"` when it happens |
+| GET `/api/files` | `query`?, `limit` (with query, ≤ 200, default 50) | `{workspaces: [{project, entity: {id, name} \| null, root, files, bytes}]}` (each workspace folder; counts from the index); with `query`: `{files: [{project, path, size}]}` whose path holds it |
+| GET `/api/files/{project}` | | `{project, entity, root, entries: [{path, kind: "file" \| "dir" \| "link", size?, modified}], truncated}`: the whole tree sorted by path (hidden folders and `node_modules` skipped, links not followed, ≤ 10,000 entries). `project`: slug, name or entity id; 404 when neither a project nor a folder |
+| GET `/api/files/{project}/{*path}` | `version`? | `{project, path, size, etag, modified, version, is_text, text \| base64, truncated, versions: [{version, size, sha256, replaced_by, replaced_at}]}` (raw content, at most 2 MB; `version` is the number the content now carries; versions newest first). With `version`: that kept version, `replaced_by`, `replaced_at` instead of `modified` |
+| POST `/api/files/{project}/{*path}/restore` | `{version}` | `{path, etag, size, version}`: the kept version written back as the file's content by `human` (what it replaces becomes a version; a deleted file comes back); `file.written` |
+| GET `/api/agents` | | `{agents: [{id, name, model, models, created_at, last_seen_at, scopes, sessions_open, sessions_total, credentials, memories}], scopes_available: [..]}` most recently seen first; `credentials` counts live tokens and keys; `scopes_available`: brain:read, brain:write, env:exec, env:network, plugins:create and `files:<slug>` per project and workspace |
+| GET `/api/agents/{id}` | | one agent as in the list |
+| POST `/api/agents/{id}/scopes` | `{grant?: [..], revoke?: [..]}` | `{agent, scopes}`; effective on the agent's next call (a revoked scope stops at once); a pending scope request for a granted scope is approved with it; `scopes.changed` event |
+| POST `/api/entities/{id}/revert` | `{version}` | `{id, version}`: name, summary, status, importance and pin of that version written back as a new version |
+| GET `/api/inbox` | `dismissed` (bool), `limit` (≤ 100, default 50), `cursor` | `{items: [{id: "i30", kind, summary, data, project: {id, name} \| null, created_at, dismissed_at}], next_cursor}` newest first (kinds: `files_changed`, `download`, `note_edited`, `note_invalid`); raw text (file names from outside). The `approval` items that tell agents the human's decisions are left out |
+| POST `/api/inbox/{id}/dismiss` | | `{dismissed: "i30"}`; a dismissed item leaves the inbox list and every later briefing; 409 when already dismissed, 400 for an `approval` item (it stays for the agents) |
 | POST `/shutdown` | | (exists) |
 
 Agent tokens and API keys are refused on every `/api` route and `/shutdown` (403); they work on
@@ -138,12 +156,23 @@ replacing either brain.
   manifest before it takes the lock). A `sync` stops the daemon only when it has to import.
 - Daemon offline: every view shows a clear banner with **Start daemon**, and empty lists say "Start
   the daemon to see …"; nothing errors silently.
-- Ctrl+K focuses the global search (results open in Memories), Ctrl+1–5 switch views, Ctrl+`
-  toggles the terminal.
+- Phase 3 views (docs/PHASE3.md): **Brain map**, **Tasks**, **Files**, **Approvals** (sidebar
+  badge; `approval.requested` raises an in-app toast), **Inbox** (badge), drawers over any view
+  (entity, agent, memory; Esc closes, Back returns to the drawer a link came from), Settings
+  sections **Agents and keys** and **Watched folders**, and the resource limits in the engine form.
+  A task edit that meets an agent's newer version (409) is rebased onto it: fields only the
+  agent changed take its values, the human's stay, and Save again wins. Cancelling a task offers
+  Undo, and the palette finds cancelled tasks. An Ask answer names who answered and flags one
+  that is not the agent asked.
+- Ctrl/Cmd+K opens the command palette (`>` actions, `@` agents, `#` entities, `?` ask an agent;
+  the header's search box opens it too), Ctrl+1–9 and Ctrl+0 switch views (Live, Brain map,
+  Memories, Tasks, Files, Timeline, Agents, Approvals, Inbox, Settings), Ctrl+` toggles the
+  terminal.
 - Rust commands: `api`, `app_info`, `daemon_start`, `daemon_stop`, `daemon_link`, `run_cli`,
   `read_log`, `open_path`, `copy_auth_header` (the token goes to the clipboard, not through JS),
   `claude_desktop_status/connect/disconnect`, `claude_code_status/connect/disconnect`,
-  `autostart_get/set`.
+  `autostart_get/set`, `check_folder` (a watched folder: full path, exists, outside the data
+  folder), `pick_folder` (the shell's folder dialog; null when cancelled).
 - CLI flags, for the installer and sign-in; each does its job without a window and exits 0, or 1
   with `AgentSuite: <what>` and `fix: <how>` on stderr: `--start-daemon` (spawn the daemon
   hidden), `--connect-claude-desktop`, `--connect-claude-code`, `--disconnect-claude-desktop`,

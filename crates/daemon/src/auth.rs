@@ -17,6 +17,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use serde::Deserialize;
 use serde_json::json;
 use subtle::ConstantTimeEq;
 
@@ -174,12 +175,25 @@ async fn approvals(State(app): Shared, q: Result<Query<ApprovalList>, QueryRejec
     blocking(move || app.brain.approvals(q)).await
 }
 
-async fn approve(State(app): Shared, Path(id): Path<String>) -> Reply {
-    blocking(move || app.brain.human_decide_approval(&id, true)).await
+/// Optional body of approve / deny: the human's note on the decision.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Decision {
+    note: Option<String>,
 }
 
-async fn deny(State(app): Shared, Path(id): Path<String>) -> Reply {
-    blocking(move || app.brain.human_decide_approval(&id, false)).await
+async fn approve(State(app): Shared, Path(id): Path<String>, b: Result<Option<Json<Decision>>, JsonRejection>) -> Reply {
+    decide(app, id, true, b).await
+}
+
+async fn deny(State(app): Shared, Path(id): Path<String>, b: Result<Option<Json<Decision>>, JsonRejection>) -> Reply {
+    decide(app, id, false, b).await
+}
+
+/// No body (or no Content-Type) decides without a note.
+async fn decide(app: Arc<App>, id: String, approve: bool, b: Result<Option<Json<Decision>>, JsonRejection>) -> Reply {
+    let note = body(b.map(|d| d.unwrap_or(Json(Decision::default()))))?.note;
+    blocking(move || app.brain.human_decide_approval(&id, approve, note.as_deref())).await
 }
 
 #[cfg(test)]

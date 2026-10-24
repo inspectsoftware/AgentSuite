@@ -7,6 +7,36 @@ with an entry here for the version it describes (`crates/api/tests/openapi.rs` c
 
 ## 0.1.0 (unreleased)
 
+### Phase 3: the viewer's daemon side
+
+- Ask mode: the human can ask an agent from the app; the question is a task assigned to it,
+  labelled `question`. Its next tool reply (MCP and `/v1`) carries `human_asks` (a one-line
+  hint: JSON replies get the key, Markdown ones a last line), once per session; its briefing
+  lists open questions first under "The human asks you". It answers with
+  `tasks_update({"id":"k12","body":"<answer>","status":"done"})`, which also records the new
+  event `question.answered`. A question is its assignee's: any other agent's `tasks_update`,
+  blocker flag, `tasks_claim` or `session_end` `done` on it is Forbidden, the assignee may only
+  answer or set `in_progress` (anything else is InvalidInput, with the answering call as fix),
+  and a done question is not reopened (Conflict). Questions the briefing has no room for are
+  named by id (`+2 more: k14 k15; brain_get({"id":"k14"}) reads one`), and a cut one points at
+  `brain_get` for its whole text.
+- A human edit of a task stands for a minute: an agent's `tasks_update` without `if_version`,
+  or `session_end` `done`, within 60 s of it is a Conflict naming the time (the current
+  `if_version` or a blocker flag still goes through).
+- `session_note`, and a `session_end` with only a `summary`, need no scope, so a read-only or
+  files-only key ends its own sessions; `learned`, `decided`, `next` and `done` still need
+  `brain:write`.
+- Tasks carry `labels` (in `tasks_list` items and `brain_get` when there are any; set by the
+  human). New event type `scopes.changed` (the human granted or revoked scopes). Both are
+  accepted by `timeline_query` `types` and `GET /v1/timeline`/`/v1/events` filters.
+- `brain_link` answers `"action":"kept"` (with a `note`) for an entity the human edited less
+  than a minute ago: the human's version stands.
+- The briefing's Inbox names the human's note on an approval they decided
+  (`… for codex (note: …)`); `brain_get` on an approval id returns `note`.
+- The briefing's times (Recent activity, Inbox, the human's questions) are local time with
+  their UTC offset (`10-23 13:00 +03`); JSON fields stay RFC 3339 UTC. Its Project section no
+  longer repeats memories Core already shows.
+
 ### Phase 2: the public REST API `/v1`
 
 - Every MCP tool over HTTP, as JSON resources on the daemon's port: `GET /v1/brain/search`,

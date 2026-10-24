@@ -121,8 +121,8 @@
 				<span class="agent ellipsis" style:color={agentColor(e.agent ?? '')}>{e.agent ?? '—'}</span>
 				<span class="type mono ellipsis">{e.type}</span>
 				<span class="sum" class:note={e.type === 'note'}>{e.summary}</span>
-				{#if e.item?.startsWith('m')}
-					<button type="button" class="item mono" onclick={() => suite.showMemory(e.item ?? '')}>{e.item}</button>
+				{#if e.item && /^[me]\d+$/.test(e.item)}
+					<button type="button" class="item mono" onclick={() => e.item && suite.openDrawer({ kind: e.item.startsWith('m') ? 'memory' : 'entity', id: e.item })}>{e.item}</button>
 				{:else if e.item && e.item !== sid(e.session)}
 					<span class="mono faint">{e.item}</span>
 				{/if}

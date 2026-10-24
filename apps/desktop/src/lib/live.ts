@@ -18,7 +18,7 @@ export type LiveEvent =
 			summary: string;
 			preview: string | null;
 	  }
-	| { type: 'event'; ts: string; id: string; event: string; agent: string; session: Id | null; item: string | null; summary: string }
+	| { type: 'event'; ts: string; id: string; event: string; agent: string; session: Id | null; item: string | null; entity?: string | null; summary: string }
 	| { type: 'note'; ts: string; agent: string; session: Id | null; text: string }
 	| {
 			type: 'session';
