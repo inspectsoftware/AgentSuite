@@ -777,7 +777,7 @@ fn get_returns_every_item_type() {
 fn tool_docs_fit_the_budget() {
     assert!(agentsuite_brain::INSTRUCTIONS.len() <= 600, "{}", agentsuite_brain::INSTRUCTIONS.len());
     let all = tools();
-    assert_eq!(all.len(), 17);
+    assert_eq!(all.len(), 23);
     for t in &all {
         assert!(t.description.chars().count() <= 400, "{} description is {} chars", t.name, t.description.chars().count());
         assert!(t.description.contains(&format!("Example: {}(", t.name)), "{}", t.name);

@@ -7,12 +7,15 @@ rust-version.workspace = true
 
 [dependencies]
 agentsuite-core.workspace = true
+agentsuite-envs.workspace = true
 agentsuite-store.workspace = true
 agentsuite-perms.workspace = true
 base64.workspace = true
 chrono.workspace = true
 fastembed.workspace = true
 ort.workspace = true
+# Webhook secrets.
+rand.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -22,6 +25,8 @@ tempfile.workspace = true
 # Only the broadcast channel for live events; the brain itself is synchronous.
 tokio = { version = "1.54", default-features = false, features = ["sync"] }
 tracing.workspace = true
+# Webhook URLs, parsed as the dispatcher's HTTP client parses them.
+url.workspace = true
 
 [dev-dependencies]
 agentsuite-perms.workspace = true

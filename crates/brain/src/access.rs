@@ -91,7 +91,7 @@ impl Brain {
             return Err(Error::invalid(format!("the note is longer than {NOTE_MAX} characters")).fix("shorten the note, or decide without one"));
         }
         let (op, verb) = if approve { ("api.approval.approve", "approved") } else { ("api.approval.deny", "denied") };
-        self.human(op, json!({"id": id, "note": note}), |who| {
+        let mut out = self.human(op, json!({"id": id, "note": note}), |who| {
             self.write(|tx| {
                 let d = approvals::decide(tx, n, approve, note)?;
                 let mut out = json!({"id": format!("a{n}"), "status": verb, "kind": d.kind, "agent": d.agent, "subject": d.subject, "note": note});
@@ -116,7 +116,15 @@ impl Brain {
                 record_decision(tx, who, &d, verb, note)?;
                 Ok(out)
             })
-        })
+        })?;
+        // A plugin approved is loaded now; its state joins the answer.
+        if out["kind"] == approvals::PLUGIN
+            && let Ok(host) = self.plugin_host()
+            && let Some(p) = host.clone().decided(self, &out, approve)
+        {
+            out["plugin"] = p;
+        }
+        Ok(out)
     }
 
     /// Passes when `ctx`'s agent holds `scope`, re-reading its grants first (the human may have

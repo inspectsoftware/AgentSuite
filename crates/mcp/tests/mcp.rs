@@ -33,6 +33,20 @@ async fn connect() -> (TempDir, Brain, Client, JoinHandle<()>) {
     (dir, brain, client, server)
 }
 
+/// Ends the client and waits for the server task and the session end it starts, which hold the
+/// brain: Windows cannot delete the temp home while brain.db is open.
+async fn close<C, T>(client: C, server: JoinHandle<T>, brain: &Brain) {
+    drop(client);
+    let _ = tokio::time::timeout(Duration::from_secs(10), server).await;
+    let open = || brain.store().read(|c| c.query_row("SELECT count(*) FROM sessions WHERE end_kind IS NULL", [], |r| r.get::<_, i64>(0)).map_err(db_err)).unwrap();
+    for _ in 0..100 {
+        if open() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 async fn call(client: &Client, tool: &str, args: Value) -> CallToolResult {
     let Value::Object(args) = args else { panic!("args must be an object") };
     client.call_tool(CallToolRequestParams::new(tool.to_string()).with_arguments(args)).await.unwrap()
@@ -51,7 +65,7 @@ fn session_row(brain: &Brain) -> (Option<String>, Option<String>) {
 
 #[tokio::test]
 async fn lists_tools_resources_and_prompts() {
-    let (_dir, _brain, client, _server) = connect().await;
+    let (_dir, brain, client, task) = connect().await;
     let info = client.peer_info().unwrap();
     let server = info.server_info.as_ref().unwrap();
     assert_eq!((server.name.as_str(), server.title.as_deref()), ("agentsuite", Some("AgentSuite")));
@@ -80,6 +94,11 @@ async fn lists_tools_resources_and_prompts() {
             "tasks_update",
             "tasks_claim",
             "session_note",
+            "plugins_create",
+            "plugins_list",
+            "env_create",
+            "env_exec",
+            "env_list",
             "suite_help"
         ]
     );
@@ -108,11 +127,12 @@ async fn lists_tools_resources_and_prompts() {
     assert!(missing.to_string().contains("fix:"), "{missing}");
     let handoff = client.get_prompt(GetPromptRequestParams::new("handoff")).await.unwrap();
     assert!(!handoff.messages.is_empty());
+    close(client, task, &brain).await;
 }
 
 #[tokio::test]
 async fn session_remember_search_and_teaching_errors() {
-    let (_dir, brain, client, _server) = connect().await;
+    let (_dir, brain, client, server) = connect().await;
 
     let early = call(&client, "brain_search", json!({"query": "anything"})).await;
     assert_eq!(early.is_error, Some(true));
@@ -136,6 +156,7 @@ async fn session_remember_search_and_teaching_errors() {
     assert!(text(&bad).contains("\nfix: brain_remember("), "{}", text(&bad));
     let unknown = call(&client, "brain_nope", json!({})).await;
     assert_eq!(unknown.is_error, Some(true));
+    close(client, server, &brain).await;
 }
 
 #[tokio::test]
@@ -153,4 +174,41 @@ async fn dropping_the_client_auto_ends_the_session() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(session_row(&brain).1.as_deref(), Some("auto"));
+}
+
+/// Counts `notifications/tools/list_changed`.
+#[derive(Clone)]
+struct Watcher(std::sync::Arc<tokio::sync::Notify>, ClientConfig);
+
+impl rmcp::ClientHandler for Watcher {
+    fn get_info(&self) -> ClientConfig {
+        self.1.clone()
+    }
+
+    async fn on_tool_list_changed(&self, _cx: rmcp::service::NotificationContext<RoleClient>) {
+        self.0.notify_one();
+    }
+}
+
+#[tokio::test]
+async fn a_loaded_plugin_tells_connected_clients_their_tool_list_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let brain = Brain::open(dir.path(), Config { embedding_model: "hash".into(), ..Config::default() }).unwrap();
+    let (server_io, client_io) = tokio::io::duplex(1 << 16);
+    let b = brain.clone();
+    let server = tokio::spawn(async move { AgentSuiteServer::new(b).serve(server_io).await.unwrap().waiting().await.unwrap() });
+    let changed = std::sync::Arc::new(tokio::sync::Notify::new());
+    let info = ClientConfig::new(ClientCapabilities::default(), Implementation::new("test-client", "1"));
+    let client = Watcher(changed.clone(), info).serve(client_io).await.unwrap();
+    client.list_all_tools().await.unwrap();
+    // What the plugin host records once the human's approval loaded a plugin.
+    let b = brain.clone();
+    tokio::task::spawn_blocking(move || b.record_plugin_loaded("human", None, "loaded plugin_demo (demo v1)", &json!({"plugin": "demo"})))
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), changed.notified()).await.expect("no tools/list_changed within 10 s");
+    let events = brain.timeline(Default::default()).unwrap();
+    assert!(events.to_string().contains("plugin.loaded"), "{events}");
+    close(client, server, &brain).await;
 }

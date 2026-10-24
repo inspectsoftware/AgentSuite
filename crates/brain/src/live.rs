@@ -60,6 +60,14 @@ pub enum LiveEvent {
         state: &'static str,
         end_kind: Option<&'static str>,
     },
+    /// What a job (`env_exec`, an env's creation) printed, as it runs: stdout and stderr in the
+    /// order they came, secrets redacted, at most 16 KB per event (a burst is cut in the middle).
+    #[serde(rename = "job.output")]
+    JobOutput { ts: String, job: String, env: String, agent: String, session: Option<String>, text: String },
+    /// A job ended: `state` done (any exit code), failed or timeout. `entity` is the project of
+    /// the session that started it.
+    #[serde(rename = "job.ended")]
+    JobEnded { ts: String, job: String, env: String, agent: String, session: Option<String>, entity: Option<String>, state: String, exit_code: Option<i64> },
 }
 
 thread_local! {

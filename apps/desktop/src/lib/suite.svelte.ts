@@ -6,10 +6,10 @@ import { fromTimeline, toRow, WRITE_TOOLS, type LiveEvent, type Row } from './li
 import { store } from './store';
 import { term } from './term.svelte';
 
-export type View = 'live' | 'map' | 'memories' | 'tasks' | 'files' | 'timeline' | 'agents' | 'approvals' | 'inbox' | 'settings';
+export type View = 'live' | 'map' | 'memories' | 'tasks' | 'files' | 'timeline' | 'agents' | 'approvals' | 'inbox' | 'envs' | 'plugins' | 'settings';
 export type Theme = 'dark' | 'light' | 'system';
 
-/** The sidebar, in order; Ctrl+1–9 and Ctrl+0 switch to them. */
+/** The sidebar, in order. */
 export const VIEWS: { id: View; label: string }[] = [
 	{ id: 'live', label: 'Live' },
 	{ id: 'map', label: 'Brain map' },
@@ -20,8 +20,13 @@ export const VIEWS: { id: View; label: string }[] = [
 	{ id: 'agents', label: 'Agents' },
 	{ id: 'approvals', label: 'Approvals' },
 	{ id: 'inbox', label: 'Inbox' },
+	{ id: 'envs', label: 'Environments' },
+	{ id: 'plugins', label: 'Plugins' },
 	{ id: 'settings', label: 'Settings' }
 ];
+
+/** Ctrl+1–9 and Ctrl+0: the first nine views, then Settings (the palette reaches the rest). */
+export const SHORTCUTS: View[] = [...VIEWS.slice(0, 9).map((v) => v.id), 'settings'];
 
 /** What a drawer shows: an entity (project, person, topic, …), an agent, or a memory. */
 export interface DrawerRef {
@@ -233,7 +238,9 @@ class Suite {
 		} else if (ev.type === 'session') {
 			this.soon('sessionsSoon', 300, () => this.loadSessions());
 		}
-		if (ev.type !== 'call' || WRITE_TOOLS.has(ev.tool)) {
+		if (ev.type === 'job.output') {
+			// Environments follows the output itself; the status cards do not change with it.
+		} else if (ev.type !== 'call' || WRITE_TOOLS.has(ev.tool)) {
 			// Counts on the status cards follow changes without waiting for the next poll.
 			this.soon('statusSoon', 500, () => this.refresh());
 		}

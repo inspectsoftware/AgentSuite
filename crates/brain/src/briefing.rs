@@ -33,7 +33,12 @@ impl Brain {
             Some(r) => format!("Search: keyword-only ({r}).\n"),
         };
         let head = match ctx.session_id {
-            Some(s) => format!("# AgentSuite briefing\nSession s{s} · agent {} · scopes {}\n", ctx.agent_id.as_deref().unwrap_or("?"), ctx.scopes.join(" ")),
+            Some(s) => format!(
+                "# AgentSuite briefing\nSession s{s} · agent {} · scopes {}\nEnvironments: {}.\n",
+                ctx.agent_id.as_deref().unwrap_or("?"),
+                ctx.scopes.join(" "),
+                self.env_runtime()
+            ),
             None => format!("# AgentSuite briefing\nNo session yet: {}\n", crate::session::START_EXAMPLE),
         };
         // What follows is brain content: a key made for files alone must not read it here.

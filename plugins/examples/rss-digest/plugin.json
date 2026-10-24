@@ -1,0 +1,21 @@
+{
+  "name": "rss-digest",
+  "language": "js",
+  "source": "plugin.js",
+  "manifest": {
+    "capabilities": ["brain-remember", "http-fetch"],
+    "http_allow": ["hnrss.org", "feeds.bbci.co.uk", "github.com"]
+  },
+  "example": {
+    "xml": "<rss><channel><title>Demo</title><item><title>First &amp; best</title><link>https://example.com/1</link><pubDate>Fri, 23 Oct 2026 10:00:00 GMT</pubDate></item><item><title><![CDATA[Second <b>one</b>]]></title><link>https://example.com/2</link></item></channel></rss>",
+    "limit": 5
+  },
+  "expect": {
+    "feed": "Demo",
+    "count": 2,
+    "items": [
+      { "title": "First & best", "link": "https://example.com/1", "date": "Fri, 23 Oct 2026 10:00:00 GMT" },
+      { "title": "Second one", "link": "https://example.com/2", "date": "" }
+    ]
+  }
+}

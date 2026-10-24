@@ -66,8 +66,8 @@ if (-not $crt) {
     Stop-Build 'the Visual C++ runtime (VC\Redist\MSVC\<version>\x64\Microsoft.VC14x.CRT) was not found' 'add "Desktop development with C++" to the Visual Studio Build Tools (Rust needs it too), then run this again'
 }
 
-Write-Host "Building agentsuited and agentsuite-mcp $version (release)"
-Invoke-Native cargo @('build', '--release', '--locked', '--manifest-path', "$root\Cargo.toml", '-p', 'agentsuite-daemon', '-p', 'agentsuite-shim') 'fix the build error above, then run this again'
+Write-Host "Building agentsuited, agentsuite-mcp and agentsuite $version (release)"
+Invoke-Native cargo @('build', '--release', '--locked', '--manifest-path', "$root\Cargo.toml", '-p', 'agentsuite-daemon', '-p', 'agentsuite-shim', '-p', 'agentsuite-cli') 'fix the build error above, then run this again'
 
 Write-Host 'Building the desktop app (release)'
 $pnpm, $pnpmArgs = 'pnpm', @()

@@ -7,6 +7,91 @@ with an entry here for the version it describes (`crates/api/tests/openapi.rs` c
 
 ## 0.1.0 (unreleased)
 
+### Phase 4: integration
+
+- `docs/openapi.json` (36 operations), `docs/TOOLS.md` and the SDKs' generated layer
+  (`sdks/typescript/src/generated.ts`, `sdks/python/agentsuite/_generated.py`) regenerated from
+  the combined Phase 4 surface below; nothing changed beyond those entries.
+  `plugins/examples/install.mjs` now waits for the build and names the approval to grant.
+- `plugins_list` takes `wait_secs` (with `name`, 0-20, default 0): it waits while that plugin's
+  newest version builds (`GET /v1/plugins?name=word-count&wait_secs=20`). `plugins_create` again
+  with the same arguments also waits for that build (`unchanged: true`); a different source while
+  a version builds is a Conflict naming that version. A version that reaches `pending` withdraws
+  the approvals of older pending versions: they read `expired` with the note "… is superseded by
+  vN (aM)", recorded as `approval.decided` by `agentsuite`. A Rust source the check refuses gets
+  a Rust fix line.
+- `POST /v1/call/{tool}` documents both replies, `application/json` and `text/markdown`
+  (`suite_help`, `plugin_<name>`); the SDKs type `call()`/`postCallByTool` as
+  `Record<string, unknown> | string` (`dict[str, Any] | str`). `GET /v1/events` documents
+  `job.ended` (no `id:` line; `data` `{ts, type, agent, session, item, entity, env, state,
+  exit_code}`). Path parameters `name` (an environment) and `job` are described as such.
+- `env_exec` on an env whose venv or image is gone fails the job and marks the env `failed`,
+  with the exact `env_create` call (the env's own settings) that builds it again; `env_create`
+  of such an env rebuilds it instead of answering `exists`. The env_create examples no longer
+  pass `python_version` (venvs use the Python on PATH).
+- Webhooks get the events of the sessions the daemon closes as it starts and as it stops (the
+  latter are sent on the next start). Job ids continue past imported ones.
+- SDKs: a session the SDK opened itself is reopened once when the daemon forgot it; text
+  replies are strings; an unreachable daemon is `AgentSuiteError` code `unreachable`; leaving
+  `events()` closes the connection. CLI: `env exec`/`env job` exit with the command's exit code
+  (1 for failed, timeout or lost jobs), `--` ends the flags, `--takeover` is a switch, and
+  `events` opens no session.
+
+### Phase 4: the desktop app's views
+
+- New timeline event `env.deleted` (the human deleted an env in the app; also on `/v1/events`
+  and for webhooks). Owner routes for the app's Environments, Plugins and Settings views:
+  `GET`/`POST /api/envs`, `DELETE /api/envs/{name}`, `GET /api/jobs`, `GET /api/jobs/{id}`,
+  `GET /api/jobs/{id}/log`, `POST /api/jobs/{id}/stop`, `GET /api/plugins`,
+  `GET /api/plugins/{name}`, `POST /api/webhooks` (a hook for an API key, its secret once),
+  `POST /api/webhooks/{id}/deliveries/{delivery}/retry`, and `tool` on `GET /api/timeline`
+  (docs/DESKTOP.md).
+
+### Phase 4: plugins
+
+- MCP tools `plugins_create` and `plugins_list` and REST routes `POST /v1/plugins`,
+  `GET /v1/plugins?name=`. A plugin is one Rust, Python or JavaScript file implementing
+  `wit/agentsuite-plugin.wit` (`describe()`, `call(input)`), built into a WebAssembly component
+  (in Docker/Podman when an engine answers, else with local toolchains), checked, and kept
+  `pending` behind a `plugin` approval that shows its source, manifest and capabilities. Once the
+  human approves it, the tool `plugin_<name>` appears without a restart (MCP clients get
+  `notifications/tools/list_changed`; REST clients call it with `POST /v1/call/plugin_<name>`).
+  Its reply is untrusted text, wrapped. New timeline event `plugin.loaded` (also on
+  `/v1/events`). `config.toml` gains `[plugins]` (`build`, `toolchains`).
+
+### Phase 4: environments
+
+- MCP tools `env_create`, `env_exec`, `env_list` and REST routes `POST /v1/envs`, `GET /v1/envs`,
+  `POST /v1/envs/{name}/exec`, `GET /v1/jobs/{job}` (waits up to `wait_secs`, default 20, for
+  the job to end; `?wait_secs=0` answers at once). An env is a Docker/Podman image (no network
+  unless approved, only the workspace at `/work`, `[envs]` CPU/memory/time limits, non-root),
+  or without an engine a venv (uv, else `python -m venv`) that isolates nothing; the briefing's
+  third line and `env_list` say which. Jobs are `j5` ids (`brain_get` reads them too): exit
+  code, 4 KB of output (head and tail, untrusted), the full log in the workspace at
+  `.agentsuite/logs/j5.log`. `network: true` files an `env_network` approval (none for an agent
+  holding `env:network`), `secrets` an `env_secrets` one; secret values come from the OS
+  keychain and are redacted from output, logs and replies. New timeline event `env.created`;
+  `/v1/events` streams `job.ended` (`item` the job, no output). Owner routes for the app:
+  `GET /api/secrets` (names, never values), `PUT /api/secrets/{name} {"value"}`,
+  `DELETE /api/secrets/{name}`. `config.toml` gains `[envs]` (`runtime`, `cpus`, `memory_mb`,
+  `timeout_secs`, `keyring_service`).
+
+### Phase 4: webhooks, SDKs and the CLI
+
+- Webhooks, per API key: `POST /v1/webhooks {url, events, project?}` (the reply's `secret`,
+  `whsec_…`, is shown once), `GET /v1/webhooks`, `DELETE /v1/webhooks/{id}`,
+  `GET /v1/webhooks/{id}/deliveries`. Every matching event is POSTed as the JSON
+  `GET /v1/events` streams plus `hook`, signed `X-AgentSuite-Signature: sha256=<hex HMAC-SHA256
+  of the body>`, with `X-AgentSuite-Event`, `X-AgentSuite-Delivery` (`d17`, the same on every
+  retry) and `X-AgentSuite-Hook`. Non-2xx answers are retried after 1, 3, 9, 27, 81 and 243
+  minutes and 6 hours (8 tries). Agent tokens cannot register hooks; a revoked key's hooks stop.
+  The tool behind the routes, `webhooks`, is not in MCP's tool list. Owner routes for the app:
+  `GET /api/webhooks`, `DELETE /api/webhooks/{id}`, `GET /api/webhooks/{id}/deliveries`.
+- Response examples in `docs/openapi.json` are per route for tools with several routes.
+- SDKs: `@agentsuite/sdk` (TypeScript, `sdks/typescript`) and `agentsuite` (Python, sync and
+  async, `sdks/python`), their typed layer generated from `docs/openapi.json` by
+  `scripts/gen-sdks.mjs`. CLI: `agentsuite` (`crates/cli`).
+
 ### Phase 3: the viewer's daemon side
 
 - Ask mode: the human can ask an agent from the app; the question is a task assigned to it,

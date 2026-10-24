@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { api, qs, toProblem, type Approval, type Problem } from '../api';
+	import { api, qs, toProblem, type Approval, type PluginReview as Review, type Problem } from '../api';
 	import { wordDiff } from '../diff';
 	import Header from '../components/Header.svelte';
+	import PluginReview from '../components/PluginReview.svelte';
 	import { scopeText } from '../components/Scopes.svelte';
 	import { ago, agentColor, sid, span, stamp } from '../format';
 	import { suite } from '../suite.svelte';
@@ -17,7 +18,15 @@
 	let busy = $state<Set<string>>(new Set());
 	let seq = 0;
 
-	const KIND: Record<string, string> = { scope: 'Scope request', delete: 'Bulk delete', plugin: 'New plugin', env_network: 'Network environment', terminal: 'Terminal command' };
+	const KIND: Record<string, string> = {
+		scope: 'Scope request',
+		delete: 'Bulk delete',
+		plugin: 'New plugin',
+		env_network: 'Network environment',
+		env_secrets: 'Environment secrets',
+		terminal: 'Terminal command'
+	};
+	const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
 
 	async function load(more = false) {
 		const n = ++seq;
@@ -99,7 +108,8 @@
 					<button type="button" class="link agent" style:color={agentColor(a.agent)} onclick={() => suite.openDrawer({ kind: 'agent', id: a.agent, label: a.agent })}>{a.agent}</button>
 					<span class="muted">asked {ago(a.created_at, suite.now)}{a.session ? ` in ${sid(a.session)}` : ''} · {stamp(a.created_at)}</span>
 				</div>
-				{#if a.reason}<p class="why"><span class="label-caps">Why</span> {a.reason}</p>{/if}
+				<!-- A plugin's reason is its own description, which the review shows marked as the plugin's. -->
+				{#if a.reason && a.kind !== 'plugin'}<p class="why"><span class="label-caps">Why</span> {a.reason}</p>{/if}
 				{#if a.note}<p class="why"><span class="label-caps">Your note</span> {a.note}</p>{/if}
 
 				<div class="preview">
@@ -128,9 +138,21 @@
 								</li>
 							{/each}
 						</ul>
-					{:else if a.kind === 'plugin'}
-						{#if a.details?.capabilities}<p class="small">Asks for: <span class="mono">{str(a.details.capabilities)}</span></p>{/if}
-						{#if a.details?.source}<pre class="pre">{str(a.details.source)}</pre>{/if}
+					{:else if a.kind === 'plugin' && a.details}
+						<PluginReview r={a.details as Review} max="420px" />
+					{:else if (a.kind === 'env_network' || a.kind === 'env_secrets') && a.details}
+						{@const d = a.details}
+						<p>
+							{#if a.kind === 'env_network'}Jobs in env <span class="mono">{a.subject}</span> get network access: they can reach the internet and this network.{:else}Jobs in env
+								<span class="mono">{a.subject}</span> get these secrets from your OS keychain as environment variables (redacted from their output and logs):{/if}
+						</p>
+						<dl class="dl">
+							<div><dt>Built from</dt><dd class="mono">{d.image ?? (d.python_version ? `python ${d.python_version}` : 'the default Python')}</dd></div>
+							<div><dt>Packages</dt><dd class="mono">{list(d.packages).join(', ') || 'none'}</dd></div>
+							<div><dt>Network</dt><dd>{d.network ? 'yes' : 'no'}</dd></div>
+							<div><dt>Secrets</dt><dd class="mono">{list(d.secrets).join(', ') || 'none'}</dd></div>
+						</dl>
+						{#if a.kind === 'env_secrets' && a.status === 'pending'}<p class="small muted">Store their values in Settings › Secrets; the env's jobs fail until they are there.</p>{/if}
 					{:else if a.kind === 'terminal'}
 						<pre class="pre">{str(a.details?.command ?? a.subject)}</pre>
 					{:else if a.details && 'before' in a.details && 'after' in a.details}
@@ -155,7 +177,7 @@
 			</article>
 		{:else}
 			<div class="empty panel">
-				{#if problem}{problem.offline ? 'Start the daemon to see approvals.' : problem.message}{:else if suite.online === false}Start the daemon to see approvals.{:else if loading}Loading…{:else if tab === 'pending'}Nothing is waiting for you. Agents ask here when they need a scope, want to delete many items, or later, a plugin or a network environment.{:else}No decisions yet.{/if}
+				{#if problem}{problem.offline ? 'Start the daemon to see approvals.' : problem.message}{:else if suite.online === false}Start the daemon to see approvals.{:else if loading}Loading…{:else if tab === 'pending'}Nothing is waiting for you. Agents ask here when they need a scope, want to delete many items, add a plugin, or give an environment network access or secrets.{:else}No decisions yet.{/if}
 			</div>
 		{/each}
 		{#if next}<button type="button" class="btn md outline more" disabled={loading} onclick={() => load(true)}>Load more</button>{/if}

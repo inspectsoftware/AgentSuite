@@ -15,6 +15,8 @@ pub struct Config {
     pub maintenance: Maintenance,
     pub sync: SyncRepo,
     pub watcher: Watcher,
+    pub envs: agentsuite_brain::EnvsConfig,
+    pub plugins: agentsuite_plugins::Config,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -125,6 +127,26 @@ session_idle_minutes = 120
 # folders = ['C:\Users\you\Downloads']
 folders = []
 
+[envs]
+# Where env_create builds environments: "auto" (Docker or Podman when one answers, else venvs),
+# "container" (Docker or Podman only) or "venv" (uv or python -m venv: not sandboxed).
+runtime = "auto"
+# What one container job may use (venvs cannot be limited).
+cpus = 2.0
+memory_mb = 2048
+# Longest a job may run, in seconds; env_exec's timeout_secs may only lower it.
+timeout_secs = 300
+# OS keychain service the env secrets are kept under (Settings > Secrets).
+keyring_service = "agentsuite"
+
+[plugins]
+# How plugins_create builds plugins: "auto" (in Docker or Podman when one answers, else with the
+# toolchains below or on PATH), "container" or "local".
+build = "auto"
+# A folder of local toolchains (python/ from pip --target, node/ from npm install, cargo/ as
+# CARGO_HOME); "" = PATH only. See docs/PLUGINS.md.
+toolchains = ""
+
 # [sync]
 # Private git repo that `agentsuited sync` moves the brain through between devices.
 # `agentsuited sync --repo URL` adds this section for you.
@@ -164,6 +186,16 @@ impl Config {
         if self.maintenance.session_idle_minutes == 0 {
             return Err("[maintenance] session_idle_minutes = 0 would close every session at once\nfix: session_idle_minutes = 120 (any value from 1)".into());
         }
+        if agentsuite_plugins::Mode::parse(&self.plugins.build).is_none() {
+            return Err(format!("[plugins] build = \"{}\" is not auto, container or local\nfix: build = \"auto\"", self.plugins.build));
+        }
+        let e = &self.envs;
+        if !["auto", "container", "venv"].contains(&e.runtime.as_str()) {
+            return Err(format!("[envs] runtime = \"{}\" is not auto, container or venv\nfix: runtime = \"auto\"", e.runtime));
+        }
+        if !(e.cpus > 0.0 && e.memory_mb >= 64 && e.timeout_secs >= 1 && !e.keyring_service.trim().is_empty()) {
+            return Err("[envs] needs cpus above 0, memory_mb of 64 or more, timeout_secs of 1 or more and a keyring_service\nfix: cpus = 2.0, memory_mb = 2048, timeout_secs = 300, keyring_service = \"agentsuite\"".into());
+        }
         Ok(())
     }
 
@@ -176,6 +208,7 @@ impl Config {
             snapshot_keep_days: self.maintenance.snapshot_keep_days,
             soft_delete_days: self.maintenance.soft_delete_days,
             session_idle_minutes: self.maintenance.session_idle_minutes,
+            envs: self.envs.clone(),
         }
     }
 }

@@ -252,3 +252,143 @@ export interface InboxItem {
 	project: Ref | null;
 	created_at: string;
 }
+
+/** An environment as `/api/envs` lists it (`env_list` plus who made it). */
+export interface Env {
+	name: string;
+	state: 'creating' | 'ready' | 'failed';
+	/** docker, podman, uv or venv. */
+	runtime: string;
+	image?: string;
+	python?: string;
+	packages: string[];
+	network: boolean;
+	/** Names of the keychain secrets its jobs get. */
+	secrets?: string[];
+	size?: number;
+	error?: string;
+	last_used?: string;
+	/** Jobs running in it now (`j7`). */
+	running?: string[];
+	/** The job that built it. */
+	job?: string | null;
+	created_by?: string;
+	created_at?: string;
+}
+
+/** `/api/envs`: what new environments get here, whether that is a sandbox, and the envs. */
+export interface EnvList {
+	runtime: string;
+	sandboxed: boolean;
+	envs: Env[];
+	note?: string;
+}
+
+/** A job (`j5`): an env's creation or one command. `output` is raw head and tail (so far, while it runs). */
+export interface Job {
+	id: string;
+	kind: 'create' | 'exec';
+	env: string;
+	cmd: string;
+	project: string | null;
+	state: 'running' | 'done' | 'failed' | 'timeout' | 'lost';
+	exit_code: number | null;
+	error: string | null;
+	output: string;
+	bytes: number;
+	/** The full log, relative to the project workspace (exec jobs). */
+	log: string | null;
+	agent: string;
+	session: string | null;
+	started_at: string;
+	ended_at: string | null;
+	ms: number | null;
+}
+
+/** What a plugin version's approval shows the human (and the Plugins view's source viewer). */
+export interface PluginReview {
+	plugin?: string;
+	version?: number;
+	tool?: string;
+	language?: string;
+	capabilities?: string[];
+	http_allow?: string[];
+	manifest?: unknown;
+	description?: string;
+	input_schema?: unknown;
+	sha256?: string;
+	built_with?: string;
+	source?: string;
+	approval?: string;
+	status?: Approval['status'];
+	decided_by?: string | null;
+	decided_at?: string | null;
+}
+
+/** A plugin as `/api/plugins` lists it; `/api/plugins/{name}` adds `review`, `description`, `log`, `last_error`. */
+export interface Plugin {
+	name: string;
+	tool: string;
+	state: 'building' | 'pending' | 'active' | 'disabled' | 'failed' | 'replaced';
+	version: number;
+	language: string;
+	capabilities: string[];
+	calls: number;
+	http_allow?: string[];
+	approval?: string;
+	note?: string;
+	errors?: string[];
+	/** A newer version than the main one (pending, building, failed). */
+	latest?: { version: number; state: Plugin['state']; approval?: string; note?: string; errors?: string[]; review?: PluginReview | null };
+	description?: string;
+	last_error?: string;
+	log?: string;
+	review?: PluginReview | null;
+}
+
+/** The last try of a webhook. */
+export interface HookTry {
+	state: string;
+	status: number | null;
+	error: string | null;
+	at: string | null;
+}
+
+/** A webhook (`w3`), owned by an API key's agent; never its secret. */
+export interface Webhook {
+	id: string;
+	url: string;
+	events: string[];
+	project: string | null;
+	agent: string;
+	created_at: string;
+	pending: number;
+	delivered: number;
+	failed: number;
+	last: HookTry | null;
+	/** Only in the answer that creates it. */
+	secret?: string;
+	note?: string;
+}
+
+/** One event sent (or to be sent) to a webhook. */
+export interface Delivery {
+	id: string;
+	event: string;
+	type: string;
+	state: 'pending' | 'delivered' | 'failed';
+	attempts: number;
+	status: number | null;
+	error: string | null;
+	created_at: string;
+	last_attempt_at: string | null;
+	next_attempt_at: string | null;
+	delivered_at: string | null;
+}
+
+/** An env secret's name, the envs asking for it, and whether the OS keychain holds it. Never a value. */
+export interface Secret {
+	name: string;
+	envs: string[];
+	set: boolean;
+}

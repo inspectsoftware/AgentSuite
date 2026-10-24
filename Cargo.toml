@@ -10,6 +10,10 @@ members = [
   "crates/daemon",
   "crates/shim",
   "crates/watcher",
+  "crates/envs",
+  "crates/plugins",
+  "crates/webhooks",
+  "crates/cli",
   "tests",
 ]
 # The desktop app (Tauri) has its own lockfile and target dir.
@@ -28,10 +32,15 @@ agentsuite-perms = { path = "crates/perms" }
 agentsuite-api = { path = "crates/api" }
 agentsuite-mcp-server = { path = "crates/mcp" }
 agentsuite-watcher = { path = "crates/watcher" }
+agentsuite-envs = { path = "crates/envs" }
+agentsuite-plugins = { path = "crates/plugins" }
+agentsuite-webhooks = { path = "crates/webhooks" }
 
 anyhow = "1"
 axum = "0.8.9"
 base64 = "0.23"
+# Docker Engine API (also Podman's Docker-compatible socket): named pipe on Windows, Unix socket.
+bollard = { version = "0.21.1", default-features = false, features = ["pipe"] }
 chrono = { version = "0.4.45", features = ["serde"] }
 criterion = "0.8"
 dirs = "7"
@@ -39,6 +48,8 @@ fastembed = { version = "7.2", default-features = false, features = ["ort-downlo
 futures = "0.3"
 http = "1"
 jsonschema = { version = "0.60", default-features = false }
+# The OS keychain (Windows Credential Manager, macOS Keychain, Secret Service) for env secrets.
+keyring = "4.2"
 notify = "8.2"
 # Same exact version fastembed pins; only for the process-wide ONNX Runtime environment.
 ort = { version = "=2.0.0-rc.15", default-features = false }
@@ -59,6 +70,7 @@ tokio = { version = "1.54", features = ["full"] }
 toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2.5"
 utoipa = "5"
 
 # Full debug info made target/ grow past 100 GB (every test binary carries all of it).

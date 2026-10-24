@@ -1,0 +1,22 @@
+[package]
+name = "agentsuite-envs"
+description = "Named sandboxed environments for AgentSuite: Docker/Podman containers, uv or python -m venv as the fallback, jobs with streamed output"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agentsuite-core.workspace = true
+bollard.workspace = true
+futures.workspace = true
+keyring.workspace = true
+# The JSON Schema of Cmd, for the env_exec tool's arguments.
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

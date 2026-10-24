@@ -1049,3 +1049,418 @@ minutes (measured: stop failed at 10,049 ms, the daemon still up 70 s later). `W
 sets a flag the pass checks every 500 notes (stop: 386 ms on the same brain). The stopped pass
 writes no marker, so the next start writes every note again and finishes (50,000 notes in 105 s
 on the next start, marker written).
+
+## 2026-10-24 — Phase 4: webhooks, SDKs, the CLI, examples
+
+**Webhooks are one tool behind four routes, and MCP does not list it.** `webhooks` (`action`
+create, list, delete, deliveries) goes through `Brain::call` like every write (scope, audit,
+`tool.called`, the live feed), and `/v1/webhooks` maps onto it with fixed actions. MCP clients
+cannot receive a callback, so the tool would only cost every agent 400 chars of tool list:
+`mcp_tools()` leaves it out, `suite_help` and `/v1/call` still know it.
+
+**Only API keys and the owner register hooks.** "Per API key" is the contract, and it is also the
+safe line: a hook is a standing channel out of the brain, and an agent token is an AI's own
+credential, so an AI could open one without the human ever seeing it. Agent tokens get Forbidden
+with the fix "ask the human for an API key". The owner's token (the human's own programs, the CLI)
+may, as it may do everything. A hook belongs to the key's agent (`key-<name>`); a key sees and
+deletes only its own, and another key's id is NotFound, not Forbidden.
+
+**A hook needs brain:read, at every delivery.** Receiving events is reading the brain, the same
+scope `GET /v1/events` checks. Events are queued only for hooks whose agent still holds
+brain:read and, when credentials act as it, still has a live one; a delivery due after a revoke
+fails untried. So revoking a key in the app stops its hooks within one event.
+
+**`events` is required; `["*"]` is every type.** An implicit "everything" would include
+`job.output` (one event per chunk of a running build) and grow with every new event type.
+
+**The secret lives in the database, shown once.** HMAC needs the key itself at every delivery,
+so it cannot be hashed like credentials. The tables are this device's own (never exported; import
+and restore keep them as they are, so a restore never revives a deleted hook), the reply that
+created a hook is the only place the secret appears, and the live feed's preview scrubs it
+(`whsec_…`). The HMAC key is the whole secret string, so receivers paste it as they got it.
+
+**The body is the SSE event plus `hook`.** One parser for `GET /v1/events` and webhooks (both SDKs
+share the `Event` type). `X-AgentSuite-Delivery` (`d17`) and the body are the same on every retry:
+at least once and unordered; receivers dedupe on the event `id`.
+
+**Backoff ×3 from a minute, capped at 6 h: 8 tries over about 12 hours** (1, 3, 9, 27, 81, 243 min,
+6 h). 2xx within 10 s is delivered; a redirect is a failure (not followed: it could point
+anywhere, the daemon included). The queue is rows in SQLite, so retries survive restarts; an event
+is queued when it happens, and a daemon that crashes between an event and its row loses that one.
+Finished deliveries are kept 7 days, at most 200 per hook.
+
+**The dispatcher starts before anything writes, and catches the last events on the way out.**
+It subscribes right after the brain opens, before the last run's sessions are closed, plugins
+settled or maintenance runs, so the digests of sessions a crash left open reach their hooks. At
+shutdown the daemon subscribes as it begins stopping and, after the final session close, queues
+what the stopped listener missed; those rows go out on the next start. An event the listener
+took in its last moments may be queued twice, which at-least-once allows.
+
+**One slow receiver holds up no other hook.** The first dispatcher sent a batch and waited for
+all of it: on Windows a refused connection to localhost takes 2 s, so one dead hook delayed
+every other hook's deliveries by 2 s a batch (seen in the app check). Now each try is its own
+task (at most 32 in flight), and a claimed delivery is leased for 60 s instead of held in memory,
+so it is sent once, and a daemon that dies mid-send retries it a minute later.
+
+**Where a hook may point.** https anywhere; plain http only to localhost or a private-network or
+link-local IP (events in the clear across the internet are a leak); no `user:password@` (it would
+be stored and listed); never the daemon itself: refused at create time (from `daemon.addr`) and at
+every try (the host resolved, any address on the daemon's port that is loopback, unspecified, its
+own, or private when it listens on every interface). The receiver's answer body is never stored,
+so a key learns only a status code about the URLs it names.
+
+**The OpenAPI reply example is per route for a multi-route tool.** `response_doc` takes the first
+JSON example after `<action>: ` in the help's Response section, so `GET /v1/webhooks` documents the
+list, not the create reply; the SDK reply types come from these examples.
+
+**The SDKs' typed layer comes from one small generator, not openapi-typescript or
+datamodel-code-generator.** `scripts/gen-sdks.mjs` (Node, no dependencies) writes both languages
+from `docs/openapi.json`, the same way, deterministically; `--check` in CI. One method per
+operationId (`getBrainSearch`, `get_brain_search`) on `suite.api`, so routes added later (envs,
+plugins) appear with a regeneration and no hand-written code. Replies in the spec are untyped
+objects with documented examples, so reply types are inferred from the example with every field
+optional and open (`[key: string]: unknown`, `TypedDict(total=False)`): typed where it helps,
+never a parse error when the daemon adds a field.
+
+**Python is typed with TypedDicts, and events are a dataclass.** Replies stay the dicts the API
+sent (forward compatible, no copying), typed for editors and mypy; `Event` is a frozen dataclass
+because it is one fixed shape both SSE and webhooks produce. `httpx` gives sync and async from one
+dependency; the async client is a twin of the sync one rather than a wrapper (boring beats clever:
+each reads top to bottom). Python 3.11+ (`typing.Required`).
+
+**The TypeScript SDK needs only fetch and WebCrypto,** so it runs in Node 20+, Deno, Bun and a
+browser. `verifySignature` uses `crypto.subtle.verify` (constant time).
+
+**`agent` opens a session only for the owner's token.** With `daemon.token` a script must name
+the agent it acts as; the SDKs open that session lazily on the first call. API keys and agent
+tokens are their own agent (implicit sessions), so the option is ignored for them rather than
+failing with Forbidden. A session the SDK opened itself is reopened once, and the request
+retried, when the daemon answers `no_session` or "is not open on /v1" (a daemon restart, an idle
+close); concurrent callers share the one new session, and a session the caller passed is never
+replaced. A failed open is not cached. Text replies (`suite_help`, `plugin_<name>`) come back as
+strings (`POST /v1/call/{tool}` documents both `application/json` and `text/markdown`, so the
+generated type is `Record<string, unknown> | string`), and a daemon that cannot be reached is
+`AgentSuiteError` with code `unreachable` and a fix, not a bare fetch/httpx error.
+
+**The CLI keeps one session per agent name for the owner.** `agentsuite` with `daemon.token`
+runs as agent `cli` (`--agent` to change), in a session kept in `<home>/cli-session` and reopened
+when the daemon forgot it: a script calling it a hundred times makes one session, not a hundred
+started/ended pairs. Lines by default, the API's JSON with `--json`, events one JSON object per
+line. Exit 1 prints the problem and its `fix`; 2 is a usage error. `env exec`/`env job` exit with
+the command's exit code (1 for failed, timeout, lost), so `agentsuite env exec py pytest && deploy`
+stops on failing tests. A command's own `--flags` go after `--` (as with `kubectl exec` and
+`cargo run`), not docker-style (flags end at the command): with docker-style parsing a trailing
+`--home`/`--url`/`--token` silently became part of the command and the CLI talked to the default
+daemon. Without `--`, a misplaced flag is a usage error that shows the `--` form. `events` opens
+no session (the owner's token needs none), so a stale `cli-session` cannot break it. `env` and `plugins` go through
+`POST /v1/call/<tool>`, so they work whatever resource routes those get; `keys` and `approvals`
+use the owner's `/api` (a key gets a plain "these are the human's" error). `files read` prints the
+file unwrapped (a program reads it; `<<`/`>>` inside come back as `‹‹`/`››`, as the brain stores
+the wrapped text).
+
+**The installer puts the CLI in `{app}\cli`.** `agentsuite.exe` and the app's `AgentSuite.exe` are
+one file name on Windows. With "Add to PATH" the cli folder comes first, so `agentsuite` in a
+terminal is the CLI, not the app; the VC++ runtime DLLs are copied beside it too.
+
+**Examples are tested.** The TypeScript suite runs the meeting-note script, the webhook listener
+and the GitHub Action against a temp daemon; pytest runs the notebook's code cells. The Action is
+dependency-free (fetch) because a JavaScript action cannot `npm install`, and marks release notes
+untrusted: they are outside text an AI will later read.
+
+## 2026-10-24 — Phase 4: environments
+
+**An environment is an image; every job gets a fresh container.** `env_create` pulls the base
+image (`python:<version>-slim`, 3.12 by default) and, with packages, runs `pip install` in a setup
+container that has network but no host folder, then commits it as `agentsuite/<name>:<home id>`.
+`env_exec` starts a new container of that image per job and removes it after: limits, network
+and the mount are per job, a timeout is one `kill`, concurrent jobs never share a process table,
+and only `/work` (the workspace) carries state between runs. Packages come at creation, with
+network, so jobs run offline; an agent that needs more packages creates another env (a different
+spec under a taken name is a Conflict whose fix names `<name>-2`, so one agent never rebuilds
+another's env under it). The same name and spec again answers `action: exists`; a failed build
+is built again.
+
+**Containers are hardened beyond the contract's list.** `network_mode none` (bridge only for an
+approved env), one bind mount (`/work`), `nano_cpus`/`memory` (= swap)/`pids_limit 512`, `cap_drop
+ALL`, `no-new-privileges`, user = the workspace's owner on Unix (files written in `/work` stay the
+human's; `65534` if that is root) or `1000:1000` with Docker Desktop. `HOME=/tmp`, `WORK=/work`.
+Labels `agentsuite.home` (a hash of the home, so two homes on one engine never touch each other),
+`agentsuite.env`, `agentsuite.job`; the suite lists, kills and removes containers only by them,
+and the first detection of an engine removes this home's job containers no running job owns (a
+daemon that died left them). An engine that runs Windows containers (GitHub's Windows runners) is
+skipped with a note: the images are Linux ones.
+
+**The venv fallback isolates nothing, and says so.** The briefing's third line (`Environments:
+python -m venv (not sandboxed: no network or file isolation).`), `env_list`'s `runtime` and
+`sandboxed: false` name it. A network env still needs the human's approval in venv mode: the
+request is recorded the same way, and the rule is the same everywhere. What venv jobs do get: the
+environment cleared down to what programs need (PATH, SYSTEMROOT, TEMP, HOME, ...; never the
+daemon's tokens), the venv first on PATH, the workspace as working folder, the process tree
+killed at the time limit (`taskkill /T` on Windows, a process group on Unix), and
+`CREATE_NO_WINDOW`, so a job never opens a console on the human's screen. Python is found on PATH
+without the Microsoft Store aliases (`WindowsApps\python.exe` opens the Store) and without the
+`py` launcher, which may offer to install a version; `python_version` must match the Python found
+unless `uv` makes the venv. The briefing line comes after the session line, which existing
+clients and tests parse as it was.
+
+**`runtime` in `[envs]`**: `auto` (default), `container` or `venv`, so the human can keep agents
+on venvs while Docker runs, or refuse venvs; tests pin each path with it.
+
+**Jobs answer within 20 s; polls wait too.** `env_exec` and `env_create` wait up to `wait_secs`
+(0-20, default 20) and then return `{job, state: "running"}` with the output so far. A poll,
+`env_exec({"job":"j5"})`, waits the same way instead of answering at once: an agent has no way to
+sleep, and immediate answers turn into a polling loop that burns calls. `GET /v1/jobs/{job}` is
+that call (so it can hang up to 20 s; `?wait_secs=0` answers at once). States: running, done (any
+exit code: a failing test run is a result, not an error), timeout, failed (could not run, with
+`error`), lost (a job a previous daemon left running, found on read). `env_create` is a job too
+(pulls and installs can take minutes; 30 min cap).
+
+**Output: 1 KB head + 3 KB tail.** The end of a run (the error, the summary line) matters most,
+the start shows what it was doing; between them a line says how many bytes are left out and the
+note names the `files_read` call for the whole log. The log (`.agentsuite/logs/j5.log`, capped
+at 64 MB) starts with the command and ends with `[done: exit 0]`; it is a workspace file, so the
+same `files:<project>` scope reads it, and hidden folders keep it out of `files_list`, search and
+the watcher's inbox. Commands are a shell string or an argv array: argv needs no quoting, which
+matters with `cmd.exe` in Windows venvs.
+
+**Scopes.** `env_create` and `env_exec` need `env:exec` (new agents do not have it: running code is
+the human's call once per agent); `env_exec` also needs `files:<project>` of the workspace it
+mounts, and a poll the project of the job, since the output is that workspace's content.
+`env_list` needs brain:read. `/v1/events` streams `job.ended` (no output) to any brain:read
+holder; `job.output` goes only to the human's `/api/events` for the same reason.
+
+**Network and secrets are separate approvals.** `network: true` files `env_network` (subject the
+env name, details the whole spec); an agent the human granted `env:network` skips it. `secrets`
+files `env_secrets` (a new approval kind: migration 6 rebuilds `approvals`, since its kinds are a
+CHECK). An approval counts only for the exact spec it showed the human. Separate, because the risks
+differ and together they are exfiltration: the human may give a key to an offline env and not a
+networked one. Values live only in the OS keychain (`keyring`, service `[envs] keyring_service`),
+set by the human (`PUT /api/secrets/{name}`, Settings › Secrets in the app; `GET /api/secrets`
+lists names and whether each is set, never a value; audited by name). A job gets them as env vars;
+every byte of its output passes a redactor before the log, the reply, the jobs row or the live
+stream see it, including a value split across two reads (`[secret NAME]` in its place). A secret
+missing from the keychain stops the job before it starts, naming who adds it. Redaction catches
+the value as it is, not an encoding of it (base64, reversed): the approval is the control, the
+redactor the safety net against a job that prints its environment by accident.
+
+**Shutdown kills jobs.** `Brain::stop_jobs()` (the daemon calls it as it stops) signals every
+runner, which kills its process tree or container and records the job as failed ("the daemon shut
+down"); a call waiting on a job then returns and graceful shutdown is not held up.
+
+**Ids and tables.** Jobs are `j5` (`ItemId::Job`, `brain_get` reads them), environments are keyed
+by their slug name. `environments` and `jobs` (migration 6) are this device's own, like
+credentials: never exported, kept across import and restore. The timeline gains `env.created`;
+job runs stay out of the timeline (the `tool.called` of each `env_exec` already records them).
+
+**One runtime of the crate's own.** `agentsuite-envs` runs bollard and the child processes on a
+two-thread tokio runtime it starts on first use, so the synchronous brain calls it from any thread
+(never `block_on`, which panics inside the daemon's runtime), and dropping it never blocks.
+
+**Whether an env's venv or image is still there is the envs crate's answer.** `Envs::exists`
+checks the venv's python, or asks the engine to inspect the image (404 is gone; no engine or
+another error is "cannot tell", which changes nothing). The brain uses it in two places: an exec
+that failed to run (its env is then `failed`, and the error names the `env_create` call with the
+env's own settings), and `env_create` of an env that reads `ready` (rebuilt instead of answering
+`exists`). It replaced a copy of the venv layout and a match on the engine's error text.
+
+## 2026-10-24 — Phase 4: plugins, from building it
+
+**WIT: capabilities are the imports, trimmed per plugin.** `wit/agentsuite-plugin.wit` declares
+every host interface the world may import, one per capability. The build is handed a copy of the
+world with the `import` lines of the capabilities the manifest did not declare removed, so a Rust
+plugin that uses an undeclared import does not compile, a Python/JS one has no binding for it, and
+the human only ever sees a plugin that could have reached what its manifest says. `check_imports`
+re-reads the compiled component's imports as a backstop (and catches any stray WASI). `log` is a
+capability like the rest: a plugin that logs declares it, so "reaches nothing" means an empty
+`capabilities` list, nothing hidden. The one WIT quirk: `list` is a keyword, so `files-read`'s
+listing is `list-files`.
+
+**wasmtime 50 + WASIp2, synchronous.** The brain is synchronous and calls plugins inside
+`spawn_blocking`, so the sandbox is `add_to_linker_sync` with `p2`; no async, no component-model
+futures. WASI is linked but inert: `WasiCtxBuilder` with no preopens, no env or args, an empty
+stdin, and sockets left denied (the default) — a plugin that opens a file or a socket traps inside
+the guest, which is the escape test passing. stdout/stderr go to a 1 MB `MemoryOutputPipe`, read
+back only to explain a failed call.
+
+**Three limits, three mechanisms.** Memory is a `ResourceLimiter` capping total linear memory at
+256 MB (a `memory.grow` past it traps). CPU is fuel (`set_fuel`, ~10 s on a current core, measured
+with a busy loop); but a plugin blocked in a host call burns no fuel, so epoch interruption
+(`set_epoch_deadline` + a thread ticking every 100 ms) is a 30 s wall-clock backstop. Classifying
+the trap (`Trap::OutOfFuel` vs `Interrupt`, and our own `OverMemory` error) lets the error tell the
+agent which limit it hit. Epochs fire only between wasm instructions, never inside a blocking host
+call, so the two host calls that wait end by the call's deadline themselves: the linker shadows
+WASI's `monotonic-clock` with one that cuts every `subscribe-*` at the deadline (a
+`std::thread::sleep` of 10 h returns at 30 s and the call fails as over the wall limit; a
+`describe()` that sleeps fails its checks the same way), and http-fetch's per-hop timeout is the
+smaller of 10 s and the time left. An async engine would bound any host call, but would put the
+synchronous brain and the blocking build of each fetch inside a runtime; in an inert sandbox these
+are the only waits there are.
+
+**Host imports run as the calling agent.** `brain-search`, `brain-remember` and `files-read` go
+through `Brain::call_inner` — the same choke point as a direct tool call, minus the nudge and the
+human's-question hint — with the agent's own `Ctx`. So a plugin cannot do what the agent cannot:
+its brain:read / brain:write / files:\<project\> scopes, write limit, audit lines and timeline
+events all apply, and a plugin that reads files is refused exactly when the agent would be.
+`brain-remember` always stores untrusted and tags `plugin-<name>`, so a plugin can never launder
+untrusted web text into a trusted memory.
+
+**files-write is the plugin's own folder, nothing else.** `<home>/plugins/<name>/data/`, checked
+by a path cleaner (relative, no `..`, no device names, no links out) and a post-canonicalize
+`inside` check against a hand-planted junction, with 10 MB/file and 50 MB/folder caps. The brain
+and workspace stay off-limits; a plugin that wants the workspace declares `files-read` and gets it
+read-only, as the agent.
+
+**http-fetch is the SSRF boundary.** HTTPS only; the host must be a domain the manifest's
+`http_allow` lists (checked at create time: no IP literals, ports, schemes or `localhost`); and a
+custom reqwest DNS resolver refuses any name that resolves to a loopback, private, link-local,
+shared-CGN or otherwise non-public address, re-checked on every redirect hop. So a plugin cannot
+reach `127.0.0.1:7878` (the daemon), the LAN, or a cloud metadata endpoint, even by pointing a
+domain it owns at them. No proxies, 2 MB and 10 s per request, at most 5 redirects.
+
+**State is files, not SQLite.** `<home>/plugins/<name>/plugin.json` holds the versions and their
+state; the source, `plugin.wasm` and the compiled `plugin.cwasm` live under `v<n>/`. Nothing in
+`brain.db`, so plugins are this device's own (like credentials and environments): a WebAssembly
+binary and a build toolchain do not belong in the diffable brain export, and another device
+rebuilds a plugin from its source if it wants it. The compiled `plugin.cwasm` makes a restart's
+reload fast; wasmtime refuses it if the engine version or settings changed, and it is recompiled.
+
+**plugins_create returns in 20 s; the build is a thread.** A Rust build can take a minute or two.
+The call starts the build on its own thread and waits up to 20 s; a build that finishes files its
+approval and the call returns `pending`, otherwise `building`. There is no job id (a plugin's
+name and version already name the build), so the wait that `env_exec({job})` gives is
+`plugins_create` again with the same arguments: it starts nothing and waits up to 20 s more for
+the build of that exact source (`unchanged: true`), or `plugins_list({"name":...,"wait_secs":20})`
+(0-20, default 0, so a plain list still answers at once; refused without `name`, since it waits
+for one build). A different source while a version builds is refused (`conflict`, naming the
+building version) rather than dropped behind that build's reply. The contract's "plugin builds
+are jobs too" was not built: a `j` id would add a second way to name the same build, and
+`env_exec({job})` polling a plugin build would read oddly; the wait is the same 20 s either way.
+
+**A newer version supersedes older ones still waiting.** When a version reaches `pending`, older
+`pending` versions become `disabled` ("superseded by v3 (approval a9)") and their approvals are
+withdrawn (`Brain::withdraw_plugin_approval`: `expired` now, decided by `agentsuite`, with that
+note, recorded as `approval.decided` so the app's badge and list refresh), so the human never
+sees two reviews of one plugin and cannot put older code back by approving the stale one. A
+decision that races the withdrawal answers with the note and loads nothing. Rolling back is a new
+`plugins_create` of the old source. Pruning (the newest five versions) never drops an active,
+pending or building version; approving one that was pruned anyway answers `state: gone`.
+
+**The Rust template is checked by the Rust check.** A test takes the ```` ```rust ```` block of
+`plugins_create`'s help and runs `check_rust` on it, so the template the agent copies and the
+check that refuses `generate!` (the build adds it) cannot drift apart again; a refused Rust
+source gets a Rust fix line, not the Python example.
+
+**A container build that times out is removed.** Each build container gets a unique `--name`;
+when the `docker run` CLI fails or is killed at the 10-minute limit (killing the CLI leaves the
+container running: componentize-py and Wizer run the plugin's top-level code at build time, so a
+top-level loop never ends), the build runs `docker rm -f` on it.
+
+**A crash reply leads with what the plugin printed.** A Python traceback or a Rust panic message
+says more than wasm frames (for Python, eleven frames of abort plumbing): the crash text is the
+printed tail, then wasmtime's root cause; the top eight frames appear only when nothing was printed.
+
+**Approval loads with no restart; MCP clients are told.** Approving a `plugin` approval (through
+`/api/approvals`, which calls the host's `decided`) loads the component and records
+`plugin.loaded`. The MCP handler subscribes to live events and, on `plugin.loaded`, sends its
+client `notifications/tools/list_changed`; `list_tools` then includes the active plugins' tools
+(appended to `mcp_tools()`). REST clients, which cannot receive a notification, call a plugin with
+`POST /v1/call/plugin_<name>`. `webhooks` was already left out of MCP for the same reason; plugins
+are the opposite case — added at runtime rather than hidden.
+
+**Build modes and local toolchains under `.tools`.** `[plugins] build` is `auto` (containers when
+an engine answers, else local), `container` or `local`, mirroring `[envs] runtime`. Local builds
+look in `[plugins] toolchains` (a folder of `python/`, `node/`, `cargo/`) before PATH, so a
+machine can carry the toolchains project-locally without a global install; CI populates `.tools`
+and runs the example and security tests there, and the container path on its Linux runner. The
+Rust plugin template (`crates/plugins/template/`) pins its dependencies in `Cargo.lock` and builds
+`--locked` (and `--offline` in the container), so a plugin's dependency set is fixed and auditable.
+
+## 2026-10-24 — Phase 4: the desktop views
+
+**The human makes environments without an approval.** `POST /api/envs` runs `env_create` as
+`human`, and the network and secrets gates are skipped for that caller only (`human` can never be
+an agent's name, and the check also needs an unbound context). The human is who those approvals
+ask; making them approve their own request would be ceremony. It returns at once (`wait_secs: 0`)
+and the app shows the build's output live, instead of holding a request open for 20 s.
+
+**Stop is per job.** The envs runtime had one stop signal for all jobs (daemon shutdown); each job
+now gets its own `watch` channel carrying why it stops, so `POST /api/jobs/{id}/stop` kills one
+job (its process tree, or its container) and it ends `failed` with `stopped: the human stopped
+it`, while shutdown still says the daemon shut down. A watched runaway job is the case: waiting
+for its `timeout_secs` (300 s by default) is not a control.
+
+**Deleting an env removes only what AgentSuite made.** A venv folder (`<home>/envs/<name>`, from
+the name, never from a stored path) or the image it committed (`agentsuite/<name>:<home id>`);
+an env without packages runs its base image directly, and a pulled `python:3.12-slim` may be
+used by anything else on the machine, so it stays. Refused while the env is being created or a
+job runs in it (Stop first). With no engine answering, the row goes and the answer names the
+`docker rmi` that removes the image; a missing engine must not make an env undeletable. Its jobs
+and logs stay, and `env.deleted` is recorded as the human (a new event type, so webhooks and
+`/v1/events` see it like `env.created`).
+
+**Jobs in the app.** `GET /api/jobs` lists raw output (no untrusted wrapper: the app labels it as
+program output instead, and Svelte renders it as text). Live output is what the daemon had when
+the job was picked plus each `job.output` after, capped at the last 256 KB (the log file has all
+of it); the log tab reads the last 512 KB from a line start. The list polls every 5 s while the
+view is open, because a job that prints nothing sends no event until it ends. The live stream
+shows `job.ended` (`j5 in py done (exit 0)`), never `job.output`.
+
+**A plugin's source comes from its approval.** `GET /api/plugins/{name}` adds `review`: the
+details of the approval its version filed (source, manifest, capabilities, description, schema,
+sha256). That is exactly what the human approved, and it needs no new method on `PluginHost`.
+A version whose build failed filed none and shows none: nothing of it ever ran. In Approvals the
+plugin's `reason` (its own description) is not shown as "Why": the review shows the description
+once, badged as the plugin's words. Capabilities are listed with what each allows; manifests
+print short lists on one line.
+
+**A plugin's calls are its `tool.called` events.** `GET /api/timeline` gained `tool`, filtering
+on `data.tool`; no per-call storage was added for the view.
+
+**Webhooks per key, made from the app too.** Settings › Webhooks groups hooks by API key (live
+keys with no hooks too, so one can be added; revoked keys' hooks last). `POST /api/webhooks`
+makes a hook for a key's agent, as if the key had (same checks, same owner), and the secret is
+shown once in a dialog. **Retry** (a failed delivery) and **Resend** (a delivered one) set it
+due now and wake the dispatcher (`agentsuite_webhooks::start` returns its `Notify`); it is one
+more try, so a failed one that fails again stays failed rather than restarting the 8-try
+schedule. A pending delivery is refused (409): it is already on its way.
+
+**Secrets: names in the app, values only in a password field.** Settings › Secrets lists the
+names environments ask for and whether the keychain holds each; **Set…** sends the value once
+(`PUT /api/secrets/{name}`) from a password input that is cleared when its dialog closes, and
+nothing ever reads a value back. A name no env asks for yet can be set ahead of time.
+
+**Two more views, the same shortcuts.** Environments and Plugins sit after Inbox; Ctrl+1–9 stay
+on the first nine views and Ctrl+0 on Settings (`SHORTCUTS`), so nobody's muscle memory moved.
+
+## 2026-10-24 — Phase 4: the integration run
+
+**The done checks are one test on one real daemon, driven as a stdio model would.**
+`tests/tests/phase4.rs` writes JSON-RPC lines to the shim and reads its stdout, with no MCP
+library in between, so what is checked is exactly what a stdio client gets, including
+`notifications/tools/list_changed` arriving over the shim's GET stream on a connection opened
+before the plugin existed. The human's part goes through `/api` as the app does. The webhook part
+starts first and waits for the daemon's own first retry (1 minute, not a shortened schedule): it
+falls while the plugins build, so checking the real schedule costs no extra time (about 85-110 s
+locally). On CI the workspace run skips the plugin part (no toolchains yet); the Linux job runs it
+again after installing them.
+
+**`install.mjs` opens a session, and with the owner's token grants the installer
+`plugins:create`.** `/v1` needs a session, so the one-command install failed outright. With the
+owner's token (the human running it), asking for the scope would add a second approval for the
+same act; the approval that matters is each plugin's, and that one still waits for the app. An
+API key gets the usual scope request. It waits for the build (the reply is `building` at once)
+so its line names the approval to grant, ends its session with what it created, and sets
+`process.exitCode` rather than calling `process.exit()`, which trips a libuv assertion on Windows
+while fetch's sockets close.
+
+**The building note no longer singles out Rust.** From the `plugins_create` call to `pending`
+(debug daemon, fresh home, `.tools`, validation included): Rust 14 s, Python 24 s, JavaScript
+31 s; approval to `tools/list_changed` 15-41 ms. Only a first container image build takes
+minutes.
+
+**No lazy start for the plugin host.** `Plugins::start` creates the wasmtime engine, its epoch
+thread and the http-fetch client at startup. The bench (release, 100k memories, quiet machine)
+holds every target with room: cold start 24.3 ms (6.4 ms in-process), idle RAM 22.4 MB, 47.9 MB
+with the mirror settled, `brain_search` p50 26.5 ms. Deferring them would save little and add a
+first-use path to test. (A run with the workspace tests in parallel measured search p50 56.7 ms:
+contention, not a regression; `Brain::call`'s search path did not change.)

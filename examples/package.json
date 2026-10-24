@@ -1,0 +1,12 @@
+{
+  "name": "agentsuite-examples",
+  "private": true,
+  "type": "module",
+  "description": "Runnable AgentSuite examples (node 22.18+ runs the .ts files directly)",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "dependencies": {
+    "@agentsuite/sdk": "link:../sdks/typescript"
+  }
+}

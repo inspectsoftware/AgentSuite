@@ -1,0 +1,18 @@
+name: Record release notes in AgentSuite
+description: Saves a published release's notes as a memory in an AgentSuite brain, filed under a project.
+inputs:
+  token:
+    description: An AgentSuite API key with brain:write (store it as a secret).
+    required: true
+  url:
+    description: The daemon. It listens on 127.0.0.1, so run the job on a self-hosted runner on that computer.
+    default: http://127.0.0.1:7878
+  project:
+    description: The project (entity name or id) the memory is filed under; created if new.
+    required: false
+outputs:
+  memory:
+    description: The memory's id, e.g. m42.
+runs:
+  using: node24
+  main: index.mjs

@@ -3,7 +3,7 @@
   Sets up AgentSuite on this computer from a clone of the code repo. Safe to run again.
 
 .DESCRIPTION
-  Installs agentsuited and agentsuite-mcp with cargo. Optionally adds AgentSuite to Claude
+  Installs agentsuited, agentsuite-mcp and the agentsuite CLI with cargo. Optionally adds AgentSuite to Claude
   Desktop and Claude Code, and pulls your brain from your private data repo.
   macOS and Linux: scripts/setup.sh.
 
@@ -104,10 +104,10 @@ if (Test-Path $daemon) {
     Get-Process agentsuited -ErrorAction SilentlyContinue | Where-Object Path -eq $exe |
         Stop-Process -Force -PassThru | Wait-Process
 }
-foreach ($crate in 'daemon', 'shim') {
+foreach ($crate in 'daemon', 'shim', 'cli') {
     Invoke-Native 'cargo' @('install', '--locked', '--path', (Join-Path $root "crates\$crate")) 'read the cargo error above; if a file is in use, quit Claude Desktop, Claude Code and any other client using AgentSuite, then run this script again (it ends a leftover agentsuited)'
 }
-$summary.Add("installed agentsuited and agentsuite-mcp in $bin")
+$summary.Add("installed agentsuited, agentsuite-mcp and agentsuite (the CLI) in $bin")
 
 if ($ClaudeDesktop) {
     if ($ConfigPath) {

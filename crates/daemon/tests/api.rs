@@ -112,7 +112,7 @@ async fn tool(client: &RunningService<RoleClient, ()>, name: &str, args: Value) 
     r.content[0].as_text().unwrap().text.clone()
 }
 
-const ROUTES: [(&str, &str); 40] = [
+const ROUTES: [(&str, &str); 54] = [
     ("GET", "/api/status"),
     ("GET", "/api/events"),
     ("GET", "/api/sessions"),
@@ -153,6 +153,20 @@ const ROUTES: [(&str, &str); 40] = [
     ("POST", "/api/agents/codex/scopes"),
     ("GET", "/api/inbox"),
     ("POST", "/api/inbox/i1/dismiss"),
+    ("GET", "/api/secrets"),
+    ("PUT", "/api/secrets/OPENAI_API_KEY"),
+    ("DELETE", "/api/secrets/OPENAI_API_KEY"),
+    ("GET", "/api/envs"),
+    ("POST", "/api/envs"),
+    ("DELETE", "/api/envs/py"),
+    ("GET", "/api/jobs"),
+    ("GET", "/api/jobs/j1"),
+    ("GET", "/api/jobs/j1/log"),
+    ("POST", "/api/jobs/j1/stop"),
+    ("GET", "/api/plugins"),
+    ("GET", "/api/plugins/word-count"),
+    ("POST", "/api/webhooks"),
+    ("POST", "/api/webhooks/w1/deliveries/d1/retry"),
 ];
 
 #[tokio::test]
@@ -288,6 +302,81 @@ async fn routes_answer_and_teach() {
     d.refused(Method::POST, "/api/sessions/m1/end", None).await;
     let s = d.ok(Method::GET, "/api/sessions?open=false", None).await;
     assert_eq!((&s["sessions"][0]["end_kind"], &s["sessions"][0]["summary"]), (&json!("human"), &json!("ended by the human")));
+}
+
+/// Polls `GET /api/jobs/{job}` until it is no longer running.
+async fn ended(d: &Daemon, job: &str) -> Value {
+    let until = Instant::now() + Duration::from_secs(120);
+    loop {
+        let j = d.ok(Method::GET, &format!("/api/jobs/{job}"), None).await;
+        if j["state"] != "running" {
+            return j;
+        }
+        assert!(Instant::now() < until, "{job} still runs: {j}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phase4_routes_answer_and_teach() {
+    let home = home("[envs]\nruntime = \"venv\"\ntimeout_secs = 60\n");
+    let d = start(home.path(), &[]);
+
+    // Plugins: the daemon runs the host; nothing made yet.
+    assert_eq!(d.ok(Method::GET, "/api/plugins", None).await, json!({"plugins": []}));
+    assert_eq!(d.refused(Method::GET, "/api/plugins/word-count", None).await.0, StatusCode::NOT_FOUND);
+
+    // Webhooks: the human registers one for an API key; the secret is in that answer only.
+    d.ok(Method::POST, "/api/credentials", Some(json!({"kind": "api_key", "name": "ci", "scopes": ["brain:read"]}))).await;
+    let hook = d.ok(Method::POST, "/api/webhooks", Some(json!({"key": "key-ci", "url": "http://127.0.0.1:9/hook", "events": ["task.created"]}))).await;
+    let secret = hook["secret"].as_str().unwrap();
+    assert!(secret.starts_with("whsec_"), "{hook}");
+    let list = d.ok(Method::GET, "/api/webhooks", None).await;
+    assert!(list["webhooks"][0]["agent"] == "key-ci" && !list.to_string().contains(secret), "{list}");
+    d.refused(Method::POST, "/api/webhooks", Some(json!({"key": "codex", "url": "http://127.0.0.1:9/hook", "events": ["*"]}))).await;
+    let id = hook["id"].as_str().unwrap();
+    assert_eq!(d.refused(Method::POST, &format!("/api/webhooks/{id}/deliveries/d1/retry"), None).await.0, StatusCode::NOT_FOUND);
+
+    // Environments: the human makes one (no approval), an agent runs a job in it, the human
+    // watches and stops it, reads the log, deletes the env.
+    let envs = d.ok(Method::GET, "/api/envs", None).await;
+    if envs["runtime"].as_str().unwrap().starts_with("none") {
+        return eprintln!("skipped the env part: {} (needs Python 3 or uv on PATH)", envs["runtime"]);
+    }
+    let made = d.ok(Method::POST, "/api/envs", Some(json!({"name": "py"}))).await;
+    assert_eq!((made["state"].as_str(), made["job"].as_str()), (Some("creating"), Some("j1")), "{made}");
+    assert_eq!(ended(&d, "j1").await["state"], "done");
+    let envs = d.ok(Method::GET, "/api/envs", None).await;
+    assert_eq!((envs["envs"][0]["state"].as_str(), envs["envs"][0]["created_by"].as_str()), (Some("ready"), Some("human")), "{envs}");
+    d.refused(Method::POST, "/api/envs", Some(json!({"nam": "py"}))).await;
+    assert_eq!(d.refused(Method::GET, "/api/jobs/j1/log", None).await.0, StatusCode::NOT_FOUND);
+
+    let client = d.mcp().await;
+    tool(&client, "session_start", json!({"agent_name": "codex", "model": "test", "project": "webapp"})).await;
+    d.ok(Method::POST, "/api/agents/codex/scopes", Some(json!({"grant": ["env:exec", "files:webapp"]}))).await;
+    let run = json!({"name": "py", "cmd": ["python", "-c", "import time; print('hello from j2', flush=True); time.sleep(50)"], "wait_secs": 0});
+    let r: Value = serde_json::from_str(&tool(&client, "env_exec", run).await).unwrap();
+    assert_eq!((r["job"].as_str(), r["state"].as_str()), (Some("j2"), Some("running")), "{r}");
+    let jobs = d.ok(Method::GET, "/api/jobs?env=py&limit=1", None).await;
+    assert_eq!((jobs["jobs"][0]["id"].as_str(), jobs["next_cursor"].as_str()), (Some("j2"), Some("b2")), "{jobs}");
+    assert_eq!(d.refused(Method::DELETE, "/api/envs/py", None).await.0, StatusCode::CONFLICT);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !d.ok(Method::GET, "/api/jobs/j2", None).await["output"].as_str().unwrap().contains("hello from j2") {
+        assert!(Instant::now() < until, "no output from j2");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(d.ok(Method::POST, "/api/jobs/j2/stop", None).await, json!({"job": "j2", "stopped": true}));
+    let j = ended(&d, "j2").await;
+    assert!(j["state"] == "failed" && j["error"].as_str().unwrap().contains("the human stopped it"), "{j}");
+    assert_eq!(d.refused(Method::POST, "/api/jobs/j2/stop", None).await.0, StatusCode::CONFLICT);
+    let log = d.ok(Method::GET, "/api/jobs/j2/log", None).await;
+    assert!(log["text"].as_str().unwrap().contains("hello from j2") && log["path"] == ".agentsuite/logs/j2.log", "{log}");
+    d.refused(Method::GET, "/api/jobs/x2", None).await;
+    assert_eq!(d.refused(Method::GET, "/api/jobs/j99", None).await.0, StatusCode::NOT_FOUND);
+    let calls = d.ok(Method::GET, "/api/timeline?tool=env_exec", None).await;
+    assert_eq!(calls["events"].as_array().unwrap().len(), 1, "{calls}");
+    assert_eq!(d.ok(Method::DELETE, "/api/envs/py", None).await, json!({"name": "py", "deleted": true}));
+    assert_eq!(d.ok(Method::GET, "/api/envs", None).await["envs"], json!([]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -444,6 +533,46 @@ async fn live_events_stream_over_sse_and_end_on_shutdown() {
         assert!(Instant::now() < until, "the daemon did not stop with an event stream open");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// `POST /shutdown`, then waits for the daemon to exit.
+async fn stop(d: &mut Daemon) {
+    let resp = reqwest::Client::new().post(d.url("/shutdown")).bearer_auth(&d.token).send().await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let until = Instant::now() + Duration::from_secs(15);
+    while d.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < until, "the daemon did not stop");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn webhooks_get_the_sessions_closed_as_the_daemon_stops_and_starts() {
+    let home = home("");
+    let mut d = start(home.path(), &[]);
+    d.ok(Method::POST, "/api/credentials", Some(json!({"kind": "api_key", "name": "ci", "scopes": ["brain:read"]}))).await;
+    d.ok(Method::POST, "/api/webhooks", Some(json!({"key": "key-ci", "url": "http://127.0.0.1:9/hook", "events": ["session.ended"]}))).await;
+    // A graceful stop with a session open: it is closed on the way out (s1).
+    let client = d.mcp().await;
+    tool(&client, "session_start", json!({"agent_name": "codex", "model": "test"})).await;
+    stop(&mut d).await;
+    drop(client);
+    // A crash with a session open: the next start closes it before it serves (s2).
+    let d = start(home.path(), &[]);
+    let client = d.mcp().await;
+    tool(&client, "session_start", json!({"agent_name": "codex", "model": "test"})).await;
+    drop(d);
+    drop(client);
+
+    let d = start(home.path(), &[]);
+    let ended = d.ok(Method::GET, "/api/timeline?types=session.ended", None).await;
+    let mut want: Vec<String> = ended["events"].as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(want.len(), 2, "{ended}");
+    let queued = d.ok(Method::GET, "/api/webhooks/w1/deliveries", None).await;
+    let mut have: Vec<String> = queued["deliveries"].as_array().unwrap().iter().map(|q| q["event"].as_str().unwrap().to_string()).collect();
+    want.sort();
+    have.sort();
+    assert_eq!(have, want, "every session.ended is queued: {queued}");
 }
 
 /// Environment for git (and for the daemon running it) that keeps this machine's settings out.

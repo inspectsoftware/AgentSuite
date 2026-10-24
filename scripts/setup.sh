@@ -40,10 +40,10 @@ bin="${CARGO_INSTALL_ROOT:-$cargo_home}/bin"
 
 # Stopped so that the next MCP connection starts the new version. Phase 1 builds have no `stop`.
 if [ -x "$bin/agentsuited" ]; then "$bin/agentsuited" stop || pkill -x agentsuited || true; fi
-for crate in daemon shim; do
+for crate in daemon shim cli; do
   cargo install --locked --path "$root/crates/$crate" || fail "cargo install --path crates/$crate failed" "read the cargo error above, then run this script again"
 done
-summary+=("installed agentsuited and agentsuite-mcp in $bin")
+summary+=("installed agentsuited, agentsuite-mcp and agentsuite (the CLI) in $bin")
 
 if [ "$desktop" = 1 ]; then
   if [ -z "$config" ]; then

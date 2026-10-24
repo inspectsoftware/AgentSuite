@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { span } from '../format';
-	import { suite, VIEWS } from '../suite.svelte';
+	import { SHORTCUTS, suite, VIEWS } from '../suite.svelte';
 	import Icon from './Icon.svelte';
 
 	const s = $derived(suite.status);
@@ -18,12 +18,13 @@
 		<span>AgentSuite</span>
 	</div>
 
-	{#each VIEWS as v, i (v.id)}
+	{#each VIEWS as v (v.id)}
+		{@const k = SHORTCUTS.indexOf(v.id)}
 		<button
 			type="button"
 			class="nav"
 			aria-current={suite.view === v.id ? 'page' : undefined}
-			title="{v.label} (Ctrl+{(i + 1) % 10})"
+			title={k < 0 ? v.label : `${v.label} (Ctrl+${(k + 1) % 10})`}
 			onclick={() => (suite.view = v.id)}
 		>
 			<Icon name={v.id} size={18} />

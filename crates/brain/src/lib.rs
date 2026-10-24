@@ -10,6 +10,7 @@ mod audit;
 mod briefing;
 mod docs;
 mod embed;
+mod env;
 mod files;
 mod forget;
 mod get;
@@ -19,6 +20,7 @@ mod link;
 mod live;
 mod maintenance;
 mod notes;
+mod plugins;
 mod remember;
 mod search;
 mod session;
@@ -26,6 +28,7 @@ mod tasks;
 mod timeline;
 mod util;
 mod vindex;
+mod webhooks;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -35,11 +38,13 @@ use std::time::{Duration, Instant};
 
 pub use access::{ApprovalList, ScopeChange};
 pub use agentsuite_core::{Error, ErrorCode, Result};
+pub use agentsuite_envs::Config as EnvsConfig;
 use agentsuite_core::{now, paths, truncate};
 pub use agentsuite_perms::{NewCredential, Principal};
 use agentsuite_store::rusqlite::{Connection, Transaction};
 use agentsuite_store::{Store, db_err, rusqlite};
-pub use docs::{INSTRUCTIONS, PromptDoc, ResourceDoc, ToolDoc, prompts, resource_templates, resources, tools};
+pub use docs::{INSTRUCTIONS, PromptDoc, ResourceDoc, ToolDoc, mcp_tools, prompts, resource_templates, resources, tools};
+pub use env::JobList;
 pub use embed::{HASH_DIMS, entity_embed_text, hash_embed, memory_embed_text};
 pub use files::{FILE_MAX, FileQuery, FileVersion, WorkspaceFile, reindex_workspaces, replace_workspaces, workspace_files};
 pub use graph::GraphQuery;
@@ -48,7 +53,9 @@ pub use live::LiveEvent;
 pub use tasks::{Ask, Status, TaskList, TaskPatch};
 pub use timeline::EVENT_TYPES;
 pub use notes::{NoteItem, NoteRef};
+pub use plugins::{Caller, Language, Manifest, PluginCreate, PluginHost, PluginList};
 pub use util::norm_tag;
+pub use webhooks::{Delivery, NewWebhook, Outcome, check_url, is_daemon};
 use serde_json::Value;
 use tokio::sync::broadcast;
 
@@ -73,6 +80,8 @@ pub struct Config {
     pub soft_delete_days: u32,
     /// Open sessions idle longer than this are auto-closed with a digest.
     pub session_idle_minutes: u32,
+    /// Containers and venvs for the `env_*` tools (`[envs]` in config.toml).
+    pub envs: agentsuite_envs::Config,
 }
 
 impl Default for Config {
@@ -85,6 +94,7 @@ impl Default for Config {
             snapshot_keep_days: 30,
             soft_delete_days: 30,
             session_idle_minutes: 120,
+            envs: agentsuite_envs::Config::default(),
         }
     }
 }
@@ -218,6 +228,10 @@ struct Inner {
     session_closes: AtomicU64,
     /// Each agent's write times in the last minute, for the write limit.
     writes: Mutex<HashMap<String, VecDeque<Instant>>>,
+    /// Environments and the jobs running in them.
+    env: env::Envs,
+    /// What runs plugins, once the daemon registers it.
+    plugins: std::sync::OnceLock<Arc<dyn PluginHost>>,
 }
 
 /// The `session_start` call a session-less caller should make. Models copy `fix:` lines as
@@ -257,6 +271,7 @@ impl Brain {
         Ok(Brain(Arc::new(Inner {
             audit: audit::Audit::open(&paths::audit_log(home)),
             home: home.to_path_buf(),
+            env: env::Envs::new(home, cfg.envs.clone()),
             cfg,
             store,
             embed,
@@ -266,6 +281,7 @@ impl Brain {
             live: broadcast::channel(live::CAPACITY).0,
             session_closes: AtomicU64::new(0),
             writes: Mutex::default(),
+            plugins: Default::default(),
         })))
     }
 
@@ -420,7 +436,7 @@ impl Brain {
                 ms: took.as_millis() as u64,
                 bytes: text.len(),
                 summary,
-                preview: truncate(&text, live::PREVIEW),
+                preview: truncate(&webhooks::scrub(&text), live::PREVIEW),
             });
         }
         self.0.audit.record(ctx.agent_id.as_deref(), session, tool, audit_args, res.as_ref().err(), text.len(), took);
@@ -428,6 +444,9 @@ impl Brain {
     }
 
     fn run(&self, ctx: &mut Ctx, tool: &str, args: Value) -> Result<(Reply, String)> {
+        if plugins::is_plugin_tool(tool) {
+            return plugins::call(self, ctx, tool, args);
+        }
         let req = docs::parse(tool, args)?;
         access::check_bound(ctx, &req)?;
         let mut ws = None;
@@ -459,7 +478,13 @@ impl Brain {
             Req::TasksUpdate(r) => tasks::update(self, ctx, r),
             Req::TasksClaim(r) => tasks::claim(self, ctx, r),
             Req::Note(r) => session::note(self, ctx, r),
-            Req::Help(r) => docs::help(r).map(|t| (Reply::Text(t), String::from("suite_help"))),
+            Req::EnvCreate(r) => env::create(self, ctx, r),
+            Req::EnvExec(r) => env::exec(self, ctx, r),
+            Req::EnvList(r) => env::list(self, r),
+            Req::Help(r) => plugins::help(self, r),
+            Req::PluginsCreate(r) => plugins::create(self, ctx, r),
+            Req::PluginsList(r) => plugins::list(self, r),
+            Req::Webhooks(r) => webhooks::run(self, ctx, r),
         }
     }
 

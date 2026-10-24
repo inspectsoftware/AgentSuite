@@ -585,9 +585,12 @@ const CREDENTIALS: &str = "
     INSERT INTO main.credentials SELECT * FROM old.credentials;";
 
 /// This device's own tables, never exported: what was granted, asked, claimed, kept and seen
-/// here, and what the mirror wrote here. An import or restore keeps them as they are (so a
-/// revoked key is never revived); `files_index` is rebuilt from the disk instead.
-const LOCAL: [&str; 7] = ["credentials", "approvals", "locks", "file_versions", "inbox", "inbox_seen", "mirror_state"];
+/// here, and what the mirror wrote here, the keys' webhooks, and the environments (an image or
+/// venv on this computer) with their jobs. An import or restore keeps them as they are (so a
+/// revoked key is never revived, nor a deleted webhook); `files_index` is rebuilt from the disk
+/// instead.
+const LOCAL: [&str; 11] =
+    ["credentials", "approvals", "locks", "file_versions", "inbox", "inbox_seen", "mirror_state", "webhook_deliveries", "webhooks", "environments", "jobs"];
 
 /// [`LOCAL`] rows besides [`CREDENTIALS`], copied from the brain being replaced (`old`).
 const KEEP: &str = "
@@ -597,7 +600,12 @@ const KEEP: &str = "
     INSERT INTO main.inbox(id, kind, summary, data, project_id, created_at, dismissed_at)
       SELECT id, kind, summary, data, (SELECT id FROM main.entities WHERE id = o.project_id), created_at, dismissed_at FROM old.inbox o;
     INSERT INTO main.inbox_seen SELECT * FROM old.inbox_seen;
-    INSERT INTO main.mirror_state SELECT * FROM old.mirror_state;";
+    INSERT INTO main.mirror_state SELECT * FROM old.mirror_state;
+    INSERT INTO main.webhooks(id, agent_id, session_id, url, events, project_id, secret, created_at)
+      SELECT id, agent_id, session_id, url, events, (SELECT id FROM main.entities WHERE id = o.project_id), secret, created_at FROM old.webhooks o;
+    INSERT INTO main.webhook_deliveries SELECT * FROM old.webhook_deliveries;
+    INSERT INTO main.environments SELECT * FROM old.environments;
+    INSERT INTO main.jobs SELECT * FROM old.jobs;";
 
 /// Finishes the brain being built at `new` (a migrated import, or a copied snapshot): its
 /// [`LOCAL`] tables become `old`'s, then the id sequences are restored.
@@ -634,10 +642,11 @@ fn load_table(tx: &Transaction, brain: &Path, table: &str) -> Result<()> {
 
 /// AUTOINCREMENT high-water marks are SQLite internals, so they are not exported. The ids of
 /// purged rows live on in the timeline, so the marks are recovered from it: a new row never
-/// takes an id that old events point to. Approvals and inbox items kept from this device count
-/// too, as do those the timeline names from the device that exported.
+/// takes an id that old events point to. Approvals, inbox items and jobs kept from this device
+/// count too, as do those the timeline names from the device that exported (`env.created` names
+/// its build job).
 fn restore_sequences(tx: &Transaction) -> Result<()> {
-    for (table, prefix) in [("memories", 'm'), ("entities", 'e'), ("links", 'l'), ("tasks", 'k'), ("approvals", 'a'), ("inbox", 'i')] {
+    for (table, prefix) in [("memories", 'm'), ("entities", 'e'), ("links", 'l'), ("tasks", 'k'), ("approvals", 'a'), ("inbox", 'i'), ("jobs", 'j')] {
         tx.execute("DELETE FROM sqlite_sequence WHERE name = ?1", [table]).map_err(db_err)?;
         let sql = format!(
             "INSERT INTO sqlite_sequence(name, seq) SELECT ?1, max(
@@ -834,7 +843,8 @@ mod tests {
                      INSERT INTO inbox(kind, summary, project_id, created_at) VALUES ('files_changed', 'x', 1, 't');
                      INSERT INTO inbox_seen VALUES ('codex', 1);
                      INSERT INTO locks VALUES ('task:k1', 'codex', 3, 't', '2999-01-01T00:00:00.000Z');
-                     INSERT INTO mirror_state VALUES ('memories/Plan (m1).md', 'm1', 'abc');",
+                     INSERT INTO mirror_state VALUES ('memories/Plan (m1).md', 'm1', 'abc');
+                     INSERT INTO jobs(kind, env, cmd, state, agent_id, started_at) VALUES ('create', 'py', '{}', 'done', 'codex', 't');",
                 )
                 .map_err(db_err)
             })
@@ -847,7 +857,7 @@ mod tests {
                 tx.execute_batch(
                     "INSERT INTO agents VALUES ('codex', 'codex', NULL, 't', 't');
                      INSERT INTO permissions VALUES ('codex', 'brain:read', 'system', 't');
-                     INSERT INTO events(ts, type, item_id, summary) VALUES ('t', 'approval.requested', 'a5', 'x'), ('t', 'note', 'i9', 'x');",
+                     INSERT INTO events(ts, type, item_id, summary) VALUES ('t', 'approval.requested', 'a5', 'x'), ('t', 'note', 'i9', 'x'), ('t', 'env.created', 'j4', 'x');",
                 )
                 .map_err(db_err)
             })
@@ -872,6 +882,8 @@ mod tests {
         let next = |sql: &str| store.write(|tx| tx.execute(sql, []).map(|_| tx.last_insert_rowid()).map_err(db_err)).unwrap();
         assert_eq!(next("INSERT INTO approvals(kind, agent_id, subject, created_at, expires_at) VALUES ('scope', 'codex', 'files:y', 't', 't')"), 6);
         assert_eq!(next("INSERT INTO inbox(kind, summary, created_at) VALUES ('files_changed', 'y', 't')"), 10);
+        assert_eq!(rows("SELECT env FROM jobs"), ["py"], "this device's jobs stay");
+        assert_eq!(next("INSERT INTO jobs(kind, env, cmd, state, agent_id, started_at) VALUES ('exec', 'py', '\"x\"', 'done', 'codex', 't')"), 5, "j4 is named by the import");
     }
 
     #[test]
@@ -882,7 +894,8 @@ mod tests {
         sql("INSERT INTO agents VALUES ('key-old', 'key-old', NULL, 't', 't');
              INSERT INTO credentials(kind, name, agent_id, secret_hash, prefix, created_at) VALUES ('api_key', 'old', 'key-old', 'h1', 'p1', 't');
              INSERT INTO approvals(kind, agent_id, subject, created_at, expires_at) VALUES ('scope', 'codex', 'files:then', 't', 't');
-             INSERT INTO mirror_state VALUES ('then.md', 'm1', 'a');");
+             INSERT INTO mirror_state VALUES ('then.md', 'm1', 'a');
+             INSERT INTO webhooks(agent_id, url, events, secret, created_at) VALUES ('key-old', 'https://then.example/hook', '[\"*\"]', 'whsec_then', 't');");
         store.snapshot(&paths::snapshots(home.path()).join("brain-test.db")).unwrap();
         // Since the snapshot: the old key revoked, a new one made, the device's other tables moved on.
         sql("UPDATE credentials SET revoked_at = 't2';
@@ -896,7 +909,11 @@ mod tests {
              INSERT INTO inbox(kind, summary, created_at) VALUES ('download', 'new download: a.zip', 't');
              INSERT INTO inbox_seen VALUES ('codex', 1);
              DELETE FROM mirror_state;
-             INSERT INTO mirror_state VALUES ('now.md', 'm1', 'b');");
+             INSERT INTO mirror_state VALUES ('now.md', 'm1', 'b');
+             DELETE FROM webhooks;
+             INSERT INTO webhooks(agent_id, url, events, secret, created_at) VALUES ('key-new', 'https://now.example/hook', '[\"*\"]', 'whsec_now', 't');
+             INSERT INTO webhook_deliveries(hook_id, event_id, event_type, payload, next_at, created_at)
+               SELECT id, 't9', 'task.created', '{}', 't', 't' FROM webhooks;");
         // A workspace file the snapshot's index never saw.
         let ws = paths::workspaces(home.path()).join("webapp");
         std::fs::create_dir_all(&ws).unwrap();
@@ -916,6 +933,8 @@ mod tests {
         assert_eq!(rows("SELECT summary FROM inbox"), ["new download: a.zip"]);
         assert_eq!(rows("SELECT agent_id FROM inbox_seen"), ["codex"]);
         assert_eq!(rows("SELECT path FROM mirror_state"), ["now.md"]);
+        assert_eq!(rows("SELECT url FROM webhooks"), ["https://now.example/hook"], "a deleted webhook never comes back");
+        assert_eq!(rows("SELECT event_id FROM webhook_deliveries"), ["t9"]);
         assert_eq!(rows("SELECT path FROM files_index"), ["plan.md"], "the index is rebuilt from the disk");
     }
 

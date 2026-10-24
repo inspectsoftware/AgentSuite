@@ -8,7 +8,7 @@ use agentsuite_tests::{Client, DaemonGuard, bins, call_tool, ok, ok_json, write_
 use rmcp::model::{GetPromptRequestParams, ReadResourceRequestParams, ResourceContents};
 use serde_json::{Value, json};
 
-const TOOLS: [&str; 17] = [
+const TOOLS: [&str; 22] = [
     "session_start",
     "session_end",
     "brain_search",
@@ -25,6 +25,11 @@ const TOOLS: [&str; 17] = [
     "tasks_update",
     "tasks_claim",
     "session_note",
+    "plugins_create",
+    "plugins_list",
+    "env_create",
+    "env_exec",
+    "env_list",
     "suite_help",
 ];
 const PROJECTS: [(&str, &str); 6] = [

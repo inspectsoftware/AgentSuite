@@ -4,14 +4,16 @@ A local, persistent shared brain for every AI on your computer. Claude, a local 
 other MCP client connects, gets a short briefing in one call, and leaves what it learned for the
 next one.
 
-Status: **Phase 3 of 5**. Phase 1 is the brain core (memories, entities, links, hybrid search,
+Status: **Phase 4 of 5**. Phase 1 is the brain core (memories, entities, links, hybrid search,
 timeline, sessions, MCP over HTTP and stdio) with the Windows desktop app and its installer.
 Phase 2 adds shared project workspaces (files), a task board with claims, agent tokens and API
 keys with scopes the human approves, the REST API `/v1`, a watcher that tells agents what changed
 on disk, and a Markdown mirror of the brain you can open in Obsidian. Phase 3 completes the app:
 a brain map, drawers with version diffs, approvals, the task board, files, the inbox, and a
-command palette that can ask an agent a question. Plugins, environments and connectors come in
-later phases; see [AGENTSUITE.md](AGENTSUITE.md).
+command palette that can ask an agent a question. Phase 4 lets agents run code in sandboxed
+environments and write their own tools as WebAssembly plugins you approve once, and adds webhooks,
+TypeScript and Python SDKs and the `agentsuite` CLI. Connectors come in Phase 5; see
+[AGENTSUITE.md](AGENTSUITE.md).
 
 ## The desktop app
 
@@ -68,9 +70,11 @@ daemon's token in the page: its Rust side makes every call. Contract and details
 Run `AgentSuite-Setup-<version>.exe` (Windows 10 version 1903 or later, 64-bit). It installs
 for your account (no admin rights; pick "all users" in its first dialog if you want that) into
 `%LOCALAPPDATA%\Programs\AgentSuite`: the AgentSuite app, the daemon `agentsuited`, the MCP shim
-`agentsuite-mcp` and the Visual C++ runtime they need. Setup offers:
+`agentsuite-mcp`, the `agentsuite` CLI (in `cli\`), the example plugins (`plugins\examples\`, with
+the WIT they implement in `wit\`) and the Visual C++ runtime they need. Setup offers:
 
-- a desktop shortcut, and `agentsuited` and `agentsuite-mcp` on your PATH for terminals;
+- a desktop shortcut, and `agentsuited`, `agentsuite-mcp` and `agentsuite` on your PATH for
+  terminals;
 - connecting Claude Desktop, and Claude Code when `claude` is on your PATH (restart them
   afterwards). These two are offered only when installing for your account; with "all users",
   connect them from the app's Settings;
@@ -102,7 +106,7 @@ also supplies the VC++ runtime Setup ships) plus Node.js and
 powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
 
-It release-builds the daemon, the shim and the app, then writes
+It release-builds the daemon, the shim, the CLI and the app, then writes
 `dist\AgentSuite-Setup-<version>.exe` (version from `Cargo.toml`) and prints its size and
 SHA-256. The wizard images come from `installer\images\make.py`; rerun it after changing the
 logo. To work on the app itself: `cd apps\desktop`, `npx pnpm@9 install`, then
@@ -268,6 +272,35 @@ next briefing. A forget beyond an agent's budget (5 items per hour) is filed the
 (`delete`); approving it forgets the items. The app's Approvals view does the same, with a note
 the agent's next briefing shows (`POST .../approve {"note":"..."}` here).
 
+## Command line, SDKs, webhooks
+
+`agentsuite` (built with the daemon: `cargo build --release -p agentsuite-cli`) is the brain on
+the command line, with this computer's `daemon.token` (or `--token`/`AGENTSUITE_TOKEN`):
+
+```sh
+agentsuite remember "The staging DB is reset every Sunday" --tags staging
+agentsuite search "staging reset"
+agentsuite tasks create "Rotate the staging keys" --priority 2 && agentsuite tasks
+echo "# Plan" | agentsuite files write webapp notes/plan.md -
+agentsuite events --types task.created          # follow live; --json for one JSON object per line
+agentsuite keys create ci --scopes brain:read,brain:write
+agentsuite approvals && agentsuite approvals approve a7 --note "ok"
+agentsuite --help                               # every command
+```
+
+SDKs, generated from `docs/openapi.json` with a small hand-written client:
+[TypeScript `@agentsuite/sdk`](sdks/typescript/README.md) (`new AgentSuite({token}).remember(...)`,
+`for await (const ev of suite.events())`) and [Python `agentsuite`](sdks/python/README.md)
+(sync `AgentSuite` and async `AsyncAgentSuite`). [examples/](examples/README.md) has a
+meeting-note script, a notebook that searches the brain, a GitHub Action that records release
+notes, and a webhook listener.
+
+Webhooks send the brain's events to your URL as they happen, for programs with an API key:
+`POST /v1/webhooks {"url":"https://example.com/hook","events":["task.created"]}` answers a
+`secret` once; every POST carries `X-AgentSuite-Signature: sha256=<HMAC-SHA256 of the body>`,
+and failures are retried 8 times over about 12 hours. The app's Settings > Webhooks shows every
+hook and its deliveries.
+
 ## Files, tasks and the inbox
 
 Each project has a workspace, `workspaces/<project>/` in the data folder, that agents share
@@ -291,6 +324,33 @@ The inbox collects what changed while agents were away: files you edit in a work
 Downloads), notes you edit (below) and your approval decisions. Each agent's next briefing shows
 the new items under **Inbox**, once.
 
+## Environments
+
+Agents run code in named environments (`env_create`, `env_exec`, `env_list`; `/v1/envs`). With
+Docker Desktop or Podman running, each command gets a fresh container: no network, the project
+workspace mounted at `/work` and nothing else, limits from `config.toml` `[envs]` (2 CPUs,
+2048 MB, 300 s by default), a non-root user. Without one, environments are Python venvs (made by
+`uv` if installed, else `python -m venv`), which do not isolate anything; the briefing and
+`env_list` say which you have. Running code needs the `env:exec` scope, so each agent asks you
+once; an environment with network asks you again, and so does one that wants secrets. Secrets are
+kept in the OS keychain (Settings › Secrets), given only to the environments you approved for
+them, and blanked out of everything the agent sees. Output streams live in the app; replies carry
+its first 1 KB and last 3 KB, and the full log is a workspace file
+(`.agentsuite/logs/j5.log`).
+
+## Plugins
+
+Agents can write their own tools: `plugins_create` takes one Rust, Python or JavaScript file and
+a manifest of what it may use (`brain-search`, `brain-remember`, `files-read`, `files-write` in
+its own folder, `http-fetch` to listed domains, `log`), builds it into a WebAssembly component
+(in Docker/Podman when one runs, else with local toolchains) and holds it until you approve it in
+the app, where you see its source and capabilities. Then `plugin_<name>` appears in every
+connected agent's tool list without a restart. Each call is sandboxed: 256 MB, about 10 s of CPU,
+30 s of wall time, nothing from your computer beyond what it declared. Three examples, one command
+to install: [plugins/examples](plugins/examples/README.md) (installed builds have them too:
+`node "%LOCALAPPDATA%\Programs\AgentSuite\plugins\examples\install.mjs"`); details in
+[docs/PLUGINS.md](docs/PLUGINS.md).
+
 ## The Markdown mirror
 
 `notes/` in the data folder is the brain as Markdown, kept current within about a second: one
@@ -313,6 +373,9 @@ in the inbox. `agentsuited mirror --rebuild` writes every note again.
 | `tasks_list` | The task board: open tasks by project, status, assignee or yours |
 | `tasks_update` | Create a task, or change one (status, priority, assignee, ...; `if_version` for safe edits) |
 | `tasks_claim` | Claim a task for a while (a lease), renew or release it |
+| `env_create` / `env_list` | Make a named environment (container or venv, packages installed once), or list them |
+| `env_exec` | Run a command in an environment as a job: exit code, output head and tail, the full log's path; poll a long one by its `j5` id |
+| `plugins_create` / `plugins_list` | Write a new tool (Rust, Python or JS, built to a sandboxed WebAssembly plugin); it appears as `plugin_<name>` once you approve it |
 | `brain_search` | Hybrid keyword + semantic search over memories and entities |
 | `brain_get` | Full item by id (`m42`, `e7`, `l3`, `t9`, `s5`, `k12` task, `a7` approval, `i30` inbox item), with links and history |
 | `brain_remember` | Create or update a memory; near-identical text is merged, similar memories are named in the reply |
@@ -485,6 +548,12 @@ cargo test --workspace --release -- --ignored   # real embedding model (download
 
 The desktop app has its own tests: in `apps/desktop`, `npx pnpm@9 test` (vitest) and
 `npx pnpm@9 check` (svelte-check), and `cargo test` in `apps/desktop/src-tauri`.
+
+The SDKs and examples run against a temp daemon (`cargo build -p agentsuite-daemon` first):
+`node scripts/gen-sdks.mjs --check`; in `sdks/typescript`, `npx pnpm@9 install`,
+`npx pnpm@9 build`, then (after `npx pnpm@9 install` in `examples/`) `npx pnpm@9 test`; for
+Python, `python -m venv .tools/venv`, `.tools/venv/Scripts/pip install -e "sdks/python[test]"`
+and `.tools/venv/Scripts/python -m pytest sdks/python`.
 
 The bench builds a 100k-memory brain once (cached under `target/agentsuite-bench/`) and checks
 cold start < 200 ms, `brain_search` p50 < 50 ms and idle RAM < 80 MB (also once the Markdown mirror

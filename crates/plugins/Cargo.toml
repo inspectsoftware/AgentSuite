@@ -1,0 +1,27 @@
+[package]
+name = "agentsuite-plugins"
+description = "AgentSuite plugins: WebAssembly components AIs write, built, checked, approved by the human and run sandboxed"
+version.workspace = true
+edition.workspace = true
+# wasmtime 50 needs 1.97.
+rust-version = "1.97"
+
+[dependencies]
+agentsuite-brain.workspace = true
+agentsuite-core.workspace = true
+base64.workspace = true
+jsonschema.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+# The component model with Cranelift; no WASI p1/p3, no async, no cache dir (plugin.cwasm is ours).
+wasmtime = { version = "50", default-features = false, features = ["component-model", "cranelift", "runtime", "std", "parallel-compilation"] }
+wasmtime-wasi = { version = "50", default-features = false, features = ["p2"] }
+
+[dev-dependencies]
+agentsuite-store.workspace = true

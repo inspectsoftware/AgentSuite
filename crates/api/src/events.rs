@@ -72,6 +72,9 @@ pub(crate) async fn stream(api: Arc<Api>, req: Request, query: Vec<(String, Stri
     if !all.contains(&"plugin.loaded") {
         all.push("plugin.loaded");
     }
+    // A job's end (env_exec, an env's build): its state and exit code, never its output, which
+    // is workspace content behind files:<project> (the human's app streams it on /api/events).
+    all.push("job.ended");
     if let Some(bad) = f.types.iter().find(|t| !all.contains(&t.as_str())) {
         return problem(Error::invalid(format!("unknown event type '{bad}'. Types: {}", all.join(", "))).fix(op.example), Some(op), None);
     }
@@ -124,6 +127,17 @@ pub(crate) async fn stream(api: Arc<Api>, req: Request, query: Vec<(String, Stri
                     }
                     let data = json!({"id": id, "ts": ts, "type": event, "agent": agent, "session": session, "item": item, "entity": entity, "summary": summary});
                     let sse = Event::default().event(&event).id(&id).data(data.to_string());
+                    return Some((Ok::<_, Infallible>(sse), (rx, stopping, f, holder, brain, tick)));
+                }
+                Ok(LiveEvent::JobEnded { ts, job, env, agent, session, entity, state, exit_code }) => {
+                    if (!f.types.is_empty() && !f.types.iter().any(|t| t == "job.ended")) || (f.entity.is_some() && entity != f.entity) {
+                        continue;
+                    }
+                    if !allowed(&holder).await {
+                        return None;
+                    }
+                    let data = json!({"ts": ts, "type": "job.ended", "agent": agent, "session": session, "item": job, "entity": entity, "env": env, "state": state, "exit_code": exit_code});
+                    let sse = Event::default().event("job.ended").data(data.to_string());
                     return Some((Ok::<_, Infallible>(sse), (rx, stopping, f, holder, brain, tick)));
                 }
                 Ok(_) => {}

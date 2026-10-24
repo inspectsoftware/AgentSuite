@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 pub const SCOPE: &str = "scope";
 pub const DELETE: &str = "delete";
+pub const PLUGIN: &str = "plugin";
 /// Hours a request waits for the human, and hours a denial keeps the same request from being
 /// filed again.
 pub const TTL_HOURS: i64 = 24;
@@ -98,6 +99,17 @@ pub fn file(c: &Connection, r: &Request) -> Result<Filed> {
 pub fn expire(c: &Connection) -> Result<usize> {
     c.execute("UPDATE approvals SET status = 'expired', decided_at = expires_at WHERE status = 'pending' AND expires_at <= ?1", [now()])
         .map_err(db_err)
+}
+
+/// Withdraws pending request `id` because it is moot (a newer plugin version supersedes it):
+/// `expired` now, decided by `by`, with `note`. False when it was no longer pending.
+pub fn withdraw(c: &Connection, id: i64, by: &str, note: &str) -> Result<bool> {
+    c.execute(
+        "UPDATE approvals SET status = 'expired', decided_at = ?2, decided_by = ?3, note = ?4 WHERE id = ?1 AND status = 'pending'",
+        params![id, now(), by, note],
+    )
+    .map(|n| n == 1)
+    .map_err(db_err)
 }
 
 /// `[{id, kind, agent, session, subject, reason, details, status, created_at, expires_at,

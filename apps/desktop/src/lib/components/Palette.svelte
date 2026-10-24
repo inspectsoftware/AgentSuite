@@ -15,6 +15,8 @@
 	const SECTIONS: [string, string][] = [
 		['h-conn', 'Connected apps'],
 		['h-keys', 'Agents and keys'],
+		['h-hooks', 'Webhooks'],
+		['h-secrets', 'Secrets'],
 		['h-watch', 'Watched folders'],
 		['h-engine', 'Search engine and limits'],
 		['h-data', 'Data and snapshots'],

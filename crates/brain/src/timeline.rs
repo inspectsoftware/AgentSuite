@@ -44,6 +44,9 @@ pub const EVENT_TYPES: &[&str] = &[
     "file.changed",
     "question.answered",
     "scopes.changed",
+    "env.created",
+    "env.deleted",
+    "plugin.loaded",
 ];
 
 #[derive(Deserialize, JsonSchema)]

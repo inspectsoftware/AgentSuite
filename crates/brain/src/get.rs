@@ -29,6 +29,9 @@ pub(crate) struct Get {
 
 pub(crate) fn run(b: &Brain, r: Get) -> Result<(Reply, String)> {
     let id: ItemId = r.id.parse()?;
+    if let ItemId::Job(n) = id {
+        return Ok((Reply::Json(Value::Object(crate::env::get(b, n)?)), format!("brain_get {id}")));
+    }
     let out = b.0.store.read(|c| {
         if let Some(v) = r.version {
             return old_version(c, id, v);
@@ -59,6 +62,7 @@ pub(crate) fn run(b: &Brain, r: Get) -> Result<(Reply, String)> {
                 _ => return Err(not_found(id)),
             },
             ItemId::Task(n) => crate::tasks::get(c, n)?,
+            ItemId::Job(_) => return Err(not_found(id)),
             ItemId::Inbox(n) => {
                 let mut o = one_row(c, id, "SELECT kind, summary, data, project_id AS project, created_at FROM inbox WHERE id = ?1", n)?;
                 // Watcher items carry file names from outside, in the summary and the data

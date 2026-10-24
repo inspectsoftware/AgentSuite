@@ -77,6 +77,8 @@ pub struct TimelineList {
     pub entity: Option<String>,
     /// Include `tool.called` and `note` events (when `types` is not given).
     pub calls: Option<bool>,
+    /// Only the calls of this tool (`plugin_word_count`): its `tool.called` events.
+    pub tool: Option<String>,
     /// 1-200, default 100.
     pub limit: Option<u32>,
     pub cursor: Option<String>,
@@ -701,12 +703,16 @@ impl Brain {
         if !types.is_empty() {
             sql += " AND type IN (SELECT value FROM json_each(?))";
             args.push(Sql::Text(Value::from(types).to_string()));
-        } else if q.calls != Some(true) {
+        } else if q.calls != Some(true) && q.tool.is_none() {
             sql += " AND type NOT IN ('tool.called', 'note')";
         }
         if let Some(a) = &q.agent {
             sql += " AND agent_id = ?";
             args.push(Sql::Text(agentsuite_core::slug(a)));
+        }
+        if let Some(t) = &q.tool {
+            sql += " AND type = 'tool.called' AND json_extract(data, '$.tool') = ?";
+            args.push(Sql::Text(t.trim().replace('.', "_")));
         }
         if let Some(s) = &q.session {
             let Ok(ItemId::Session(n)) = s.parse::<ItemId>() else {

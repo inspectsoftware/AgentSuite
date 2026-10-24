@@ -29,7 +29,10 @@ export type LiveEvent =
 			purpose: string | null;
 			state: 'started' | 'ended';
 			end_kind: string | null;
-	  };
+	  }
+	/** What a running job printed (secrets redacted); `/api/events` only. */
+	| { type: 'job.output'; ts: string; job: string; env: string; agent: string; session: Id | null; text: string }
+	| { type: 'job.ended'; ts: string; job: string; env: string; agent: string; session: Id | null; entity: string | null; state: string; exit_code: number | null };
 
 /** One line of the live stream. */
 export interface Row {
@@ -158,6 +161,16 @@ export function toRow(ev: LiveEvent, key: string): Row | null {
 				tool: 'session',
 				summary: `${sid(ev.session)} ended (${ev.end_kind === 'human' ? 'by you' : 'idle or disconnected'})`
 			});
+		case 'job.ended':
+			return row(ev, key, {
+				tool: 'job',
+				summary: `${ev.job} in ${ev.env} ${ev.state}${ev.exit_code === null ? '' : ` (exit ${ev.exit_code})`}`,
+				result: ev.job,
+				failed: ev.state !== 'done' || (ev.exit_code ?? 0) !== 0
+			});
+		// Environments shows it, live; the stream would drown in it.
+		case 'job.output':
+			return null;
 	}
 }
 

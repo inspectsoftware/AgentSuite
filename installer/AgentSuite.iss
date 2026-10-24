@@ -4,7 +4,7 @@
 #ifndef AppVersion
   #error Pass /DAppVersion=x.y.z, or build with scripts\build-installer.ps1
 #endif
-; Release builds of the workspace (agentsuited, agentsuite-mcp) and of the app.
+; Release builds of the workspace (agentsuited, agentsuite-mcp, agentsuite) and of the app.
 #ifndef Bin
   #define Bin "..\target\release"
 #endif
@@ -50,7 +50,7 @@ SolidCompression=yes
 
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-Name: addtopath; Description: "Add agentsuited and agentsuite-mcp to PATH, for terminals"; GroupDescription: "Command line:"
+Name: addtopath; Description: "Add agentsuited, agentsuite-mcp and the agentsuite CLI to PATH, for terminals"; GroupDescription: "Command line:"
 ; Per-user installs only: an all-users Setup runs elevated and must not run the user's claude or
 ; write their files as admin (the app's Settings connects them instead). checkedonce unticks them
 ; on upgrades, so Setup never re-adds what Settings removed; unticked, nothing is removed.
@@ -62,13 +62,24 @@ Name: autostart; Description: "Start the AgentSuite daemon when I sign in"; Grou
 Source: "{#AppBin}\AgentSuite.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Bin}\agentsuited.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Bin}\agentsuite-mcp.exe"; DestDir: "{app}"; Flags: ignoreversion
+; The CLI has a folder of its own: agentsuite.exe and the app's AgentSuite.exe are one file name
+; on Windows. On PATH it comes before {app}, so "agentsuite" in a terminal is the CLI.
+Source: "{#Bin}\agentsuite.exe"; DestDir: "{app}\cli"; Flags: ignoreversion
 ; The VC++ runtime agentsuited and agentsuite-mcp import (AgentSuite.exe links it statically).
 ; Next to them it is found first and needs no admin rights or vc_redist.
 Source: "{#Crt}\vcruntime140.dll"; DestDir: "{app}"
 Source: "{#Crt}\vcruntime140_1.dll"; DestDir: "{app}"
 Source: "{#Crt}\msvcp140.dll"; DestDir: "{app}"
 Source: "{#Crt}\msvcp140_1.dll"; DestDir: "{app}"
+Source: "{#Crt}\vcruntime140.dll"; DestDir: "{app}\cli"
+Source: "{#Crt}\vcruntime140_1.dll"; DestDir: "{app}\cli"
+Source: "{#Crt}\msvcp140.dll"; DestDir: "{app}\cli"
+Source: "{#Crt}\msvcp140_1.dll"; DestDir: "{app}\cli"
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+; The example plugins and the WIT they implement: the daemon needs neither (both are built in),
+; but without the repo they are how "node plugins\examples\install.mjs" installs an example.
+Source: "..\plugins\examples\*"; DestDir: "{app}\plugins\examples"; Flags: ignoreversion recursesubdirs
+Source: "..\wit\agentsuite-plugin.wit"; DestDir: "{app}\wit"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\AgentSuite"; Filename: "{app}\AgentSuite.exe"
@@ -239,10 +250,14 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep <> ssPostInstall then
     exit;
-  if WizardIsTaskSelected('addtopath') then
-    AddToUserPath(ExpandConstant('{app}'))
-  else
-    RemoveFromUserPath(ExpandConstant('{app}'));
+  { The cli folder first, then the app folder (re-added after it, also on upgrades from builds
+    without the CLI), so "agentsuite" in a terminal finds the CLI before AgentSuite.exe. }
+  RemoveFromUserPath(ExpandConstant('{app}\cli'));
+  RemoveFromUserPath(ExpandConstant('{app}'));
+  if WizardIsTaskSelected('addtopath') then begin
+    AddToUserPath(ExpandConstant('{app}\cli'));
+    AddToUserPath(ExpandConstant('{app}'));
+  end;
   if WizardIsTaskSelected('claudedesktop') then
     Connect('--connect-claude-desktop', 'Claude Desktop');
   if WizardIsTaskSelected('claudecode') then
@@ -263,6 +278,7 @@ begin
         '--disconnect-claude-desktop --disconnect-claude-code', '', SW_HIDE, ewWaitUntilTerminated, Code, nil) then
       Log('Could not disconnect Claude: ' + SysErrorMessage(Code));
     StopAgentSuite;
+    RemoveFromUserPath(App + '\cli');
     RemoveFromUserPath(App);
     { Only this install's value: the app may have set it for another copy. }
     if RegQueryStringValue(HKCU, RunKey(''), 'AgentSuite', Run) and (Pos(Lowercase(App) + '\', Lowercase(Run)) > 0) then

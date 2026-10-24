@@ -45,10 +45,14 @@ render the `Reply`. Humans may still open `brain.db` with SQLite tools while the
 | `crates/mcp` (`agentsuite-mcp-server`) | rmcp `ServerHandler`: tools/resources/prompts built from `agentsuite-brain` docs + schemas, per-connection `Ctx` bound to the request's principal |
 | `crates/daemon` (`agentsuite-daemon`, bin `agentsuited`) | Config, token, home lock, axum router, auth guard and the owner's credential/approval routes (`auth.rs`), startup and shutdown, viewer API (`api.rs`); `stop`, `export`/`import`/`restore` (`transfer.rs`), `sync` (`sync.rs`, git CLI) |
 | `crates/shim` (`agentsuite-shim`, bin `agentsuite-mcp`) | Raw stdio ⇄ `/mcp` JSON-RPC proxy (no MCP library); starts the daemon if nothing answers |
+| `crates/envs` (`agentsuite-envs`) | Environments and jobs: runtime detection (Docker/Podman over `bollard`, else `uv` or `python -m venv`), building envs (images, venvs), running a job with streamed output, time limits and the daemon's stop, the OS keychain (`keyring`), the 4 KB head/tail capture and the secret redactor. Its own small tokio runtime; no brain dependency (the brain's `env.rs` keeps rows, logs, replies) |
+| `crates/webhooks` (`agentsuite-webhooks`) | The webhook dispatcher the daemon starts: queues live events for matching hooks (the queue and the hooks are SQL in `brain/webhooks.rs`), POSTs what is due with an HMAC-SHA256 signature, retries on the schedule |
+| `crates/plugins` (`agentsuite-plugins`) | Builds AI-written tools into WebAssembly components (containers or local toolchains), checks them, holds them pending, loads approved ones with no restart, and runs each call in a `wasmtime` sandbox (256 MB, ~10 s CPU, inert WASI, only declared host imports). The brain's `plugins.rs` keeps `plugins_create`/`plugins_list` and the `PluginHost` trait; this crate is the host it registers |
+| `crates/cli` (`agentsuite-cli`, bin `agentsuite`) | The command line on `/v1` (and the owner's `/api/credentials`, `/api/approvals`) |
+| `sdks/typescript`, `sdks/python` | `@agentsuite/sdk` and `agentsuite`: a typed layer generated from `docs/openapi.json` (`scripts/gen-sdks.mjs`) under a thin hand-written client; `examples/` uses them |
 | `tests` (`agentsuite-tests`) | End-to-end (real daemon, rmcp clients over HTTP and through the shim), conformance, security, `docs/TOOLS.md` generator, perf bench |
 | `apps/desktop` (`agentsuite-desktop`, bin `AgentSuite`) | Tauri 2 + SvelteKit app; not a workspace member (own lockfile), uses `agentsuite-core` for paths. Its Rust side proxies `/api` with the token, bridges `/api/events`, runs the CLI hidden and connects Claude. `installer/AgentSuite.iss` packs it with the two binaries. Contract: `docs/DESKTOP.md` |
 
-Later phases add `envs`, `plugins` as the spec's layout shows.
 
 ## On disk
 
@@ -72,6 +76,8 @@ Later phases add `envs`, `plugins` as the spec's layout shows.
 | `workspaces/<project-slug>/` | Project workspaces for `files_*`, created on the first write |
 | `notes/` | The Markdown mirror (an Obsidian vault): `<Entity name>.md`, `memories/<title> (m42).md`, `.trash/` for forgotten items, `.agentsuite-mirror.json` (which brain the notes show). Deleting it gets it written again |
 | `logs/agentsuited.log` | Daemon output when the shim started it |
+| `envs/<name>/` | Venvs of `env_create` when no Docker or Podman answers (containers are images in the engine: `agentsuite/<name>:<home id>`) |
+| `workspaces/<project>/.agentsuite/logs/j5.log` | Full log of job `j5` (`files_read`-able; hidden from listings and the watcher) |
 
 ## Data model
 
@@ -80,7 +86,7 @@ See `crates/store/src/schema.sql` and the migrations after it (`migration2.sql`:
 `tasks.labels`, `inbox.dismissed_at`); they are the source of truth. Highlights:
 
 - Ids are rowids shown with a prefix: `m42` memory, `e7` entity, `l3` link, `t9` timeline event,
-  `s5` session, `k12` task, `a7` approval, `i30` inbox item. Agents are slugs (`claude-code`); `human` is reserved; daemon-written digests
+  `s5` session, `k12` task, `a7` approval, `i30` inbox item, `j5` job (Phase 4). Agents are slugs (`claude-code`); `human` is reserved; daemon-written digests
   use `agentsuite`.
 - Every memory/entity/link row has provenance (`created_by`, `session_id`, `created_at`,
   `updated_by`, `updated_at`, `version`) and soft-delete columns.
@@ -104,6 +110,7 @@ pub struct Config {
     pub snapshot_keep_days: u32,     // 30
     pub soft_delete_days: u32,       // 30
     pub session_idle_minutes: u32,   // 120 (at least 1): open sessions idle longer are auto-closed with a digest
+    pub envs: EnvsConfig,            // [envs]: runtime auto|container|venv, cpus 2, memory_mb 2048, timeout_secs 300, keyring_service
 }
 
 #[derive(Clone)] pub struct Brain(/* Arc<Inner> */);   // Send + Sync
@@ -190,6 +197,9 @@ map 1:1 (`brain.search` → `brain_search`) and are accepted by `Brain::call`. F
 | `tasks_update` | `id?` (omit to create), `title?`, `body?`, `status?`, `priority?`, `assignee?`, `project?`, `depends_on?`, `if_version?` | `{id,action:created\|updated\|flagged,version}` |
 | `tasks_claim` | `id`, `minutes?`=30 (≤ 240), `release?`, `takeover?` (own claim, earlier session) | `{id,claimed_by,expires_at,waits_for?}` or `{id,released}` |
 | `session_note` | `text` (1-500 chars) | `{"ok":true}`; a `note` event the human sees live (counts toward the write limit) |
+| `env_create` | `name`, `python_version?` \| `image?`, `packages?[]`, `network?`, `secrets?[]`, `wait_secs?`=20 | `{name,state,runtime,image?,python?,packages,network,size?,job}`; `creating` with output and a poll note after `wait_secs` (Phase 4, below) |
+| `env_exec` | `name`, `cmd` (string or argv), `cwd?`, `stdin?`, `timeout_secs?`, `project?`, `wait_secs?`=20; or `job` to poll | `{job,env,state,exit_code?,output (≤ 4 KB, untrusted),bytes,log,ms?,note?}` |
+| `env_list` | none | `{runtime,sandboxed,envs:[{name,state,runtime,…,last_used?,running?}]}` |
 | `suite_help` | `tool?` | Markdown: overview (title per tool), or one tool's full docs and examples |
 
 Resources: `agentsuite://briefing`, `agentsuite://profile`, templates `agentsuite://project/{id}`
@@ -500,7 +510,7 @@ Event types: `session.started`, `session.ended`, `memory.created`, `memory.updat
 `entity.created`, `entity.updated`, `entity.forgotten`, `entity.restored`, `link.created`,
 `link.updated`, `link.forgotten`, `link.restored`, `digest.created`, `task.created`,
 `task.changed`, `task.claimed`, `task.released`, `file.written`, `file.changed`, `question.answered`,
-`scopes.changed`, `tool.called`, `note`.
+`scopes.changed`, `env.created`, `env.deleted`, `plugin.loaded`, `tool.called`, `note`.
 `timeline_query` omits `tool.called` and `note` unless asked for in `types`; the briefing, entity
 pages, prompts and digests leave both out. Summaries quote titles up to 60 chars.
 
@@ -533,8 +543,10 @@ entities, links touching them, their vectors and `memory_versions`; `memories.en
   `daemon.addr`, i.e. by an import or sync or a daemon still opening the brain: retry every
   100 ms for up to 60 s, then exit 1 with a fix) → `config.toml` (template on first start;
   unknown keys warned, invalid TOML is an error with line and column) → `daemon.token` → **bind** →
-  `Brain::open` → `close_orphan_sessions` → write `daemon.addr` → `start_background` → the
-  watcher (`[watcher] folders`; its first pass runs on its own thread) → serve.
+  `Brain::open` → the webhook dispatcher (`agentsuite_webhooks::start`, subscribed before
+  anything below writes) → `Plugins::start` (loads the active plugins) → `close_orphan_sessions`
+  → write `daemon.addr` → `start_background` → the watcher (`[watcher] folders`; its first pass
+  runs on its own thread) → serve.
   The lock means a second agentsuited never touches the running one's brain (it would close
   live sessions as "orphans"). The OS releases it when the process exits, after every
   background thread is gone. A daemon of another home on the same port is caught at bind: it
@@ -546,9 +558,12 @@ entities, links touching them, their vectors and `memory_versions`; `memories.en
 - `/mcp`: rmcp `StreamableHttpService`, stateful, `LocalSessionManager` with keep-alive =
   `session_idle_minutes`, SSE keep-alive 15 s. The auth guard (`auth.rs`, section below) runs
   first. rmcp's own looser Host check stays on underneath.
-- Shutdown on Ctrl+C, SIGTERM (Unix), Ctrl+Break (Windows) or `POST /shutdown`: cancel rmcp's
-  token, stop axum, remove `daemon.addr`, stop the watcher thread, then `close_orphan_sessions` (handlers dropped during
-  runtime teardown cannot reliably run their own cleanup). `/shutdown` sits behind the `/mcp`
+- Shutdown on Ctrl+C, SIGTERM (Unix), Ctrl+Break (Windows) or `POST /shutdown`: subscribe to live
+  events, cancel rmcp's token, kill running env jobs (`Brain::stop_jobs`), end the event streams
+  and the webhook listener, stop axum, remove `daemon.addr`, stop the watcher thread, then
+  `close_orphan_sessions` (handlers dropped during runtime teardown cannot reliably run their own
+  cleanup) and queue for webhooks what the stopped listener missed (`queue_late_events`; sent on
+  the next start). `/shutdown` sits behind the `/mcp`
   guard (Host, Origin, bearer token).
 - `stop`: if the home lock is free, "not running" (exit 0). Else `POST /shutdown` to
   `daemon.addr` with the token (raw HTTP/1.1 over tokio, no client crate), then poll the lock
@@ -735,6 +750,167 @@ brain's, as over MCP.
   the app would; with an agent token or API key they leave `agent_name` to the daemon (it can
   only be the credential's own agent) and need `files:<project>` granted beforehand.
 
+## Environments (Phase 4)
+
+`brain/env.rs` (tools, rows, logs, replies) over `crates/envs` (running things). Contract:
+`docs/PHASE4.md`; reasons: DECISIONS.md "Phase 4: environments".
+
+- Runtime: `[envs] runtime` `auto` tries `DOCKER_HOST`, Docker's pipe/socket, then Podman's
+  (`podman-machine-default` pipe, `$XDG_RUNTIME_DIR/podman/podman.sock`, `/run/podman`) with a 2 s
+  `version` each, skipping engines that run Windows containers; else `uv` on PATH, else a Python
+  with `venv` on PATH (never a `WindowsApps` alias or the `py` launcher). Looked up on first use
+  and again after 60 s. The briefing's third line and `env_list` name it; the first detection of
+  an engine removes this home's job containers that no running job owns.
+- Rows (migration 6, this device's own): `environments` (name, runtime, image, python,
+  packages, network, secrets, state creating|ready|failed, ref = image tag or venv folder, size,
+  error, job_id, provenance, last_used_at) and `jobs` (`j5`: kind create|exec, env, cmd JSON,
+  project slug, state running|done|failed|timeout|lost, exit_code, error, output = the redacted
+  head and tail, bytes, log path, agent, session, times). Migration 6 also rebuilds `approvals` to
+  allow kind `env_secrets`.
+- `env_create`: name slug, spec checks (pip requirements without options or spaces, image names,
+  versions, env var names for secrets), the same spec again answers `exists`, another one under
+  the name is a Conflict; `network` needs an approved `env_network` request for this exact spec
+  (or the agent's `env:network`), `secrets` an `env_secrets` one; then a `create` job: containers
+  pull the base image (`python:<v>-slim`) and, with packages, pip-install them in a networked
+  setup container without mounts, committed as `agentsuite/<name>:<home id>`; venvs are made in
+  `<home>/envs/<name>/` (uv, or `python -m venv` + pip). 30 min cap. Ready records `env.created`.
+- `env_exec`: scopes `env:exec` and `files:<project>`; `cwd` under the workspace (must exist),
+  `timeout_secs` ≤ `[envs] timeout_secs`, secrets read from the keychain (missing: Forbidden,
+  before anything runs). An `exec` job row, the log file `.agentsuite/logs/j5.log` (header `$ cmd`,
+  footer `[state: exit N]`), then the runner: a container per job (`network_mode none` unless
+  approved, `/work` bind mount only, nano_cpus, memory = swap, pids 512, cap_drop ALL,
+  no-new-privileges, non-root user, labels `agentsuite.home|env|job`, removed after), or a child
+  process with the venv on PATH and a cleared environment (`CREATE_NO_WINDOW`; its own process
+  group on Unix). A thread per job drains the output: redactor → log (≤ 64 MB) → capture (first
+  1 KB, last 3 KB) → live `job.output` events (coalesced, ≤ 16 KB); at the end the row, then
+  `job.ended`, then waiters wake. Calls wait up to `wait_secs` (≤ 20) on a condvar; polls
+  (`{job}`) the same; a job's live entry is added inside the write that inserts its row, so a
+  `running` row with no live job is one an earlier daemon left, marked `lost`. An exec that
+  fails because its venv or image is gone (`Envs::exists`: the venv's python, or the engine's
+  image inspect answering 404) fails the env, and the error names the `env_create` call (with
+  the env's own settings) that builds it again; `env_create` of a `ready` env checks the same
+  first.
+- `env_list`: rows (50 most recently used) with the jobs running in each, the runtime phrase and
+  `sandboxed`. `brain_get` reads `j` ids. `Brain::stop_jobs()` (daemon shutdown) kills every
+  runner's job (`failed`, "the daemon shut down") within 5 s.
+- Secrets: `Brain::secrets()` / `human_set_secret` / `human_delete_secret` behind `GET
+  /api/secrets`, `PUT|DELETE /api/secrets/{name}` (audited by name; values only in the keychain
+  under `[envs] keyring_service`).
+- REST: `POST /v1/envs`, `GET /v1/envs`, `POST /v1/envs/{name}/exec`, `GET /v1/jobs/{job}`
+  (`?wait_secs=0` at once). `/v1/events` streams `job.ended` without output.
+
+## Webhooks (Phase 4)
+
+- Tool `webhooks` (`brain/webhooks.rs`; `action` create, list, delete, deliveries) behind
+  `POST|GET /v1/webhooks`, `DELETE /v1/webhooks/{id}`, `GET /v1/webhooks/{id}/deliveries`; left
+  out of MCP's tool list (`mcp_tools()`). Creating needs an API key's agent or the owner (bound
+  agent `None`); agent tokens are Forbidden. Scope brain:read (it reads events; `writes()`
+  leaves it out). A key lists and deletes only its own hooks; another key's id is NotFound.
+- Tables (migration 5, this device's own, kept by import and restore): `webhooks` (`agent_id`,
+  `url`, `events` JSON, `project_id`, `secret`) and `webhook_deliveries` (one row per event per
+  hook: the exact body, `state` pending|delivered|failed, `attempts`, `next_at`, last status
+  and error).
+- `agentsuite_webhooks::start(brain, Options::new(addr), stopping)` in the daemon: a listener
+  task turns each live `event` into rows for the hooks that asked for its type (or `*`) and
+  project and whose agent may still receive (brain:read, and a live credential when any acts as
+  it); a sender task claims what is due (each claimed row is leased for 60 s, so it is sent once)
+  and sends every one as its own task, at most 32 in flight, 10 s each: a slow receiver holds up
+  no other hook. It records each try and sleeps until the next due time (at most 60 s, woken by
+  new rows and finished tries). `Options` takes the
+  delays, so tests retry in milliseconds.
+- Each POST: the body is the `GET /v1/events` object plus `hook`; headers
+  `X-AgentSuite-Signature: sha256=<hex HMAC-SHA256(secret, body)>` (RFC 2104 over `sha2`),
+  `X-AgentSuite-Event`, `X-AgentSuite-Delivery: d17` (stable across retries),
+  `X-AgentSuite-Hook`. 2xx is delivered; anything else (redirects are not followed) waits 1, 3,
+  9, 27, 81, 243 min, then 6 h; the 8th failure is final. Before each try the URL's host is
+  resolved and refused (failed, untried) when it is the daemon itself. Response bodies are never
+  read into history, so a key learns only a status code from the URLs it names.
+- History: `GET /v1/webhooks/{id}/deliveries` (the key's), `/api/webhooks` and
+  `/api/webhooks/{id}/deliveries` for the app (Settings > Webhooks), `DELETE /api/webhooks/{id}`
+  for the human. Finished deliveries are pruned hourly after 7 days, and past 200 per hook.
+
+## Plugins (Phase 4)
+
+`brain/plugins.rs` (the `plugins_create`/`plugins_list` tools, the `PluginHost` trait, the
+`plugin_<name>` dispatch) over `crates/plugins` (the host the daemon registers with
+`Brain::set_plugin_host`). Contract: `docs/PHASE4.md`, `docs/PLUGINS.md`; reasons: DECISIONS.md
+"Phase 4: plugins".
+
+- Interface: `wit/agentsuite-plugin.wit` (`package agentsuite:plugin@0.1.0`, world `plugin`).
+  Exports `describe() -> tool-spec` and `call(input) -> result<string, string>`; imports one
+  interface per capability (`brain-search`, `brain-remember`, `files-read`, `files-write`,
+  `http-fetch`, `log`). The build is handed a copy of the world with the `import` lines of
+  undeclared capabilities removed, so a plugin can only name what it declared.
+- Build (`builder.rs`): `[plugins] build` `auto` uses Docker or Podman when one answers (an image
+  per language from `template/*.Dockerfile`, built once, cached by a hash of its inputs; the run
+  gets `--network none`, 2 GB, 2 CPUs, no new privileges, the build folder at `/build`), else
+  local toolchains — the `[plugins] toolchains` folder (`python/`, `node/`, `cargo/`) first, then
+  PATH — in a scrubbed environment with no window. Rust builds from `template/` (its `Cargo.lock`
+  pins wit-bindgen, serde, serde_json; `--locked`, and `--offline` in the container); a check
+  rejects Rust that would read the host at compile time (`include_str!`, `env!`, `#[path]`, …).
+- Rows: none in SQLite. Each plugin is `<home>/plugins/<name>/`: `plugin.json` (its versions and
+  their state building|pending|active|disabled|failed|replaced, sha, approval, the checked
+  `describe()` output), `v<n>/` (the source, `build.log`, `plugin.wasm`, the compiled
+  `plugin.cwasm`), `data/` (its `files-write` folder) and `plugin.log`. The newest 5 versions
+  and every active, pending or building one are kept.
+- Validation (`check`): a component; its imports are a subset of the declared capabilities
+  (`check_imports`, backstopping the build's trimmed world) plus the inert WASI the host links; a
+  `describe()` that names the plugin, gives a ≤ 400-char description ending in an example, an
+  object JSON Schema (compiled with `jsonschema`), and the manifest's capabilities. Then the
+  compiled code is cached.
+- Approval: a `plugin` approval (migration 3's `approvals.kind` already allowed it) with the
+  source, manifest and capabilities in `details`; `plugins_create` returns within 20 s with the
+  state (`pending`/`failed`/`building`). The build is a thread, not a job: the same call again
+  starts nothing and waits up to 20 s more for that build (`unchanged: true`), as does
+  `plugins_list({name, wait_secs})` (a `Condvar` the build notifies); a different source while a
+  version builds is a Conflict. A version reaching `pending` disables older pending ones
+  ("superseded by vN") and withdraws their approvals (`Brain::withdraw_plugin_approval`:
+  `expired` with that note, `approval.decided` by `agentsuite`), so the human's queue drops
+  them. Approving (through `/api/approvals`, which calls the
+  host's `decided`) loads the version and records `plugin.loaded`; the MCP handler watches that
+  event and sends `notifications/tools/list_changed` to its client (`crates/mcp`). A denial or a
+  24 h expiry disables the version; the host settles decisions it was not told about at start and
+  on the next `plugins_list`/`plugins_create` (`refresh`).
+- Runtime (`runtime.rs`): one `wasmtime` engine (component model, fuel and epochs on) with an
+  epoch-ticking thread. Per call a fresh `Store`: 256 MB (a `ResourceLimiter`), ~10 s of CPU
+  (`FUEL`, with epoch interruption as a 30 s wall backstop), WASI with no preopens, no env or
+  args, empty stdin, sockets denied (`host.rs`). The two host calls that block end by the
+  call's deadline themselves: WASI's `monotonic-clock` is shadowed so every sleep is cut there
+  (the call then fails as over the wall limit), and each http-fetch hop gets the smaller of 10 s
+  and the time left. Imports run tool calls as the calling agent
+  through `Brain::call_inner` (scopes, write limit, audit, timeline all apply); `files-write` is
+  the plugin's own `data/` folder; `http-fetch` (`fetch.rs`) is HTTPS to the manifest's
+  allowlisted domains only, refusing IP literals, `localhost` and any name that resolves to a
+  non-public address (SSRF to the daemon). A call's reply is wrapped untrusted and capped at
+  64 KB.
+
+## SDKs and CLI (Phase 4)
+
+- `scripts/gen-sdks.mjs` reads `docs/openapi.json` and writes `sdks/typescript/src/generated.ts`
+  and `sdks/python/agentsuite/_generated.py`: one method per operationId (path parameters, query,
+  JSON or raw body, `If-Match`), request types from the route's schemas, reply types inferred
+  from its documented example (every field optional, open to more). `--check` fails on stale
+  files (CI). Routes the env and plugin work adds appear on the next run.
+- The hand-written clients wrap a transport (`fetch` + WebCrypto in TypeScript, `httpx` sync and
+  async in Python), problem details as `AgentSuiteError {status, code, detail, fix}`, an
+  `agent` option that opens a session lazily for `daemon.token`, the common calls
+  (`remember`, `search`, `get`, `tasks.*`, `files.*`, `webhooks.*`), SSE `events()` and
+  `verifySignature` / `verify_signature`.
+- `agentsuite` (CLI): token from `--token`, `AGENTSUITE_TOKEN`, else `<home>/daemon.token`;
+  daemon from `--url`, `AGENTSUITE_URL`, else `<home>/daemon.addr`. With the owner's token it
+  keeps one `/v1` session per agent name (`--agent`, default `cli`) in `<home>/cli-session` and
+  opens a new one when the daemon forgot it. Lines by default, the reply's JSON with `--json`
+  (events: one object per line). `env` and `plugins` go through `POST /v1/call/<tool>`; `keys`
+  and `approvals` through the owner's `/api`. Exit codes: 0, 1 (the daemon refused: the error and
+  its `fix` on stderr; or a job failed, timed out or was lost), 2 (usage); `env exec`/`env job`
+  exit with the command's own code (1 when it does not fit 1-255). A bare `--` ends the flags
+  (`env exec py -- pip install --upgrade numpy`). `events` opens no session: the owner's token
+  needs none.
+- The SDKs reopen a session they opened themselves (agent + `daemon.token`) once when the daemon
+  answers `no_session` or "is not open on /v1", and never replace one the caller passed; text
+  replies (`suite_help`, `plugin_<name>`: `text/markdown`, documented on `POST /v1/call/{tool}`)
+  come back as strings; a daemon that cannot be reached is `AgentSuiteError` code `unreachable`.
+
 ## Export, import, sync, restore (device migration)
 
 `export DIR` writes `DIR/brain/`:
@@ -893,13 +1069,15 @@ The `agentsuite-tests` package (`tests/`):
 | File | Covers |
 | --- | --- |
 | `tests/e2e.rs` | Definition of done (client A over HTTP writes, client B through the shim is briefed and finds it), shim autostart, auto-ended session + digest on disconnect, 4 concurrent writers × 20 memories |
-| `tests/conformance.rs` | `tools/list` = the 17 tools; schemas are draft-07 and compile (`jsonschema`), reject unknown args, accept their examples; descriptions ≤ 400 chars with an example; typical replies < 2 KB on a seeded brain; briefing ≤ 6,000 chars; resources and prompts |
+| `tests/conformance.rs` | `tools/list` = the 22 tools (`webhooks` is REST-only; `plugin_<name>` tools come and go); schemas are draft-07 and compile (`jsonschema`), reject unknown args, accept their examples; descriptions ≤ 400 chars with an example; typical replies < 2 KB on a seeded brain; briefing ≤ 6,000 chars; resources and prompts |
 | `tests/auth.rs` | Credentials on a real daemon: an agent token acts only as its agent and gets 403 on `/api` and `/shutdown`; revoked, expired, near-miss and unknown tokens get one identical 401; an API key's scopes hold over MCP and `/v1`, its scope request shows in `/api/approvals`, approve, retry succeeds; 429 with `Retry-After` past a key's rate limit; the secret is never listed |
 | `tests/security.rs` | 401/403 guards, untrusted wrapping and delimiter break-out, untrusted text kept out of the core/profile/entity pages, no agent pinning, pinned → proposal, forget budget, revoked scope, hostile query/filter strings, audit log redaction, `files_*` traversal and wrapped file text over MCP (the full path matrix is in `crates/brain/tests/files.rs`). Plugin sandboxing is Phase 4 |
 | `tests/rest.rs` | `/v1` on a real daemon: the curl-demo sequence over HTTP gives the same replies as over MCP (times masked) and its event stream sees the task events; an MCP agent and an API key's implicit session on one project (scope request, approve, retry; a stale etag and a claimed task are 409s naming the holder; every write by the right agent; the key's event stream sees the other's change; ending the implicit session releases its claim); problems (unknown route, no session, wrong id kind, the route's own example as fix, a foreign session header), a 3 MB `PUT`, docs and spec without a token; `scripts/curl-demo.sh` and `.ps1` run clean (skipped without bash and curl, or PowerShell) |
 | `tests/mirror.rs` | PHASE2's mirror and watcher checks on a real daemon (5 s batches): an agent's memory appears as a note, an edit in place is a `human` version, a file dropped into the workspace and a download in a `[watcher]` folder show in the next briefing's Inbox, a deleted note forgets its memory; `mirror --rebuild` through the running daemon and on its own; `mirror` without `--rebuild` is a usage error |
 | `tests/phase2.rs` | PHASE2's done checks, one real daemon per test: an agent over MCP through the shim and one over `/v1` with an API key on one project (scope request → `/api/approvals` → approve → retry for both; six rounds of both overwriting one file with the same etag at once: exactly one wins each, every replaced content is in `file_versions` named by who replaced it, and the timeline names each writer; tasks created and claimed by both, a claimed task is a Conflict naming the holder except for a blocker note, a stale `if_version`, a simultaneous claim gives one lease; rows, events and audit lines name the right agent; ending the `/v1` session releases its claim; the next briefing has the board and the approval); the curl demo with an API key (one session, no approval, its own agent throughout); a memory written over `/v1` round-trips through its note (edit in place → `human` version 2, delete → forgotten as `human`, restore → the note is back), and a dropped file reaches each agent's next briefing once while the agents' own writes do not; every reply < 2 KB, descriptions ≤ 400 chars |
 | `tests/tools_md.rs` | Renders `docs/TOOLS.md`; fails when stale (`UPDATE_TOOLS_MD=1` rewrites) |
+| `tests/envs.rs` | PHASE4's env done check on a real daemon (venvs): env:exec and files approvals through `/api/approvals`, a Python env built, a job's output and its full log read with `files_read`; `POST /v1/envs/{name}/exec` and `GET /v1/jobs/{id}` polling, `job.ended` on `/v1/events` without output; `/api/secrets` never shows a value and the audit names only the secret; `agentsuited stop` ends a running job at once. Skipped without Python or uv |
+| `tests/phase4.rs` | PHASE4's done checks on one real daemon (venvs, `.tools` toolchains): a model speaking raw JSON-RPC lines through the shim gets env:exec and files approved over `/api`, runs Python (head + tail reply, full log via `files_read`), a network env waits on an `env_network` approval; it writes each example plugin with `plugins_create`, the human approves over `/api`, the same connection receives `notifications/tools/list_changed`, lists `plugin_<name>` and gets the example's expected answer; `plugins/examples/install.mjs` installs with the home's token; a webhook delivery to a listener that fails once is signed, retried by the daemon's own 1-minute schedule (same delivery id and body) and shows as delivered in `/v1/.../deliveries` and the app's `/api/...`. Each part skips, printing why, without Python or a toolchain |
 | `tests/sync.rs` | Two temp homes as two devices and a local bare repo: push; a fresh device imports and finds the memory, re-embedded; both-changed refusal; `--prefer remote` with snapshot; sync/import while the daemon runs; deterministic export (tasks included), `--yes`, round trip, tampered exports; `stop` releases the lock; one daemon per home. git runs with `core.autocrlf = true` and no identity; skipped without git |
 | `tests/model.rs` | Ignored (downloads the model): the real bge model reloads after an idle unload; different facts it scores as high as paraphrases (staging vs production, Alice vs Bob, 0.93) stay separate memories and the reply names the similar one |
 | `benches/perf.rs` | The performance targets below (`cargo bench -p agentsuite-tests`) |
@@ -916,6 +1094,11 @@ Each crate also tests itself (unit tests next to the code, plus):
 | `crates/brain/tests/access.rs` | Binding (session_start under another name, a session another principal opened), the scope gate filing one approval, approve → retry, live and timeline approval events, a denial not asked again, forget beyond the budget → delete approval → the human's approval forgets the items, credential audit lines without secrets. `crates/perms` unit tests: secrets, hashing, last_used throttle, revoke, expiry, validation, rate limiter, approval dedupe/denial/expiry |
 | `crates/brain/tests/files.rs` | The `files:<project>` scope and project default; no-clobber writes (create, stale and missing etags, outside edits), versions (last 10, provenance), `file.written` events live; text pages and binary base64; adversarial paths (traversal, absolute, UNC, drive letters, streams, device names, trailing dots and spaces, control chars, long paths) create nothing; a `mklink /J` junction (symlink on Unix) out of the workspace refused for read, write and list and never followed by listings, the index or a watcher's report of a path through it; globs, paging; search over text, paths and files changed outside AgentSuite; a device transfer's file list (no links, hidden folders, `node_modules` or files over 10 MB) and its import (listings through a junction or with `..` refused before anything changes, replaced and removed files kept as `human` versions, files that never travel kept, the index rebuilt) |
 | `crates/brain/tests/tasks.rs` | Create/list/update with filters, cursors, `if_version`, history and versions; claims: conflicts naming the holder, blocker notes, renewal, release, expiry, done, session end and auto-close; task events; the briefing's Open tasks and once-only untrusted Inbox; `brain_get` of `k`, `a`, `i` ids |
+| `crates/plugins/tests/examples.rs`, `security.rs`, `versions.rs`, `containers.rs` | The example plugins (each created through `plugins_create`, approved as the human, listed as a tool, answering its `plugin.json` `expect`; summarize-folder reads as the agent and is refused without the scope; rss-digest saves an untrusted memory and refuses a host off its allowlist, and fetches a real feed when the network allows). Security: a plugin cannot read the filesystem or open a socket, exhaust memory or CPU, flood the agent with output; an undeclared import fails the build; `files-write` cannot escape its folder; `http-fetch` cannot reach the daemon, `localhost` or a private IP (SSRF); a `call()` or `describe()` that sleeps for hours stops at the 30 s wall limit. Versions: a newer version supersedes a waiting one and withdraws its approval, a waiting version outlives pruning, a different source while one builds is a Conflict and the same one waits, `plugins_list` `wait_secs`. Containers: one plugin built in Docker/Podman and run (skips without an engine; CI's Linux job requires one). Each builds with `.tools` or PATH and skips, saying why, when its language's toolchain is missing. Crate unit tests: name and manifest checks, the import classifier, the Rust compile-time-read check (and that `plugins_create`'s Rust template passes it), the build log's head/tail, public-address and allowlist checks, a timed-out container build removed (where an engine answers) |
+| `crates/webhooks/tests/deliver.rs` | The dispatcher on a real brain and a local receiver: signed bodies with the event, retries on the schedule until delivered or given up, a revoked key's hooks stop, agent tokens cannot register, the daemon itself is never a target. `crates/daemon/tests/api.rs` also checks that the sessions closed as the daemon stops and starts reach the hooks |
+| `crates/cli/tests/cli.rs` | `agentsuite` on a real daemon in a temp home (`--home` first and `AGENTSUITE_HOME`): one session reused, lines and `--json`, files through stdin, tasks, webhooks, keys, an API key's own view, live events, errors ending in `fix:`, `env exec` exit codes and `--` (a venv env; skipped without Python) |
+| `sdks/typescript/test`, `sdks/python/tests` | vitest and pytest against a temp daemon (debug build): the SDK surface, sessions reopened once, text replies, `unreachable`, SSE `events()` (leaving the loop closes it), webhook signatures; offline tests with a fake transport; the examples (meeting note, webhook listener, the GitHub Action; the notebook's cells). `node scripts/gen-sdks.mjs --check` keeps the generated layer current |
+| `crates/brain/tests/envs.rs` | Venvs: exit code, stdout and stderr wrapped, the log, shell strings and argv, stdin, cwd, the cleared environment; 20,000 lines cut to head and tail with the log whole; a timeout kills the job and the process it started; `wait_secs: 0` → running, polled to done, `job.output`/`job.ended` live, a lost job; scope and input errors teach; network needs an `env_network` approval (approve, deny, `env:network`), same spec `exists`, another a Conflict, `env.created`; secrets: approval, keychain (a unique test service, deleted after), redacted in the reply, log, jobs row and audit even when split, absent from other envs, missing → Forbidden; `stop_jobs`. Containers (only where an engine answers; CI's Linux job requires one): `/work` read-write and the only mount, packages installed, not root, no network, the memory limit, timeout, one labelled container per job and none after, stdin; an approved network env reaches the network. `crates/envs` unit tests: the head/tail capture (UTF-8 cuts) and the redactor across chunks |
 | `crates/api` unit tests | Query typing from tool schemas, path ids, body merging and refused keys, raw `PUT` bodies, fix translation, every route forwarding every argument of its tool, tool schemas surviving utoipa's model, one OpenAPI operation per route (a create route requiring what creating needs); `tests/openapi.rs`: `docs/openapi.json` is current (`UPDATE_OPENAPI=1` rewrites it when CHANGELOG.md has the version) |
 | `crates/watcher/tests/watcher.rs` | Real file events in temp homes (300 ms batches, polled with 30 s deadlines): the mirror's round trip (layout, frontmatter, wikilinks, footer; a human edit becomes version 2 and the note is rewritten; its own write is not read back; a deleted note forgets and lands in `.trash`); empty and new notes, a malformed note and an unknown id change nothing and are reported, an agent's change never overwrites an unread note; a rename renames the memory, a moved note keeps its place and an agent's later change (three-way merge); more than 10 deletes and a deleted `notes/` forget nothing and are written again and watched; offline edits read back at start, a replaced brain (marker) written instead, a stopped pass left unmarked; workspace drops re-indexed, `file.changed`, inbox and the next briefing, own writes and temp files ignored; a Downloads folder's finished download. Unit tests: frontmatter reading, refusals with line numbers, quoting round trips; file names; note parsing; ignored paths |
 | `crates/brain/tests/viewer.rs` | Phase 3's daemon side: ask mode (the hint once per session, the briefing, the answer and `question.answered`; only the assignee answers and the title stays the human's; questions the briefing cuts are named by id), a human task edit standing for a minute, the task board (human wins over a claim, release, labels, every-word search over title and body), the brain map's shape, filters and cap, workspace trees, previews and restore, scopes granted and revoked (a drawer grant decides the pending request), approval previews, entity history and revert, the inbox (approval echoes neither listed nor dismissable by the human), local times in the briefing, list filters by agent and entity |
@@ -923,6 +1106,7 @@ Each crate also tests itself (unit tests next to the code, plus):
 | `crates/daemon/tests/sync.rs` | `sync` on brains written in-process, through a local bare repo: daemon upkeep is not a change but agent work is, a workspace edit is a change and a pull keeps this device's keys and inbox (the removed file kept as a version), workspace files (binary too) travel both ways and one edited while no daemon ran is a change, work after a restore is never imported over, push refused with sessions open while the lock is held, symlinks in the repo checked out as plain files, `--repo` saved only once it clones, fix lines with `--home`, a mistyped import folder named before the running daemon |
 | `crates/shim/tests/proxy.rs` | The real `agentsuite-mcp` against a mock `/mcp` that checks sessions as rmcp does: proxying, wrong token, no daemon (an error, not a hang), a stopped daemon ends the session without an autostart, a restarted one ends it until a new `initialize` (nothing is sent without a session) |
 | `apps/desktop/src/lib/logic.test.ts` | vitest (`pnpm test`): live-stream rows, filters and the timeline cap, agent colors and formatting, the terminal (argument splitting, history, which commands stop the daemon, refusals before stopping it), API errors, config.toml edits |
+| `apps/desktop/src/lib/phase4.test.ts` | vitest: the Environments, Plugins and webhooks views' logic |
 | `apps/desktop/src/lib/phase3.test.ts`, `config.test.ts` | vitest: word and line diffs (Myers, cut-off), the palette's prefixes, ranking and merge, the task board (columns, lease countdowns, the rebase of an edit form onto an agent's newer version), file trees and previews, the brain map's graph (filters, focus, local-day date ranges, live adds and drops, cached and seeded positions); watched folders written into config.toml |
 | `apps/desktop/src-tauri` unit tests | `cargo test` there: `/api` path check (the token never reaches `/mcp` or `/shutdown`), daemon lookup, `daemon.addr` trusted only under the lock, SSE parsing, CLI and HTTP errors as what + fix, Claude Desktop config merge/remove (only this install's entry for the uninstaller) and backups, the Run value in a throwaway key |
 

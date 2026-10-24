@@ -1,12 +1,13 @@
 <script lang="ts">
 	import { onMount, tick, untrack } from 'svelte';
-	import { api, call, qs, toProblem, type Credential, type Snapshot } from '../api';
+	import { api, call, qs, toProblem, type Credential, type Delivery, type Secret, type Snapshot, type Webhook } from '../api';
 	import { parseValue, readArray, readKey, setArray, setKey, tomlValue } from '../config';
 	import Dialog from '../components/Dialog.svelte';
 	import Icon from '../components/Icon.svelte';
 	import Scopes, { scopeText } from '../components/Scopes.svelte';
 	import type { Agent } from '../drawers/AgentDrawer.svelte';
 	import { ago, agentColor, bytes, plural, repoName, stamp } from '../format';
+	import { byKey, eventList, outcome } from '../hooks';
 	import { suite, type Theme } from '../suite.svelte';
 	import { term } from '../term.svelte';
 
@@ -50,6 +51,21 @@
 	/** A credential just created: its secret is on screen until this dialog closes, then gone. */
 	let created = $state<Credential | null>(null);
 
+	let hooks = $state<Webhook[] | null>(null);
+	/** The hook whose delivery history is open, and that history. */
+	let hookOpen = $state<string | null>(null);
+	let deliveries = $state<Delivery[] | null>(null);
+	/** The new-webhook form, and a hook just made: its secret is on screen until that dialog closes. */
+	let hookForm = $state<{ key: string; url: string; events: string; project: string } | null>(null);
+	let hookMade = $state<Webhook | null>(null);
+	const QUICK_EVENTS = ['*', 'task.created', 'task.changed', 'memory.created', 'decision.made', 'approval.requested', 'file.written', 'env.created', 'plugin.loaded'];
+
+	let secrets = $state<{ secrets: Secret[]; service: string } | null>(null);
+	/** The secret being set (its name), and the value typed: never shown, cleared when the dialog closes. */
+	let secretFor = $state<string | null>(null);
+	let secretValue = $state('');
+	let secretNew = $state('');
+
 	const on = $derived(suite.online === true);
 	const savedRepo = $derived(configText ? String(parseValue(readKey(configText, 'sync', 'repo')) ?? '') : '');
 	const addr = $derived(suite.status?.addr || String((configText && parseValue(readKey(configText, 'server', 'bind'))) || '127.0.0.1:7878'));
@@ -59,6 +75,8 @@
 	);
 	const foldersDirty = $derived(JSON.stringify(folders) !== JSON.stringify(savedFolders));
 	const shownCreds = $derived(showRevoked ? creds : creds.filter((c) => c.status === 'active'));
+	const hookGroups = $derived(byKey(hooks ?? [], creds));
+	const apiKeys = $derived(creds.filter((c) => c.kind === 'api_key' && c.status === 'active'));
 	const MODELS = ['bge-small-en-v1.5', 'hash', 'none'];
 	/** One daemon operation at a time: a restore must not race a restart. */
 	const locked = $derived(suite.starting || suite.stopping || term.running || busy === 'engine' || busy === 'folders');
@@ -117,7 +135,7 @@
 	});
 
 	$effect(() => {
-		if (suite.online) untrack(() => (loadConfig(), loadSnapshots(), loadAccess()));
+		if (suite.online) untrack(() => (loadConfig(), loadSnapshots(), loadAccess(), loadHooks(), loadSecrets()));
 	});
 
 	// The palette opened a section: scroll to it.
@@ -137,6 +155,8 @@
 	$effect(() =>
 		suite.onEventAny((e) => {
 			if (e.type === 'session' || (e.type === 'event' && /^(scopes|approval|credential)\./.test(e.event))) loadAccess();
+			// A new env may ask for secrets; an approved env_secrets request makes it matter.
+			if (e.type === 'event' && /^(env|approval)\./.test(e.event)) loadSecrets();
 		})
 	);
 
@@ -186,6 +206,122 @@
 			suite.fail(e);
 		}
 		loadAccess();
+	}
+
+	async function loadHooks() {
+		try {
+			hooks = (await api<{ webhooks: Webhook[] }>('GET', '/api/webhooks?limit=100')).webhooks;
+		} catch {
+			hooks = null;
+		}
+		if (hookOpen) loadDeliveries(hookOpen);
+	}
+
+	async function loadDeliveries(id: string) {
+		try {
+			const d = (await api<{ deliveries: Delivery[] }>('GET', `/api/webhooks/${id}/deliveries?limit=50`)).deliveries;
+			if (hookOpen === id) deliveries = d;
+		} catch (e) {
+			suite.fail(e);
+		}
+	}
+
+	function toggleHook(h: Webhook) {
+		hookOpen = hookOpen === h.id ? null : h.id;
+		deliveries = null;
+		if (hookOpen) loadDeliveries(h.id);
+	}
+
+	async function deleteHook(h: Webhook) {
+		const pending = h.pending ? `; ${plural(h.pending, 'pending delivery is', 'pending deliveries are')} dropped` : '';
+		const a = await suite.confirm({ title: `Delete webhook ${h.id}?`, body: `${h.url} stops receiving ${h.agent}'s events${pending}.`, confirm: 'Delete', danger: true });
+		if (!a) return;
+		try {
+			await api('DELETE', `/api/webhooks/${h.id}`);
+			suite.toast(`Deleted webhook ${h.id}`);
+		} catch (e) {
+			suite.fail(e);
+		}
+		if (hookOpen === h.id) hookOpen = null;
+		loadHooks();
+	}
+
+	function startHook(key: string) {
+		hookForm = { key, url: '', events: 'task.created', project: '' };
+	}
+
+	async function createHook() {
+		if (!hookForm) return;
+		const f = hookForm;
+		busy = 'hook';
+		try {
+			const body: Record<string, unknown> = { key: f.key, url: f.url.trim(), events: eventList(f.events) };
+			if (f.project.trim()) body.project = f.project.trim();
+			hookMade = await api<Webhook>('POST', '/api/webhooks', body);
+			hookForm = null;
+			loadHooks();
+		} catch (e) {
+			suite.fail(e);
+		} finally {
+			busy = null;
+		}
+	}
+
+	/** Sends a delivery again now (one more try); the history shows how it went. */
+	async function retry(h: string, d: Delivery) {
+		try {
+			await api('POST', `/api/webhooks/${h}/deliveries/${d.id}/retry`);
+			suite.toast(`Sending ${d.id} again`);
+		} catch (e) {
+			suite.fail(e);
+		}
+		if (hookOpen === h) loadDeliveries(h);
+		// The try takes a moment (a refused connection about 2 s on Windows).
+		for (const ms of [1500, 5000]) setTimeout(loadHooks, ms);
+	}
+
+	async function loadSecrets() {
+		try {
+			secrets = await api<{ secrets: Secret[]; service: string }>('GET', '/api/secrets');
+		} catch {
+			secrets = null;
+		}
+	}
+
+	function openSecret(name: string) {
+		secretValue = '';
+		secretFor = name.trim();
+	}
+
+	async function saveSecret() {
+		if (!secretFor || !secretValue) return;
+		const name = secretFor;
+		busy = 'secret';
+		try {
+			await api('PUT', `/api/secrets/${encodeURIComponent(name)}`, { value: secretValue });
+			suite.toast(`Saved ${name} in the OS keychain`);
+			secretFor = null;
+			secretNew = '';
+		} catch (e) {
+			suite.fail(e);
+		} finally {
+			secretValue = '';
+			busy = null;
+			loadSecrets();
+		}
+	}
+
+	async function clearSecret(s: Secret) {
+		const users = s.envs.length ? ` ${s.envs.join(', ')} ${s.envs.length === 1 ? 'needs it: its' : 'need it: their'} jobs fail until it is set again.` : '';
+		const a = await suite.confirm({ title: `Clear ${s.name}?`, body: `Removes its value from the OS keychain.${users}`, confirm: 'Clear', danger: true });
+		if (!a) return;
+		try {
+			await api('DELETE', `/api/secrets/${encodeURIComponent(s.name)}`);
+			suite.toast(`Cleared ${s.name}`);
+		} catch (e) {
+			suite.fail(e);
+		}
+		loadSecrets();
 	}
 
 	async function addFolder(path: string) {
@@ -590,6 +726,127 @@
 				</table>
 			{/if}
 		</section>
+
+		<section aria-labelledby="h-hooks" class="panel sec wide">
+			<div class="shead">
+				<h2 id="h-hooks">Webhooks</h2>
+				<button type="button" class="btn sm outline" disabled={!on} onclick={loadHooks}>Refresh</button>
+				<button type="button" class="btn sm outline" disabled={!on || !apiKeys.length} onclick={() => startHook(apiKeys[0].agent)}><Icon name="plus" size={14} />Webhook</button>
+			</div>
+			<div class="muted line">
+				Each API key's hooks get the brain's events at a URL, signed (X-AgentSuite-Signature: sha256=HMAC of the body) with a secret only the key's program holds; programs also
+				register them with POST /v1/webhooks. A failed delivery is tried again after 1, 3, 9, 27, 81 and 243 minutes and 6 hours, then given up; Retry sends it once more now.
+			</div>
+			{#if hooks === null}
+				<div class="muted line">{on ? 'Loading webhooks…' : 'Start the daemon to see webhooks.'}</div>
+			{:else}
+				{#each hookGroups as g (g.agent)}
+					<div class="keyhead">
+						<h3 class="nm">{g.key?.name ?? g.agent}</h3>
+						<span class="faint small mono">{g.agent}{g.key ? ` · API key ${g.key.prefix}…` : ' · its key was revoked: these hooks get nothing'}</span>
+						{#if g.key}<button type="button" class="btn sm outline" onclick={() => startHook(g.agent)}><Icon name="plus" size={14} />Add webhook</button>{/if}
+					</div>
+					<table class="tbl">
+						<thead><tr><th>Webhook</th><th>Events</th><th>Deliveries</th><th>Last try</th><th><span class="sr-only">Actions</span></th></tr></thead>
+						<tbody>
+							{#each g.hooks as h (h.id)}
+								<tr>
+									<td>
+										<span class="nm mono">{h.id}</span>
+										<div class="faint small mono ellipsis why" title={h.url}>{h.url}</div>
+									</td>
+									<td><span class="chips">{#each h.events as e (e)}<span class="sc mono">{e === '*' ? 'every event' : e}</span>{/each}{#if h.project}<span class="sc mono">in {h.project}</span>{/if}</span></td>
+									<td class="small">
+										{h.delivered} delivered{#if h.failed}, <span class="bad">{h.failed} failed</span>{/if}{#if h.pending}, {h.pending} pending{/if}
+									</td>
+									<td class="small">
+										{#if h.last}
+											<div class="ellipsis why" title={`${outcome(h.last)} (${stamp(h.last.at)})`}>{ago(h.last.at, suite.now)} · {outcome(h.last)}</div>
+										{:else}
+											<span class="faint">none yet</span>
+										{/if}
+									</td>
+									<td class="end">
+										<button type="button" class="btn sm outline" aria-expanded={hookOpen === h.id} onclick={() => toggleHook(h)}>History</button>
+										<button type="button" class="btn sm danger-text" onclick={() => deleteHook(h)}>Delete</button>
+									</td>
+								</tr>
+								{#if hookOpen === h.id}
+									<tr class="sub">
+										<td colspan="5">
+											{#if deliveries === null}
+												<span class="muted small">Loading deliveries…</span>
+											{:else}
+												<table class="tbl">
+													<thead><tr><th>Delivery</th><th>Event</th><th>State</th><th class="num">Tries</th><th>Last answer</th><th>When</th><th><span class="sr-only">Actions</span></th></tr></thead>
+													<tbody>
+														{#each deliveries as d (d.id)}
+															<tr>
+																<td class="mono small">{d.id}</td>
+																<td class="small nowrap"><span class="mono">{d.event}</span> {d.type}</td>
+																<td class="small" class:bad={d.state === 'failed'}>{d.state}</td>
+																<td class="num small">{d.attempts}</td>
+																<td class="small"><div class="ellipsis why" title={d.attempts ? outcome(d) : ''}>{d.attempts ? outcome(d) : '—'}</div></td>
+																<td class="small nowrap" title={stamp(d.created_at)}>
+																	{d.state === 'pending' && d.next_attempt_at ? `next ${stamp(d.next_attempt_at)}` : ago(d.last_attempt_at ?? d.created_at, suite.now)}
+																</td>
+																<td class="end">
+																	{#if d.state !== 'pending'}
+																		<button type="button" class="btn sm outline" title="One more try, now" onclick={() => retry(h.id, d)}>{d.state === 'failed' ? 'Retry' : 'Resend'}</button>
+																	{/if}
+																</td>
+															</tr>
+														{:else}
+															<tr><td colspan="7" class="muted small">No deliveries yet (finished ones are kept 7 days).</td></tr>
+														{/each}
+													</tbody>
+												</table>
+											{/if}
+										</td>
+									</tr>
+								{/if}
+							{:else}
+								<tr><td colspan="5" class="muted small">No webhooks for this key.</td></tr>
+							{/each}
+						</tbody>
+					</table>
+				{:else}
+					<div class="muted line">No API keys yet. Make one in Agents and keys above, then add its webhooks here.</div>
+				{/each}
+			{/if}
+		</section>
+
+		<section aria-labelledby="h-secrets" class="panel sec">
+			<h2 id="h-secrets">Secrets</h2>
+			<div class="muted line">
+				Values environments ask for (env_create "secrets"), kept in this computer's OS keychain{secrets?.service ? ` (service ${secrets.service})` : ''}. AgentSuite never shows
+				them; an env gets one only after you approve its request, as an environment variable redacted from job output, logs and replies.
+			</div>
+			<ul class="folders">
+				{#each secrets?.secrets ?? [] as x (x.name)}
+					<li class="snap">
+						<span class="mono sname ellipsis" title={x.envs.length ? `Asked for by ${x.envs.join(', ')}` : ''}>{x.name}</span>
+						<span class="small faint ellipsis">{x.envs.join(', ')}</span>
+						<span class="small" class:new={!x.set} class:ok={x.set}>{x.set ? 'set' : 'not set'}</span>
+						<button type="button" class="btn sm outline" onclick={() => openSecret(x.name)}>{x.set ? 'Replace…' : 'Set…'}</button>
+						{#if x.set}<button type="button" class="btn sm danger-text" onclick={() => clearSecret(x)}>Clear</button>{/if}
+					</li>
+				{:else}
+					<li class="muted line">{secrets ? 'No environment asks for a secret yet.' : on ? 'Loading secrets…' : 'Start the daemon to manage secrets.'}</li>
+				{/each}
+			</ul>
+			<form
+				class="addrow"
+				onsubmit={(e) => {
+					e.preventDefault();
+					if (secretNew.trim()) openSecret(secretNew);
+				}}
+			>
+				<label class="sr-only" for="secret-add">Secret name</label>
+				<input id="secret-add" class="input mono" bind:value={secretNew} placeholder="OPENAI_API_KEY" spellcheck="false" autocomplete="off" disabled={!secrets} />
+				<button type="submit" class="btn md outline" disabled={!secretNew.trim() || !secrets}>Set…</button>
+			</form>
+		</section>
 	</div>
 </div>
 
@@ -648,6 +905,85 @@
 	{#snippet actions()}
 		<button type="button" class="btn md outline" onclick={() => created?.secret && copy(created.secret, 'secret')}><Icon name="copy" size={14} />Copy</button>
 		<button type="button" class="btn md primary" onclick={() => (created = null)}>Done</button>
+	{/snippet}
+</Dialog>
+
+<Dialog open={hookForm !== null} title="New webhook" wide onclose={() => (hookForm = null)}>
+	{#if hookForm}
+		<form
+			id="new-hook"
+			class="form"
+			onsubmit={(e) => {
+				e.preventDefault();
+				createHook();
+			}}
+		>
+			<p class="muted line">Events reach the URL as the key's program would get them: only while the key holds brain:read, never the daemon itself.</p>
+			<label class="field"
+				>API key
+				<select class="input" bind:value={hookForm.key}>
+					{#each apiKeys as k (k.id)}<option value={k.agent}>{k.name} ({k.agent})</option>{/each}
+				</select>
+			</label>
+			<label class="field">URL (https, or http to this computer or a private network) <input class="input mono" type="url" bind:value={hookForm.url} required placeholder="https://example.com/agentsuite" spellcheck="false" /></label>
+			<label class="field">Events (comma-separated; * for every event) <input class="input mono" bind:value={hookForm.events} required spellcheck="false" /></label>
+			<div class="quick" role="group" aria-label="Common events">
+				{#each QUICK_EVENTS as ev (ev)}
+					<button
+						type="button"
+						class="chip"
+						aria-pressed={eventList(hookForm.events).includes(ev)}
+						onclick={() => {
+							if (!hookForm) return;
+							const now = eventList(hookForm.events);
+							hookForm.events = (now.includes(ev) ? now.filter((x) => x !== ev) : ev === '*' ? ['*'] : [...now.filter((x) => x !== '*'), ev]).join(', ');
+						}}>{ev === '*' ? 'every event' : ev}</button
+					>
+				{/each}
+			</div>
+			<label class="field">Only events of this project (optional) <input class="input" bind:value={hookForm.project} placeholder="webapp" /></label>
+		</form>
+	{/if}
+	{#snippet actions()}
+		<button type="button" class="btn md outline" onclick={() => (hookForm = null)}>Cancel</button>
+		<button type="submit" form="new-hook" class="btn md primary" disabled={busy === 'hook' || !hookForm?.url.trim() || !eventList(hookForm?.events ?? '').length}>
+			{#if busy === 'hook'}<span class="spin"></span>{/if}Create
+		</button>
+	{/snippet}
+</Dialog>
+
+<Dialog open={hookMade !== null} title="Copy the secret now: it is shown only once" onclose={() => (hookMade = null)}>
+	{#if hookMade}
+		<p class="muted line">Webhook {hookMade.id} for {hookMade.url}. Its program checks each POST: X-AgentSuite-Signature is sha256= and the hex HMAC-SHA256 of the raw body, keyed with this secret.</p>
+		<div class="secret mono" aria-label="Webhook secret">{hookMade.secret}</div>
+	{/if}
+	{#snippet actions()}
+		<button type="button" class="btn md outline" onclick={() => hookMade?.secret && copy(hookMade.secret, 'secret')}><Icon name="copy" size={14} />Copy</button>
+		<button type="button" class="btn md primary" onclick={() => (hookMade = null)}>Done</button>
+	{/snippet}
+</Dialog>
+
+<Dialog open={secretFor !== null} title="Set {secretFor ?? ''}" onclose={() => ((secretFor = null), (secretValue = ''))}>
+	<form
+		id="set-secret"
+		class="form"
+		onsubmit={(e) => {
+			e.preventDefault();
+			saveSecret();
+		}}
+	>
+		<p class="muted line">Stored in the OS keychain, not in the brain; it is not shown again, here or anywhere in AgentSuite.</p>
+		<label class="field"
+			>Value
+			<!-- svelte-ignore a11y_autofocus -->
+			<input class="input mono" type="password" autocomplete="off" spellcheck="false" bind:value={secretValue} maxlength="8192" required autofocus />
+		</label>
+	</form>
+	{#snippet actions()}
+		<button type="button" class="btn md outline" onclick={() => ((secretFor = null), (secretValue = ''))}>Cancel</button>
+		<button type="submit" form="set-secret" class="btn md primary" disabled={busy === 'secret' || !secretValue}>
+			{#if busy === 'secret'}<span class="spin"></span>{/if}Save
+		</button>
 	{/snippet}
 </Dialog>
 
@@ -932,6 +1268,19 @@
 		opacity: 0.6;
 	}
 
+	.bad {
+		color: var(--danger);
+	}
+
+	/* A hook's URL, a delivery's last answer: one line, the whole text on hover. */
+	.why {
+		max-width: 240px;
+	}
+
+	.nowrap {
+		white-space: nowrap;
+	}
+
 	.num {
 		text-align: right;
 		white-space: nowrap;
@@ -1002,6 +1351,30 @@
 	.scopepick .check {
 		gap: 8px;
 		min-height: 28px;
+	}
+
+	.keyhead {
+		display: flex;
+		align-items: baseline;
+		gap: 8px;
+		flex-wrap: wrap;
+		margin-top: 4px;
+	}
+
+	.keyhead .faint {
+		margin-right: auto;
+	}
+
+	.quick {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px;
+	}
+
+	.quick .chip {
+		height: 26px;
+		padding: 0 10px;
+		font-size: 11px;
 	}
 
 	.secret {

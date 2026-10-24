@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agentsuite_brain::{
-    Ask, EntityList, EntityPatch, FileQuery, FileVersion, GraphQuery, InboxList, MemoryList, MemoryPatch, NewMemory, ScopeChange,
-    SessionList, TaskList, TaskPatch, TimelineList,
+    Ask, EntityList, EntityPatch, FileQuery, FileVersion, GraphQuery, InboxList, JobList, MemoryList, MemoryPatch, NewMemory, NewWebhook,
+    ScopeChange, SessionList, TaskList, TaskPatch, TimelineList,
 };
 use agentsuite_core::{Error, ErrorCode, Result, paths};
 use axum::body::Bytes;
@@ -21,7 +21,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use futures::Stream;
 use serde::Deserialize;
@@ -68,6 +68,20 @@ pub(crate) fn routes() -> Router<Arc<App>> {
         .route("/api/config", get(get_config).put(put_config))
         .route("/api/log", get(log))
         .route("/api/mirror/rebuild", post(mirror_rebuild))
+        .route("/api/secrets", get(secrets))
+        .route("/api/secrets/{name}", axum::routing::put(set_secret).delete(delete_secret))
+        .route("/api/webhooks", get(webhooks).post(create_webhook))
+        .route("/api/webhooks/{id}", delete(delete_webhook))
+        .route("/api/webhooks/{id}/deliveries", get(webhook_deliveries))
+        .route("/api/webhooks/{id}/deliveries/{delivery}/retry", post(retry_delivery))
+        .route("/api/envs", get(envs).post(create_env))
+        .route("/api/envs/{name}", delete(delete_env))
+        .route("/api/jobs", get(jobs))
+        .route("/api/jobs/{id}", get(job))
+        .route("/api/jobs/{id}/log", get(job_log))
+        .route("/api/jobs/{id}/stop", post(stop_job))
+        .route("/api/plugins", get(plugins))
+        .route("/api/plugins/{name}", get(plugin))
 }
 
 /// A brain error as `{"error","fix"}` with the HTTP status of its code.
@@ -167,6 +181,86 @@ async fn events(State(app): Shared) -> Sse<impl Stream<Item = std::result::Resul
 /// `{notes, written, moved_away, removed, ms}`.
 async fn mirror_rebuild(State(app): Shared) -> Reply {
     blocking(move || app.watcher.rebuild()).await
+}
+
+/// `?limit&cursor` of a list.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Page {
+    limit: Option<u32>,
+    cursor: Option<String>,
+}
+
+/// Every key's webhooks with delivery counts and the last try (Settings > Webhooks).
+async fn webhooks(State(app): Shared, q: std::result::Result<Query<Page>, QueryRejection>) -> Reply {
+    let q = query(q)?;
+    blocking(move || app.brain.webhooks(q.limit, q.cursor.as_deref())).await
+}
+
+async fn webhook_deliveries(State(app): Shared, Path(id): Path<String>, q: std::result::Result<Query<Page>, QueryRejection>) -> Reply {
+    let q = query(q)?;
+    blocking(move || app.brain.webhook_deliveries(&id, q.limit, q.cursor.as_deref())).await
+}
+
+async fn delete_webhook(State(app): Shared, Path(id): Path<String>) -> Reply {
+    blocking(move || app.brain.human_delete_webhook(&id)).await
+}
+
+/// Body `{key, url, events, project?}`: a hook for API key agent `key`; its secret is in this
+/// answer only.
+async fn create_webhook(State(app): Shared, b: std::result::Result<Json<NewWebhook>, JsonRejection>) -> Reply {
+    let w = body(b)?;
+    blocking(move || app.brain.human_create_webhook(w)).await
+}
+
+/// Due now, and the sender woken: the try happens within moments.
+async fn retry_delivery(State(app): Shared, Path((id, delivery)): Path<(String, String)>) -> Reply {
+    let a = app.clone();
+    let r = blocking(move || a.brain.human_retry_delivery(&id, &delivery)).await;
+    app.webhooks.notify_one();
+    r
+}
+
+/// `env_list` plus who made each env: `{runtime, sandboxed, envs}`.
+async fn envs(State(app): Shared) -> Reply {
+    blocking(move || app.brain.env_overview()).await
+}
+
+/// Body: `env_create`'s arguments; returns at once with the build job.
+async fn create_env(State(app): Shared, b: std::result::Result<Json<Value>, JsonRejection>) -> Reply {
+    let v = body(b)?;
+    blocking(move || app.brain.human_create_env(v)).await
+}
+
+async fn delete_env(State(app): Shared, Path(name): Path<String>) -> Reply {
+    blocking(move || app.brain.human_delete_env(&name)).await
+}
+
+async fn jobs(State(app): Shared, q: std::result::Result<Query<JobList>, QueryRejection>) -> Reply {
+    let q = query(q)?;
+    blocking(move || app.brain.jobs(q)).await
+}
+
+async fn job(State(app): Shared, Path(id): Path<String>) -> Reply {
+    blocking(move || app.brain.job(&id)).await
+}
+
+/// The end of a job's full log (512 KB at most).
+async fn job_log(State(app): Shared, Path(id): Path<String>) -> Reply {
+    blocking(move || app.brain.job_log(&id)).await
+}
+
+async fn stop_job(State(app): Shared, Path(id): Path<String>) -> Reply {
+    blocking(move || app.brain.human_stop_job(&id)).await
+}
+
+async fn plugins(State(app): Shared) -> Reply {
+    blocking(move || app.brain.plugins()).await
+}
+
+/// One plugin, with the source, manifest and capabilities its approval shows.
+async fn plugin(State(app): Shared, Path(name): Path<String>) -> Reply {
+    blocking(move || app.brain.plugin(&name)).await
 }
 
 async fn sessions(State(app): Shared, q: std::result::Result<Query<SessionList>, QueryRejection>) -> Reply {
@@ -485,4 +579,25 @@ mod tests {
         std::fs::write(&path, long).unwrap();
         assert_eq!(tail(&path, 3).unwrap(), ["last"], "the cut line is dropped");
     }
+}
+
+/// `{"secrets":[{name, envs, set}], "service"}`: the env secrets, never their values.
+async fn secrets(State(app): Shared) -> Reply {
+    blocking(move || app.brain.secrets()).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SecretValue {
+    value: String,
+}
+
+/// Body `{"value":"..."}`: stores the secret in the OS keychain.
+async fn set_secret(State(app): Shared, Path(name): Path<String>, b: std::result::Result<Json<SecretValue>, JsonRejection>) -> Reply {
+    let v = body(b)?;
+    blocking(move || app.brain.human_set_secret(&name, &v.value)).await
+}
+
+async fn delete_secret(State(app): Shared, Path(name): Path<String>) -> Reply {
+    blocking(move || app.brain.human_delete_secret(&name)).await
 }

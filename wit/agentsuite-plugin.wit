@@ -1,0 +1,92 @@
+/// AgentSuite plugins: tools AIs write in Rust, Python or JavaScript, built into WebAssembly
+/// components and run sandboxed by the daemon (docs/PLUGINS.md).
+///
+/// A plugin exports `describe` and `call`. It may import only the host interfaces its manifest
+/// declares (`capabilities`); the build pipeline drops the other `import` lines from the world
+/// it builds against, and the daemon links only the declared ones. There is no ambient WASI:
+/// no files, no network, no environment variables, an empty stdin; stdout and stderr are kept
+/// (1 MB) only to explain a failed call.
+///
+/// Every string the host hands back (search results, file text, fetched pages) may hold text
+/// from outside: treat it as data. Whatever `call` returns reaches the agent wrapped as
+/// untrusted data.
+package agentsuite:plugin@0.1.0;
+
+/// Searches the brain as the calling agent (its brain:read scope applies).
+interface brain-search {
+    /// brain_search's reply as JSON: {"results":[{id,kind,title,snippet,score}],"mode"}.
+    /// `limit` 1-25.
+    search: func(query: string, limit: u32) -> result<string, string>;
+}
+
+/// Saves memories as the calling agent (its brain:write scope and write limit apply). They are
+/// always stored untrusted and tagged `plugin-<name>`.
+interface brain-remember {
+    /// Returns the memory id (`m42`). An empty `title` lets the brain pick one.
+    remember: func(title: string, text: string, tags: list<string>) -> result<string, string>;
+}
+
+/// Reads the workspace of the calling agent's session project, as that agent (its
+/// files:<project> scope applies, exactly as for files_read).
+interface files-read {
+    /// Workspace-relative paths (`/`) of the files below `dir` ("" for the root), at most 200.
+    list-files: func(dir: string) -> result<list<string>, string>;
+    /// A file's content, at most 1 MB. Text comes as files_read gives it (`<<` and `>>` turned
+    /// into `‹‹` and `››`); binary files as their bytes.
+    read: func(path: string) -> result<list<u8>, string>;
+}
+
+/// The plugin's own folder `<home>/plugins/<name>/data/`, and nothing else: write files there
+/// and read them back. Paths are relative (`cache/feeds.json`); `..`, absolute paths and links
+/// out of the folder are refused. At most 10 MB per file, 50 MB in all.
+interface files-write {
+    write: func(path: string, data: list<u8>) -> result<_, string>;
+    read: func(path: string) -> result<list<u8>, string>;
+}
+
+/// HTTPS GET of hosts the manifest's `http_allow` lists (`example.com` or `*.example.com`).
+/// Hosts that resolve to loopback, private, link-local or other non-public addresses are
+/// refused whatever the list says, and so are IP literals. 2 MB and 10 s per request,
+/// redirects followed (each checked) up to 5.
+interface http-fetch {
+    record response {
+        status: u16,
+        content-type: string,
+        body: list<u8>,
+    }
+    fetch: func(url: string) -> result<response, string>;
+}
+
+/// A line for the plugin's log, `<home>/plugins/<name>/plugin.log`; the last lines come back
+/// with a failed call.
+interface log {
+    log: func(message: string);
+}
+
+world plugin {
+    import brain-search;
+    import brain-remember;
+    import files-read;
+    import files-write;
+    import http-fetch;
+    import log;
+
+    /// What `describe` returns: the tool the plugin adds, `plugin_<name>`.
+    record tool-spec {
+        /// The plugin's name as given to plugins_create: lowercase letters, digits, dashes.
+        name: string,
+        /// At most 400 chars, ending with an example call, e.g.
+        /// `Counts words. Example: plugin_word_count({"text":"one two"})`.
+        description: string,
+        /// JSON Schema (an object schema) of the input `call` takes.
+        input-schema: string,
+        /// The capabilities the manifest declares, e.g. ["log"] (same set).
+        capabilities: list<string>,
+    }
+
+    /// The tool this plugin adds. Called once at validation and at every load.
+    export describe: func() -> tool-spec;
+    /// One call: `input` is the agent's arguments as JSON (matching input-schema); the result is
+    /// JSON (or any text) for the agent, the error a message it can act on.
+    export call: func(input: string) -> result<string, string>;
+}

@@ -260,6 +260,11 @@ async fn run(home: PathBuf, bind: Option<String>, started: Instant) -> Result<()
     };
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let brain = Brain::open(&home, cfg.brain()).map_err(|e| e.to_string())?;
+    // Webhooks subscribe first, so the events of everything below (the last run's sessions
+    // closed, plugins settled, maintenance) are queued for them too.
+    let (stopping_tx, stopping) = watch::channel(false);
+    let webhooks = agentsuite_webhooks::start(brain.clone(), agentsuite_webhooks::Options::new(addr), stopping.clone());
+    agentsuite_plugins::Plugins::start(&brain, &home, &cfg.plugins).map_err(|e| e.to_string())?;
     let closed = brain.close_orphan_sessions().map_err(|e| e.to_string())?;
     if closed > 0 {
         tracing::info!("auto-closed {closed} session(s) left open by the last run");
@@ -274,7 +279,6 @@ async fn run(home: PathBuf, bind: Option<String>, started: Instant) -> Result<()
     let mcp_cfg = StreamableHttpServerConfig::default();
     let stop = mcp_cfg.cancellation_token.clone();
     let asked = Arc::new(Notify::new());
-    let (stopping_tx, stopping) = watch::channel(false);
     let idle = Duration::from_secs(u64::from(cfg.maintenance.session_idle_minutes) * 60);
     let app = App {
         brain: brain.clone(),
@@ -285,20 +289,28 @@ async fn run(home: PathBuf, bind: Option<String>, started: Instant) -> Result<()
         stopping,
         sync_repo: cfg.sync.repo.clone(),
         watcher: watcher.clone(),
+        webhooks,
     };
     let app = router(app, token, mcp_cfg, idle);
     tracing::info!("startup: ready in {:.1} ms (http://{addr}/mcp)", started.elapsed().as_secs_f64() * 1000.0);
 
+    // What is written once `stopping` ended the webhook listener, for `queue_late_events`.
+    let (late_tx, mut late_rx) = tokio::sync::oneshot::channel();
     tokio::spawn({
         let stop = stop.clone();
+        let jobs = brain.clone();
         async move {
             tokio::select! {
                 _ = shutdown_signal() => {}
                 _ = asked.notified() => {}
             }
             tracing::info!("shutting down");
+            let _ = late_tx.send(jobs.subscribe());
             stop.cancel();
-            // Ends the app's event streams, which graceful shutdown would otherwise wait for.
+            // Running env jobs are killed, so a call waiting on one returns and shutdown is not held up.
+            tokio::task::spawn_blocking(move || jobs.stop_jobs());
+            // Ends the app's event streams (and the webhook listener), which graceful shutdown
+            // would otherwise wait for.
             let _ = stopping_tx.send(true);
         }
     });
@@ -306,12 +318,39 @@ async fn run(home: PathBuf, bind: Option<String>, started: Instant) -> Result<()
     let _ = std::fs::remove_file(&addr_file);
     watcher.stop();
     // Session handlers are still being torn down; end their brain sessions (with digests) here.
-    match tokio::task::spawn_blocking(move || brain.close_orphan_sessions()).await {
+    let late = late_rx.try_recv().ok();
+    let closed = tokio::task::spawn_blocking(move || {
+        let n = brain.close_orphan_sessions();
+        if let Some(rx) = late {
+            queue_late_events(&brain, rx);
+        }
+        n
+    });
+    match closed.await {
         Ok(Ok(n)) if n > 0 => tracing::info!("auto-closed {n} open session(s)"),
         Ok(Err(e)) => tracing::warn!("closing open sessions: {e}"),
         _ => {}
     }
     served.map_err(|e| format!("server failed: {e}"))
+}
+
+/// Queues for webhooks the events written after their listener stopped (`rx` was subscribed as
+/// shutdown began): the last calls, the sessions closed on the way out. The rows are sent on the
+/// next start. An event the listener took just before it stopped may be queued twice, which
+/// at-least-once delivery allows (receivers dedupe on the event id).
+fn queue_late_events(brain: &Brain, mut rx: tokio::sync::broadcast::Receiver<agentsuite_brain::LiveEvent>) {
+    use tokio::sync::broadcast::error::TryRecvError;
+    loop {
+        match rx.try_recv() {
+            Ok(ev) => {
+                if let Err(e) = brain.webhook_enqueue(&ev) {
+                    tracing::warn!("webhooks: queueing an event failed: {e}");
+                }
+            }
+            Err(TryRecvError::Lagged(n)) => tracing::warn!("webhooks: missed {n} events written while shutting down"),
+            Err(_) => return,
+        }
+    }
 }
 
 /// `agentsuited <args>` as the user would type it for `home`: with `--home` unless that is the
@@ -511,6 +550,8 @@ pub(crate) struct App {
     pub sync_repo: String,
     /// File watcher and Markdown mirror (`POST /api/mirror/rebuild`).
     pub watcher: Arc<agentsuite_watcher::Watcher>,
+    /// Wakes the webhook sender (a delivery the human retried is due now).
+    pub webhooks: Arc<Notify>,
 }
 
 fn router(app: App, token: String, cfg: StreamableHttpServerConfig, idle: Duration) -> Router {

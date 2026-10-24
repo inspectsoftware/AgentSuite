@@ -23,11 +23,35 @@ use serde_json::Value;
 pub struct AgentSuiteServer {
     brain: Brain,
     ctx: Arc<Mutex<Ctx>>,
+    /// Sends `notifications/tools/list_changed` to this session's client when a plugin loads.
+    notifier: Mutex<Option<tokio::task::AbortHandle>>,
 }
 
 impl AgentSuiteServer {
     pub fn new(brain: Brain) -> Self {
-        Self { brain, ctx: Arc::default() }
+        Self { brain, ctx: Arc::default(), notifier: Mutex::default() }
+    }
+
+    /// Watches the brain's live events for `plugin.loaded` and tells `peer` its tool list changed,
+    /// until the client is gone or this session ends.
+    fn watch_tools(&self, peer: rmcp::Peer<RoleServer>) {
+        let mut events = self.brain.subscribe();
+        let task = tokio::spawn(async move {
+            loop {
+                match events.recv().await {
+                    Ok(agentsuite_brain::LiveEvent::Event { event, .. }) if event == "plugin.loaded" => {
+                        if peer.notify_tool_list_changed().await.is_err() {
+                            return;
+                        }
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        });
+        if let Some(old) = self.notifier.lock().unwrap_or_else(PoisonError::into_inner).replace(task.abort_handle()) {
+            old.abort();
+        }
     }
 
     /// Runs blocking brain work (SQLite, ONNX) off the async runtime with this session's `Ctx`.
@@ -63,6 +87,9 @@ fn protocol_error(e: Error) -> ErrorData {
 
 impl Drop for AgentSuiteServer {
     fn drop(&mut self) {
+        if let Some(t) = self.notifier.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            t.abort();
+        }
         let (brain, ctx) = (self.brain.clone(), self.ctx.clone());
         let end = move || {
             let Some(id) = lock(&ctx).session_id() else { return };
@@ -100,6 +127,7 @@ impl ServerHandler for AgentSuiteServer {
         cx.peer.set_peer_info(req.clone());
         let c = &req.client_info;
         *lock(&self.ctx) = Ctx::new(Some(format!("{}/{}", c.name, c.version)));
+        self.watch_tools(cx.peer.clone());
         self.negotiate_initialize(&req)
     }
 
@@ -108,8 +136,10 @@ impl ServerHandler for AgentSuiteServer {
         _req: Option<PaginatedRequestParams>,
         _cx: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let tools = agentsuite_brain::tools()
+        // Plugins come and go: their tools follow the brain's own (notified on plugin.loaded).
+        let tools = agentsuite_brain::mcp_tools()
             .into_iter()
+            .chain(self.brain.plugin_tools())
             .map(|d| {
                 let Value::Object(schema) = d.input_schema else { unreachable!("tool schemas are objects") };
                 Tool::new(d.name, d.description, schema)

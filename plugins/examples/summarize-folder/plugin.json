@@ -1,0 +1,7 @@
+{
+  "name": "summarize-folder",
+  "language": "python",
+  "source": "app.py",
+  "manifest": { "capabilities": ["files-read"] },
+  "example": { "dir": "" }
+}

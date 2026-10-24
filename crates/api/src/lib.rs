@@ -352,6 +352,112 @@ pub(crate) static OPS: &[Op] = &[
         ..OP
     },
     Op {
+        method: "POST",
+        path: "/v1/webhooks",
+        tool: "webhooks",
+        tag: "webhooks",
+        summary: "Register a webhook for this API key: events POSTed to a URL, signed; the secret is shown once",
+        example: r#"POST /v1/webhooks {"url":"https://example.com/agentsuite","events":["task.created"]}"#,
+        body: Body::Args,
+        omit: &["id", "limit", "cursor"],
+        needs: &["url", "events"],
+        fixed: r#"{"action":"create"}"#,
+        ..OP
+    },
+    Op {
+        path: "/v1/webhooks",
+        tool: "webhooks",
+        tag: "webhooks",
+        summary: "This API key's webhooks, with delivery counts and the last try",
+        example: "GET /v1/webhooks",
+        query: &["limit", "cursor"],
+        omit: &["url", "events", "project", "id"],
+        fixed: r#"{"action":"list"}"#,
+        ..OP
+    },
+    Op {
+        method: "DELETE",
+        path: "/v1/webhooks/{id}",
+        tool: "webhooks",
+        tag: "webhooks",
+        summary: "Delete a webhook (pending deliveries are dropped)",
+        example: "DELETE /v1/webhooks/w3",
+        omit: &["url", "events", "project", "limit", "cursor"],
+        fixed: r#"{"action":"delete"}"#,
+        id_kind: Some('w'),
+        ..OP
+    },
+    Op {
+        path: "/v1/webhooks/{id}/deliveries",
+        tool: "webhooks",
+        tag: "webhooks",
+        summary: "A webhook's delivery history, newest first: state, attempts, last status and error",
+        example: "GET /v1/webhooks/w3/deliveries?limit=20",
+        query: &["limit", "cursor"],
+        omit: &["url", "events", "project"],
+        fixed: r#"{"action":"deliveries"}"#,
+        id_kind: Some('w'),
+        ..OP
+    },
+    Op {
+        method: "POST",
+        path: "/v1/envs",
+        tool: "env_create",
+        tag: "envs",
+        summary: "Create a named environment: a sandboxed container, or a venv without Docker or Podman",
+        example: r#"POST /v1/envs {"name":"py","packages":["numpy"]}"#,
+        body: Body::Args,
+        ..OP
+    },
+    Op {
+        path: "/v1/envs",
+        tool: "env_list",
+        tag: "envs",
+        summary: "The environments, the runtime new ones get, and the jobs running",
+        example: "GET /v1/envs",
+        ..OP
+    },
+    Op {
+        method: "POST",
+        path: "/v1/envs/{name}/exec",
+        tool: "env_exec",
+        tag: "envs",
+        summary: "Run a command in an environment as a job: exit code, output head and tail, the full log's path",
+        example: r#"POST /v1/envs/py/exec {"cmd":"python main.py","cwd":"src"}"#,
+        body: Body::Args,
+        omit: &["job"],
+        ..OP
+    },
+    Op {
+        path: "/v1/jobs/{job}",
+        tool: "env_exec",
+        tag: "envs",
+        summary: "A job's state and output, waiting up to wait_secs (default 20) for it to end",
+        example: "GET /v1/jobs/j5?wait_secs=0",
+        query: &["wait_secs"],
+        omit: &["name", "cmd", "cwd", "timeout_secs", "stdin", "project"],
+        ..OP
+    },
+    Op {
+        method: "POST",
+        path: "/v1/plugins",
+        tool: "plugins_create",
+        tag: "plugins",
+        summary: "Write a plugin tool: built, checked, then waiting for the human's approval (state pending)",
+        example: r#"POST /v1/plugins {"name":"word-count","language":"python","source":"...","manifest":{"capabilities":[]}}"#,
+        body: Body::Args,
+        ..OP
+    },
+    Op {
+        path: "/v1/plugins",
+        tool: "plugins_list",
+        tag: "plugins",
+        summary: "The plugins and their state; name gives one with its errors and build log, wait_secs waits for its build",
+        example: "GET /v1/plugins?name=word-count&wait_secs=20",
+        query: &["name", "wait_secs"],
+        ..OP
+    },
+    Op {
         path: "/v1/help",
         tool: "suite_help",
         tag: "meta",
@@ -595,6 +701,7 @@ fn args(op: &Op, tool: &str, params: &HashMap<String, String>, query: &[(String,
                     let what = match kind {
                         'm' => "memory",
                         'e' => "entity",
+                        'w' => "webhook",
                         _ => "task",
                     };
                     return Err(Error::invalid(format!("'{v}' is not a {what} id (they look like {kind}12)"))
@@ -846,7 +953,8 @@ mod tests {
             let t = tool_doc(op.tool).unwrap();
             let fixed: Map<String, Value> = serde_json::from_str(if op.fixed.is_empty() { "{}" } else { op.fixed }).unwrap();
             let route = format!("{} {}", op.method, op.path);
-            for arg in t.input_schema["properties"].as_object().unwrap().keys() {
+            // A tool without arguments (env_list) has no properties.
+            for arg in t.input_schema["properties"].as_object().into_iter().flat_map(|p| p.keys()) {
                 let in_path = op.path.contains(&format!("{{{arg}}}")) || op.path.contains(&format!("{{*{arg}}}")) || (arg == "ids" && op.id_list);
                 let carried = match op.body {
                     Body::Args => true,

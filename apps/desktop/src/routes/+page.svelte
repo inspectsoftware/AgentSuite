@@ -8,15 +8,17 @@
 	import Palette from '../lib/components/Palette.svelte';
 	import Sidebar from '../lib/components/Sidebar.svelte';
 	import Toasts from '../lib/components/Toasts.svelte';
-	import { suite, VIEWS } from '../lib/suite.svelte';
+	import { SHORTCUTS, suite } from '../lib/suite.svelte';
 	import { term } from '../lib/term.svelte';
 	import Agents from '../lib/views/Agents.svelte';
 	import Approvals from '../lib/views/Approvals.svelte';
+	import Envs from '../lib/views/Envs.svelte';
 	import Files from '../lib/views/Files.svelte';
 	import Inbox from '../lib/views/Inbox.svelte';
 	import Live from '../lib/views/Live.svelte';
 	import BrainMap from '../lib/views/Map.svelte';
 	import Memories from '../lib/views/Memories.svelte';
+	import Plugins from '../lib/views/Plugins.svelte';
 	import Settings from '../lib/views/Settings.svelte';
 	import Tasks from '../lib/views/Tasks.svelte';
 	import Timeline from '../lib/views/Timeline.svelte';
@@ -49,7 +51,7 @@
 		} else if (/^[0-9]$/.test(key) && !e.metaKey) {
 			e.preventDefault();
 			suite.palette = false;
-			suite.view = VIEWS[(Number(key) + 9) % 10].id;
+			suite.view = SHORTCUTS[(Number(key) + 9) % 10];
 		} else if (key === '`' && !e.metaKey) {
 			e.preventDefault();
 			const opening = !suite.dockOpen || suite.dockTab !== 'terminal';
@@ -84,6 +86,10 @@
 				<Approvals />
 			{:else if suite.view === 'inbox'}
 				<Inbox />
+			{:else if suite.view === 'envs'}
+				<Envs />
+			{:else if suite.view === 'plugins'}
+				<Plugins />
 			{:else}
 				<Settings />
 			{/if}

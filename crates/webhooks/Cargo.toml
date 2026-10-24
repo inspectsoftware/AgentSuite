@@ -1,0 +1,21 @@
+[package]
+name = "agentsuite-webhooks"
+description = "Delivers the brain's events to registered webhooks: HMAC-SHA256 signed, retried with backoff"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agentsuite-brain.workspace = true
+agentsuite-core.workspace = true
+chrono.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

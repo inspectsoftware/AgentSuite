@@ -1,0 +1,8 @@
+{
+  "name": "word-count",
+  "language": "rust",
+  "source": "lib.rs",
+  "manifest": { "capabilities": [] },
+  "example": { "text": "the cat and the hat", "top": 2 },
+  "expect": { "words": 5, "lines": 1, "chars": 19, "top": [["the", 2], ["and", 1]] }
+}

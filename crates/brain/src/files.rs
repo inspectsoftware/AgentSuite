@@ -135,7 +135,7 @@ pub(crate) struct Search {
 pub(crate) struct Workspace {
     pub slug: String,
     entity: Option<i64>,
-    root: PathBuf,
+    pub root: PathBuf,
 }
 
 /// The workspace a `files_*` request names, resolved once per call, so the scope check and the
@@ -156,6 +156,7 @@ fn with_project(tool: &str, project: &str) -> String {
     let args = match tool {
         "files_list" => "",
         "files_search" => r#""query":"...","#,
+        "env_exec" => r#""name":"...","cmd":"...","#,
         _ => r#""path":"...","#,
     };
     format!(r#"{tool}({{{args}"project":"{project}"}})"#)
@@ -164,7 +165,7 @@ fn with_project(tool: &str, project: &str) -> String {
 /// Resolves the workspace a files call names: `project` (an entity id, or a name, which need
 /// not be an entity yet), else the session's project. Reads need an existing project (an
 /// entity or a folder), so a typo is not found instead of filing a scope request.
-fn workspace(b: &Brain, ctx: &Ctx, project: Option<&str>, tool: &str) -> Result<Workspace> {
+pub(crate) fn workspace(b: &Brain, ctx: &Ctx, project: Option<&str>, tool: &str) -> Result<Workspace> {
     let (name, entity) = b.0.store.read(|c| match project.map(str::trim) {
         Some(p) if p.parse::<ItemId>().is_ok() => util::resolve_entity(c, p).map(|(id, n)| (n, Some(id))),
         Some(p) if !p.is_empty() => Ok(match util::find_entity(c, p)? {

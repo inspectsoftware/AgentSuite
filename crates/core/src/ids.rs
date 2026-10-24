@@ -5,7 +5,7 @@ use crate::Error;
 
 /// Short, typed, token-cheap id for anything in the brain: `m42` (memory), `e7` (entity),
 /// `l3` (link), `t9` (timeline event), `s5` (session), `k12` (task), `a7` (approval), `i30`
-/// (inbox item). The number is the SQLite rowid.
+/// (inbox item), `j5` (job: an environment's creation or one command). The number is the SQLite rowid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ItemId {
     Memory(i64),
@@ -16,6 +16,7 @@ pub enum ItemId {
     Task(i64),
     Approval(i64),
     Inbox(i64),
+    Job(i64),
 }
 
 impl ItemId {
@@ -28,7 +29,8 @@ impl ItemId {
             | Self::Session(n)
             | Self::Task(n)
             | Self::Approval(n)
-            | Self::Inbox(n) => n,
+            | Self::Inbox(n)
+            | Self::Job(n) => n,
         }
     }
 
@@ -42,6 +44,7 @@ impl ItemId {
             Self::Task(_) => 'k',
             Self::Approval(_) => 'a',
             Self::Inbox(_) => 'i',
+            Self::Job(_) => 'j',
         }
     }
 }
@@ -58,7 +61,7 @@ impl FromStr for ItemId {
     fn from_str(s: &str) -> Result<Self, Error> {
         let s = s.trim();
         let bad = || {
-            Error::invalid(format!("'{s}' is not an AgentSuite id. Ids look like m42 (memory), e7 (entity), l3 (link), t9 (event), s5 (session), k12 (task), a7 (approval), i30 (inbox)."))
+            Error::invalid(format!("'{s}' is not an AgentSuite id. Ids look like m42 (memory), e7 (entity), l3 (link), t9 (event), s5 (session), k12 (task), a7 (approval), i30 (inbox), j5 (job)."))
                 .fix("brain_search({\"query\":\"...\"}) returns ids you can use")
         };
         let mut chars = s.chars();
@@ -76,6 +79,7 @@ impl FromStr for ItemId {
             'k' => Self::Task(n),
             'a' => Self::Approval(n),
             'i' => Self::Inbox(n),
+            'j' => Self::Job(n),
             _ => return Err(bad()),
         })
     }
@@ -100,7 +104,7 @@ mod tests {
 
     #[test]
     fn round_trip() {
-        for s in ["m42", "e7", "l3", "t9", "s5", "k12", "a7", "i30"] {
+        for s in ["m42", "e7", "l3", "t9", "s5", "k12", "a7", "i30", "j5"] {
             assert_eq!(s.parse::<ItemId>().unwrap().to_string(), s);
         }
         assert_eq!("M42".parse::<ItemId>().unwrap(), ItemId::Memory(42));

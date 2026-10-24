@@ -40,6 +40,8 @@ subscribers lose old events, never block the brain). `LiveEvent` serializes with
 | `event` | `ts, id` (`t9`), `event` (type), `agent, session, item, entity` (`e7`: the project or entity it is filed under, or null), `summary` | every timeline event written (memory.created, session.started, digest.created, …), except tool.called (already a `call`) |
 | `note` | `ts, agent, session, text` | `session_note` |
 | `session` | `ts, session, agent, model, purpose, state` (`started` / `ended`), `end_kind` | session start/end (explicit, auto, human) |
+| `job.output` | `ts, job` (`j5`), `env, agent, session, text` (stdout and stderr as they came, secrets redacted, ≤ 16 KB) | while an `env_exec` or env build runs (Phase 4); only here, not on `/v1/events` |
+| `job.ended` | `ts, job, env, agent, session, entity, state` (`done`/`failed`/`timeout`), `exit_code` | a job ends |
 
 Human actions through the viewer API emit the same events with `agent: "human"`.
 
@@ -74,7 +76,7 @@ scope checks or forget budget, and are versioned, evented and audited like any o
 | GET `/api/entities` | `query`, `kind`, `limit`, `cursor` | `{items: [{id, kind, name, summary, status, importance, pinned, memories}], next_cursor}` |
 | GET `/api/entities/{id}` | | entity row, `memories` (20 newest titles), `links`, `history` |
 | PATCH `/api/entities/{id}` | any of `name, summary, status, importance, pinned` | `{id, version}` |
-| GET `/api/timeline` | `types` (comma list), `agent`, `session`, `entity` (id or name), `calls` (bool: include tool.called and note), `limit` (≤ 200, default 100), `cursor` | `{events: [{id, ts, type, agent, session, item, summary, data}], next_cursor}` newest first |
+| GET `/api/timeline` | `types` (comma list), `agent`, `session`, `entity` (id or name), `calls` (bool: include tool.called and note), `tool` (only that tool's `tool.called` events, e.g. `plugin_word_count`), `limit` (≤ 200, default 100), `cursor` | `{events: [{id, ts, type, agent, session, item, summary, data}], next_cursor}` newest first |
 | GET `/api/snapshots` | | `{snapshots: [{name, bytes, created_at, kind: "daily" \| "pre-import"}]}` newest first |
 | POST `/api/snapshot` | | `{name}` (snapshot now, named `brain-<date>-manual-<HHMMSS>.db`) |
 | POST `/api/export` | `{dir}` | `{dir, counts}` |
@@ -88,6 +90,23 @@ scope checks or forget budget, and are versioned, evented and audited like any o
 | GET `/api/approvals` | `status` (pending, approved, denied, expired), `limit` (≤ 100, default 50), `cursor` | `{approvals: [{id: "a7", kind: "scope" \| "delete", agent, session, subject, reason, details, status, created_at, expires_at, decided_at, decided_by, note, preview}], next_cursor}` newest first; a delete's `details` is `{ids, reason}`, its `preview` `{items: [{id, kind, title, found, forgotten}]}` (what each item is now); a scope's `preview` `{grants, agent_scopes}` (what it allows, what the agent holds now) |
 | POST `/api/approvals/{id}/approve` | `{note?}` (≤ 500 chars; no body is fine) | `{id, status: "approved", kind, agent, subject, note}`; the note is kept on the approval and ends the agent's inbox line (`… (note: …)`), so its next briefing says why; a scope is granted to the agent; a delete forgets its items as `human` and adds `results: [{id, result}]` |
 | POST `/api/approvals/{id}/deny` | `{note?}` | `{id, status: "denied", kind, agent, subject, note}`; the same request is not filed again for 24 h |
+| GET `/api/webhooks` | `limit` (≤ 100, default 20), `cursor` | `{webhooks: [{id: "w3", url, events, project, agent, created_at, pending, delivered, failed, last: {state, status, error, at} \| null}], next_cursor}` every key's hooks, newest first; never a secret |
+| GET `/api/webhooks/{id}/deliveries` | `limit`, `cursor` | `{hook, deliveries: [{id: "d17", event: "t42", type, state: "pending" \| "delivered" \| "failed", attempts, status, error, created_at, last_attempt_at, next_attempt_at, delivered_at}], next_cursor}` newest first |
+| DELETE `/api/webhooks/{id}` | | `{id, action: "deleted", pending_dropped}`; the hook and its history are gone (audited as `human`) |
+| GET `/api/secrets` | | `{secrets: [{name, envs: [env names asking for it], set: bool}], service}`: the env secrets (Phase 4), never a value |
+| PUT `/api/secrets/{name}` | `{"value": "…"}` (1-8192 bytes) | `{name, set: true}`: stored in the OS keychain (service `[envs] keyring_service`); audited by name only. Settings › Secrets |
+| DELETE `/api/secrets/{name}` | | `{name, removed}` |
+| POST `/api/webhooks` | `{key, url, events, project?}` (`key`: an API key's agent, `key-<name>`) | the hook as `webhooks` creates it for that key, with `secret` (only in this answer) and `note`; 400 when `key` is not a live API key's agent |
+| POST `/api/webhooks/{id}/deliveries/{delivery}/retry` | | `{id, hook, state: "pending", next_attempt_at}`: due now and the dispatcher woken, so it is tried within moments; a failed one gets one more try (and fails for good if that fails too); 409 while it is still pending |
+| GET `/api/envs` | | `env_list`'s answer `{runtime, sandboxed, envs}`, each env also with `created_by`, `created_at` and its build `job` |
+| POST `/api/envs` | `env_create`'s arguments | the env as `env_create` answers it with `wait_secs: 0` (`state: "creating"`, `job`); made by `human`, so no approval is filed for network or secrets (the human is the approver) |
+| DELETE `/api/envs/{name}` | | `{name, deleted: true, note?}`: its venv folder, or the image AgentSuite committed for it (never a base image it only pulled), then its row; its jobs and logs stay. 409 while it is created or a job runs in it; `note` when an image was left (no engine answers) with the command that removes it. `env.deleted` |
+| GET `/api/jobs` | `env`, `limit` (≤ 100, default 50), `cursor` | `{jobs: [{id: "j5", kind: "create" \| "exec", env, cmd, project, state, exit_code, error, output, bytes, log, agent, session, started_at, ended_at, ms}], next_cursor}` newest first; `cmd` an exec's command line (a creation's: what was asked, JSON); `output` raw head and tail (so far, while it runs) |
+| GET `/api/jobs/{id}` | | one job as listed |
+| GET `/api/jobs/{id}/log` | | `{job, project, path, size, text, truncated}`: the last 512 KB of its full log (from a line start); 404 for an env's creation, which keeps no log file |
+| POST `/api/jobs/{id}/stop` | | `{job, stopped: true}`: killed now (process tree or container); it ends `failed`, error `stopped: the human stopped it; run it again`; 409 when it is not running |
+| GET `/api/plugins` | | `plugins_list({})`'s answer: `{plugins: [{name, tool, state, version, language, capabilities, calls, http_allow?, approval?, note?, errors?, latest?}]}` |
+| GET `/api/plugins/{name}` | | the detailed row (`description`, `log`, `last_error`) plus `review`: what the approval of that version shows (`source`, `manifest`, `capabilities`, `http_allow`, `description`, `input_schema`, `sha256`, `built_with`, `language`, `version`, and the approval's `approval`, `status`, `decided_by`, `decided_at`; null when no approval was filed); `latest.review` for a newer version |
 | POST `/api/mirror/rebuild` | | `{notes, written, moved_away, removed, ms}`: every note of the Markdown mirror (`notes/`) written again from the brain, on the watcher's thread; notes carrying an id that are not their item's current note move to `notes/.trash/` (what `agentsuited mirror --rebuild` calls while the daemon runs) |
 | GET `/api/graph` | `kinds` (comma list of entity and/or memory kinds: each side's kinds filter its own nodes; a side with none listed is not filtered, and memories then leave out digests), `agent` (created_by), `since`, `until` (updated_at, `YYYY-MM-DD` or RFC 3339), `memories` (bool, default false), `limit` (default 5,000, max 50,000) | `{nodes: [{id, kind, label, importance, size, agent, updated_at, memories?, untrusted?}], edges: [{id, src, dst, rel}], truncated, total}`. Entities first (by importance, memory count, recency), then memories (importance, recency) while the cap allows. Edges: live links between returned nodes (`l3`, `rel` relates_to, depends_on, …) and memory → entity (`m42>e7`, rel `about`). `memories` is an entity's live memory count, `untrusted: true` marks untrusted memories, `size` is relative (entities 3+, memories ≤ 2.5), `label` one line ≤ 80 chars of raw text. `truncated`: nodes or edges were cut; `total`: nodes matching. ~100 ms at 50k entities + 50k links (release) |
 | GET `/api/tasks` | `project` (id or name; default all), `status` (comma list; default all but cancelled), `assignee`, `label` (e.g. `question`), `query` (words that must each be in the title or the body), `limit` (≤ 500, default 200), `cursor` | `{tasks: [{id, title, body, status, priority, assignee, project: {id, name} \| null, labels, depends_on, waits_for, claim: {by, session, expires_at} \| null, created_by, created_at, updated_by, updated_at, version}], next_cursor}` by priority then id; `claim` only while the lease is live |
@@ -111,7 +130,9 @@ scope checks or forget budget, and are versioned, evented and audited like any o
 
 Agent tokens and API keys are refused on every `/api` route and `/shutdown` (403); they work on
 `/mcp` and `/v1` only. Approval requests and decisions arrive live as `event`s
-`approval.requested` / `approval.decided` (item `a7`).
+`approval.requested` / `approval.decided` (item `a7`). A plugin version that a newer one
+supersedes has its approval withdrawn: `expired`, `decided_by` `agentsuite`, with a note saying
+which version replaced it, and `approval.decided` like any decision.
 
 New CLI subcommand: `agentsuited restore <snapshot-name> [--yes]`: needs the home lock (daemon
 stopped), snapshots the current brain as `pre-import-…`, replaces `brain.db` with the snapshot
@@ -156,6 +177,30 @@ replacing either brain.
   manifest before it takes the lock). A `sync` stops the daemon only when it has to import.
 - Daemon offline: every view shows a clear banner with **Start daemon**, and empty lists say "Start
   the daemon to see …"; nothing errors silently.
+- Phase 4 views (sidebar after Inbox; the palette reaches them, Ctrl+1–9 stay on the first nine
+  views and Ctrl+0 on Settings): **Environments**: the runtime (a warning when it is venvs, which
+  isolate nothing), each env as a card (base, packages, network, secret names, size, last use,
+  who made it, jobs running; **Jobs** filters the list, **Delete** after a confirm), **New
+  environment** (name, Python version or image, packages, secrets, network), and jobs: a list
+  (newest first, polled every 5 s and on events) and the picked job with its command, who ran it,
+  **Stop**, **Live output** (what the daemon had, then `job.output` as it comes, the last 256 KB,
+  following the end unless unticked) and **Log file** (the last 512 KB). **Plugins**: each plugin
+  with its state, version, language and calls; the picked one's capabilities and allowed hosts,
+  a pending version's **Review in Approvals**, errors, and tabs **Source** (the review below),
+  **Calls** (its `tool.called` events) and **Build log**. **Approvals** shows a plugin as that
+  review: the plugin's description badged as its own words, the capabilities each with what it
+  allows, the hosts http-fetch may reach, the manifest, the source with line numbers, the input
+  schema; `env_network` and `env_secrets` show the env's base, packages, network and secrets.
+  The live stream shows each `job.ended`.
+- Phase 4 Settings: **Webhooks** (also in the palette): one block per API key (keys with no
+  hooks too, then hooks whose key was revoked): each hook's URL, events, delivered/failed/pending
+  counts and last try; **Add webhook** (key, URL, events with quick picks, project) shows the
+  secret once; **History** opens a hook's deliveries (state, tries, last answer, next try) with
+  **Retry** (failed) or **Resend** (delivered); **Delete** after a confirm. **Secrets** (also in
+  the palette): the names environments ask for, which envs, and whether the OS keychain holds
+  each; **Set…** / **Replace…** takes a value in a password field (never shown again, cleared
+  when the dialog closes), **Clear** removes it after a confirm; a name no env asks for yet can
+  be set too.
 - Phase 3 views (docs/PHASE3.md): **Brain map**, **Tasks**, **Files**, **Approvals** (sidebar
   badge; `approval.requested` raises an in-app toast), **Inbox** (badge), drawers over any view
   (entity, agent, memory; Esc closes, Back returns to the drawer a link came from), Settings
@@ -189,7 +234,7 @@ replacing either brain.
   `Cargo.toml`, `tauri.conf.json`) and finds ISCC (Program Files or
   `%LOCALAPPDATA%\Programs\Inno Setup 6`) and the VC++ runtime (through `vswhere`:
   `VC\Redist\MSVC\<version>\x64\Microsoft.VC14x.CRT`) before the long builds. Then it
-  release-builds `agentsuited` + `agentsuite-mcp` (`--locked`), runs `pnpm install
+  release-builds `agentsuited` + `agentsuite-mcp` + `agentsuite` (`--locked`), runs `pnpm install
   --frozen-lockfile` and `pnpm tauri build --no-bundle`, and compiles the script →
   `dist\AgentSuite-Setup-<version>.exe`, printing its size and SHA-256. pnpm comes from `npx`
   when it is not installed.
@@ -198,8 +243,13 @@ replacing either brain.
   10 1903 or later (`agentsuited` imports DirectML.dll). Files: `AgentSuite.exe`,
   `agentsuited.exe`, `agentsuite-mcp.exe`, the VC++ runtime (`vcruntime140.dll`,
   `vcruntime140_1.dll`, `msvcp140.dll`, `msvcp140_1.dll`: next to the exes it is found first,
-  so no vc_redist and no admin rights), README.
-- Tasks: desktop icon; add the install folder to the user PATH (deduped, removed on uninstall);
+  so no vc_redist and no admin rights), README; the CLI `agentsuite.exe` in `{app}\cli` with its
+  own copy of the runtime (it and the app's `AgentSuite.exe` are one name on Windows); the example
+  plugins in `{app}\plugins\examples` and `wit\agentsuite-plugin.wit` (the daemon embeds the WIT
+  and the build templates and needs neither; they make `node plugins\examples\install.mjs` work
+  without the repo).
+- Tasks: desktop icon; add `{app}\cli`, then the install folder, to the user PATH (deduped, so
+  `agentsuite` finds the CLI first; both removed on uninstall);
   connect Claude Desktop; connect Claude Code (only if `claude` is found); start the daemon at
   sign-in (HKCU Run → `AgentSuite.exe --start-daemon`, the value the app's switch writes).
   The Connect tasks are offered only for per-user installs: an all-users Setup runs elevated and

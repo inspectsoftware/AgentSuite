@@ -17,6 +17,7 @@ tempfile.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+agentsuite-webhooks.workspace = true
 chrono.workspace = true
 fastembed.workspace = true
 jsonschema.workspace = true

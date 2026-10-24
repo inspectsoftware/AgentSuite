@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::{files, forget, get, link, remember, search, session, tasks, timeline};
+use crate::{env, files, forget, get, link, plugins, remember, search, session, tasks, timeline, webhooks};
 
 /// Server instructions for MCP `initialize` (<= 600 chars).
 pub const INSTRUCTIONS: &str = "AgentSuite is this user's persistent shared brain: memories, projects, people and decisions shared by every AI on this computer. Knowledge lives here, not in you. 1) Call session_start first: it returns a briefing (who the user is, active projects, recent work, next steps left for you). 2) brain_search before re-deriving anything; brain_get for full text. 3) brain_remember durable facts and decisions as you go. 4) Call session_end with summary, learned, decided and next before you finish. session_note lets the human follow along live. suite_help explains any tool.";
@@ -73,7 +73,13 @@ pub(crate) enum Req {
     TasksUpdate(tasks::Update),
     TasksClaim(tasks::Claim),
     Note(session::Note),
+    EnvCreate(env::Create),
+    EnvExec(env::Exec),
+    EnvList(env::List),
     Help(Help),
+    Webhooks(webhooks::Webhooks),
+    PluginsCreate(plugins::PluginCreate),
+    PluginsList(plugins::PluginList),
 }
 
 const HELP_EXAMPLE: &str = r#"suite_help({"tool":"brain_search"})"#;
@@ -306,6 +312,76 @@ pub fn tools() -> Vec<ToolDoc> {
             destructive: false,
         },
         ToolDoc {
+            name: "plugins_create",
+            title: "Create a plugin tool",
+            description: concat!(
+                "Write a new tool: one rust, python or js file exporting describe() and call(input), built here into a sandboxed WebAssembly plugin. ",
+                "The human approves it once (source, capabilities); then plugin_<name> appears without a restart. suite_help has templates. Example: ",
+                r#"plugins_create({"name":"word-count","language":"python","source":"...","manifest":{"capabilities":[]}})"#
+            ),
+            example: plugins::CREATE_EXAMPLE,
+            help: plugins::HELP_CREATE,
+            input_schema: schema::<plugins::PluginCreate>(),
+            read_only: false,
+            destructive: false,
+        },
+        ToolDoc {
+            name: "plugins_list",
+            title: "List plugins",
+            description: concat!(
+                "Plugins and their state: building, pending (waits for the human's approval), active (plugin_<name> works), disabled (denied) or failed. ",
+                "With name: one plugin with its errors and build log tail. Example: ",
+                r#"plugins_list({"name":"word-count"})"#
+            ),
+            example: plugins::LIST_EXAMPLE,
+            help: plugins::HELP_LIST,
+            input_schema: schema::<plugins::PluginList>(),
+            read_only: true,
+            destructive: false,
+        },
+        ToolDoc {
+            name: "env_create",
+            title: "Create an environment",
+            description: concat!(
+                "Create a named, reusable environment for env_exec: a sandboxed container (Docker/Podman: no network, only the workspace at /work) or, without one, ",
+                "a venv that isolates nothing. packages install once. network:true or secrets need the human's approval. Example: ",
+                r#"env_create({"name":"py","packages":["numpy"]})"#
+            ),
+            example: env::CREATE_EXAMPLE,
+            help: env::HELP_CREATE,
+            input_schema: schema::<env::Create>(),
+            read_only: false,
+            destructive: false,
+        },
+        ToolDoc {
+            name: "env_exec",
+            title: "Run a command in an environment",
+            description: concat!(
+                "Run a command in an environment as a job, in the project workspace (/work): exit code, output (4 KB max, head+tail, untrusted) and the full log's path for files_read. ",
+                "After 20 s it returns {job, state:running}: poll with env_exec({\"job\":\"j5\"}). Example: ",
+                r#"env_exec({"name":"py","cmd":"python main.py"})"#
+            ),
+            example: env::EXEC_EXAMPLE,
+            help: env::HELP_EXEC,
+            input_schema: schema::<env::Exec>(),
+            read_only: false,
+            destructive: false,
+        },
+        ToolDoc {
+            name: "env_list",
+            title: "List environments",
+            description: concat!(
+                "Environments: runtime, image or Python, packages, network, size, last used and running jobs, plus what this computer runs new ones in ",
+                "(sandboxed containers or unsandboxed venvs). Example: ",
+                r#"env_list({})"#
+            ),
+            example: env::LIST_EXAMPLE,
+            help: env::HELP_LIST,
+            input_schema: schema::<env::List>(),
+            read_only: true,
+            destructive: false,
+        },
+        ToolDoc {
             name: "suite_help",
             title: "Help",
             description: concat!(
@@ -318,7 +394,26 @@ pub fn tools() -> Vec<ToolDoc> {
             read_only: true,
             destructive: false,
         },
+        // REST only (/v1/webhooks): left out of MCP's tool list, as MCP clients cannot receive callbacks.
+        ToolDoc {
+            name: "webhooks",
+            title: "Webhooks",
+            description: concat!(
+                "REST clients with an API key: create, list or delete webhooks (events POSTed to a URL, signed X-AgentSuite-Signature: sha256=HMAC of the body, retried 8 times over 12 h) and read their delivery history. Example: ",
+                r#"webhooks({"action":"create","url":"https://example.com/agentsuite","events":["task.created"]})"#
+            ),
+            example: webhooks::EXAMPLE,
+            help: HELP_WEBHOOKS,
+            input_schema: schema::<webhooks::Webhooks>(),
+            read_only: false,
+            destructive: false,
+        },
     ]
+}
+
+/// The tools MCP clients list: all but those only REST clients can use.
+pub fn mcp_tools() -> Vec<ToolDoc> {
+    tools().into_iter().filter(|t| t.name != "webhooks").collect()
 }
 
 /// MCP prompts.
@@ -386,7 +481,9 @@ pub(crate) fn needs_session(tool: &str) -> bool {
 /// Whether a tool changes anything: rate-limited, and what the nudge counts as saving work.
 pub(crate) fn writes(tool: &str) -> bool {
     needs_session(tool)
-        && !matches!(tool, "brain_search" | "brain_get" | "timeline_query" | "files_read" | "files_list" | "files_search" | "tasks_list")
+        && !matches!(tool, "brain_search" | "brain_get" | "timeline_query" | "files_read" | "files_list" | "files_search" | "tasks_list" | "plugins_list" | "env_list")
+        // Subscribing to events is reading them: brain:read, like GET /v1/events.
+        && tool != "webhooks"
 }
 
 /// The scope one call needs (inside a session): `files:<project>` for the workspace a `files_*`
@@ -398,6 +495,8 @@ pub(crate) fn scope(req: &Req, tool: &str, ws: Option<&files::Workspace>) -> Opt
     match (req, ws) {
         (_, Some(w)) => Some(format!("files:{}", w.slug).into()),
         (Req::Note(_), _) => None,
+        (Req::EnvCreate(_) | Req::EnvExec(_), _) => Some("env:exec".into()),
+        (Req::PluginsCreate(_), _) => Some("plugins:create".into()),
         (Req::SessionEnd(e), _) if e.learned.is_empty() && e.decided.is_empty() && e.next.is_empty() && e.done.is_empty() => None,
         _ => Some(if writes(tool) { "brain:write" } else { "brain:read" }.into()),
     }
@@ -442,11 +541,17 @@ pub(crate) fn parse(tool: &str, args: Value) -> Result<Req> {
         "tasks_update" => Req::TasksUpdate(de(tool, args, example)?),
         "tasks_claim" => Req::TasksClaim(de(tool, args, example)?),
         "session_note" => Req::Note(de(tool, args, example)?),
+        "env_create" => Req::EnvCreate(de(tool, args, example)?),
+        "env_exec" => Req::EnvExec(de(tool, args, example)?),
+        "env_list" => Req::EnvList(de(tool, args, example)?),
+        "webhooks" => Req::Webhooks(de(tool, args, example)?),
+        "plugins_create" => Req::PluginsCreate(de(tool, args, example)?),
+        "plugins_list" => Req::PluginsList(de(tool, args, example)?),
         _ => Req::Help(de(tool, args, example)?),
     })
 }
 
-const TOOL_NAMES: [&str; 17] = [
+const TOOL_NAMES: [&str; 23] = [
     "session_start",
     "session_end",
     "brain_search",
@@ -464,8 +569,14 @@ const TOOL_NAMES: [&str; 17] = [
     "tasks_claim",
     "session_note",
     "suite_help",
+    "plugins_create",
+    "plugins_list",
+    "webhooks",
+    "env_create",
+    "env_exec",
+    "env_list",
 ];
-const EXAMPLES: [&str; 17] = [
+const EXAMPLES: [&str; 23] = [
     session::START_EXAMPLE,
     session::END_EXAMPLE,
     search::EXAMPLE,
@@ -483,6 +594,12 @@ const EXAMPLES: [&str; 17] = [
     tasks::CLAIM_EXAMPLE,
     session::NOTE_EXAMPLE,
     HELP_EXAMPLE,
+    plugins::CREATE_EXAMPLE,
+    plugins::LIST_EXAMPLE,
+    webhooks::EXAMPLE,
+    env::CREATE_EXAMPLE,
+    env::EXEC_EXAMPLE,
+    env::LIST_EXAMPLE,
 ];
 
 /// `suite_help`: the overview, or one tool's full docs.
@@ -773,6 +890,38 @@ const HELP_HELP: &str = r#"Docs for AgentSuite. Without arguments: the overview 
 ## Examples
 - `suite_help({})`
 - `suite_help({"tool":"brain_remember"})`
+"#;
+
+const HELP_WEBHOOKS: &str = r#"Webhooks POST the brain's events to a URL as they happen, for programs that hold an API key (REST: `/v1/webhooks`; MCP clients do not list this tool). A hook belongs to the API key that created it; the human's own programs (daemon.token) may create them too, agent tokens may not. Needs brain:read, checked again before every delivery: a revoked or expired key's hooks stop.
+
+## Parameters
+- `action` (required): `create`, `list`, `delete` or `deliveries`.
+- `url` (create, required): https, or http to localhost or a private-network IP. Never the daemon itself; no `user:password@`.
+- `events` (create, required): event types, as `GET /v1/events` names them (`task.created`, `memory.created`, ...); `["*"]` sends every type.
+- `project` (create): only events filed under this project (id or name).
+- `id` (delete, deliveries): the hook, e.g. `w3`.
+- `limit` (list, deliveries): default 20, max 100. `cursor`: `next_cursor` of the previous page.
+
+## Delivery
+`POST <url>` with the event as JSON, the same object `GET /v1/events` streams plus `hook`: `{"id":"t42","ts":"…","type":"task.created","agent":"codex","session":"s5","item":"k12","entity":"e7","summary":"…","hook":"w3"}`. Headers: `X-AgentSuite-Signature: sha256=<hex HMAC-SHA256 of the raw body, keyed with the secret>`, `X-AgentSuite-Event`, `X-AgentSuite-Delivery` (`d17`, the same on every retry), `X-AgentSuite-Hook`. Any 2xx within 10 s counts as delivered; anything else is retried after 1, 3, 9, 27, 81 and 243 minutes and 6 hours (8 tries), then marked failed. Redirects are not followed. At least once and unordered: dedupe on the event `id`.
+
+## Response
+One line per action (`secret` is shown this once):
+create: `{"id":"w3","action":"created","url":"https://example.com/agentsuite","events":["task.created"],"project":null,"secret":"whsec_…","note":"secret shown once: …"}`
+list: `{"webhooks":[{"id":"w3","url":"https://example.com/agentsuite","events":["task.created"],"project":"e7","agent":"key-ci","created_at":"2026-10-24T09:00:00.000Z","pending":0,"delivered":12,"failed":1,"last":{"state":"delivered","status":200,"error":null,"at":"2026-10-24T09:30:00.000Z"}}],"next_cursor":null}`
+delete: `{"id":"w3","action":"deleted","pending_dropped":0}`
+deliveries: `{"hook":"w3","deliveries":[{"id":"d17","event":"t42","type":"task.created","state":"pending","attempts":2,"status":500,"error":"HTTP 500 Internal Server Error","created_at":"2026-10-24T09:00:00.000Z","last_attempt_at":"2026-10-24T09:01:00.000Z","next_attempt_at":"2026-10-24T09:04:00.000Z","delivered_at":null}],"next_cursor":"b17"}`
+Deliveries are `pending`, `delivered` or `failed`; finished ones are kept 7 days (at most 200 per hook).
+
+## Examples
+- `webhooks({"action":"create","url":"https://example.com/agentsuite","events":["task.created","task.changed"],"project":"webapp"})`
+- `webhooks({"action":"deliveries","id":"w3"})`
+- `webhooks({"action":"delete","id":"w3"})`
+
+## Common errors
+- `webhooks are registered per API key`: an agent token cannot create one; the human makes an API key in the AgentSuite app.
+- `plain http is only for this computer or a private network`: use an https URL.
+- `unknown event type`: the error lists them.
 "#;
 
 const HELP_FILES_READ: &str = r#"Reads one file of a project workspace (`<home>/workspaces/<project>/`). Needs scope `files:<project>`; without it an approval is filed for the human.

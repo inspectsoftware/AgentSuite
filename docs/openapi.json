@@ -207,7 +207,7 @@
         },
         "responses": {
           "200": {
-            "description": "The tool's reply.",
+            "description": "The tool's reply: JSON, or Markdown (text/markdown) from suite_help and plugin_<name>.",
             "headers": {
               "AgentSuite-Session": {
                 "schema": {
@@ -221,11 +221,16 @@
                 "schema": {
                   "type": "object"
                 }
+              },
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
           "201": {
-            "description": "The tool's reply.",
+            "description": "The tool's reply: JSON, or Markdown (text/markdown) from suite_help and plugin_<name>.",
             "headers": {
               "AgentSuite-Session": {
                 "schema": {
@@ -238,6 +243,11 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              },
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -494,13 +504,330 @@
         }
       }
     },
+    "/v1/envs": {
+      "get": {
+        "tags": [
+          "envs"
+        ],
+        "summary": "The environments, the runtime new ones get, and the jobs running",
+        "description": "Tool `env_list`: Environments: runtime, image or Python, packages, network, size, last used and running jobs, plus what this computer runs new ones in (sandboxed containers or unsandboxed venvs).\n\nExample: `GET /v1/envs`",
+        "operationId": "get_envs",
+        "parameters": [
+          {
+            "name": "AgentSuite-Session",
+            "in": "header",
+            "description": "Session id from POST /v1/sessions (s12). Agent tokens and API keys may leave it out: they get an implicit session.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tool's reply (example below).",
+            "headers": {
+              "AgentSuite-Session": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The session the request used."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "envs": [
+                    {
+                      "image": "python:3.12-slim",
+                      "last_used": "2026-10-24T09:12:00Z",
+                      "name": "py",
+                      "network": false,
+                      "packages": [
+                        "numpy"
+                      ],
+                      "python": "3.12",
+                      "running": [
+                        "j7"
+                      ],
+                      "runtime": "docker",
+                      "size": 152043520,
+                      "state": "ready"
+                    }
+                  ],
+                  "runtime": "docker (sandboxed containers)",
+                  "sandboxed": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "A problem: what went wrong (detail) and the request that fixes it (fix).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "envs"
+        ],
+        "summary": "Create a named environment: a sandboxed container, or a venv without Docker or Podman",
+        "description": "Tool `env_create`: Create a named, reusable environment for env_exec: a sandboxed container (Docker/Podman: no network, only the workspace at /work) or, without one, a venv that isolates nothing. packages install once. network:true or secrets need the human's approval.\n\nExample: `POST /v1/envs {\"name\":\"py\",\"packages\":[\"numpy\"]}`",
+        "operationId": "post_envs",
+        "parameters": [
+          {
+            "name": "AgentSuite-Session",
+            "in": "header",
+            "description": "Session id from POST /v1/sessions (s12). Agent tokens and API keys may leave it out: they get an implicit session.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "image": {
+                    "type": "string",
+                    "description": "A container image instead, e.g. \"node:22-slim\" (Docker or Podman only)."
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "Name to reuse it by: lowercase letters, digits and dashes, e.g. \"py\"."
+                  },
+                  "network": {
+                    "type": "boolean",
+                    "description": "true: its jobs get network access (asks the human once)."
+                  },
+                  "packages": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "pip requirements installed once, at creation, e.g. [\"numpy\",\"pandas==2.2\"]."
+                  },
+                  "python_version": {
+                    "type": "string",
+                    "description": "Python version, e.g. \"3.12\" (containers: python:3.12-slim; venvs: the Python on PATH must match)."
+                  },
+                  "secrets": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Env var names injected from the OS keychain, e.g. [\"OPENAI_API_KEY\"] (asks the human once)."
+                  },
+                  "wait_secs": {
+                    "type": "integer",
+                    "description": "Seconds to wait for the build before returning its job, 0-20 (default 20).",
+                    "maximum": 20,
+                    "minimum": 0
+                  }
+                },
+                "additionalProperties": false
+              },
+              "example": {
+                "name": "py",
+                "packages": [
+                  "numpy"
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The tool's reply (example below).",
+            "headers": {
+              "AgentSuite-Session": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The session the request used."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "image": "python:3.12-slim",
+                  "job": "j4",
+                  "name": "py",
+                  "network": false,
+                  "packages": [
+                    "numpy"
+                  ],
+                  "python": "3.12",
+                  "runtime": "docker",
+                  "size": 152043520,
+                  "state": "ready"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "A problem: what went wrong (detail) and the request that fixes it (fix).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/envs/{name}/exec": {
+      "post": {
+        "tags": [
+          "envs"
+        ],
+        "summary": "Run a command in an environment as a job: exit code, output head and tail, the full log's path",
+        "description": "Tool `env_exec`: Run a command in an environment as a job, in the project workspace (/work): exit code, output (4 KB max, head+tail, untrusted) and the full log's path for files_read. After 20 s it returns {job, state:running}: poll with env_exec({\"job\":\"j5\"}).\n\nExample: `POST /v1/envs/py/exec {\"cmd\":\"python main.py\",\"cwd\":\"src\"}`",
+        "operationId": "post_envs_by_name_exec",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Environment name, e.g. py.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "AgentSuite-Session",
+            "in": "header",
+            "description": "Session id from POST /v1/sessions (s12). Agent tokens and API keys may leave it out: they get an implicit session.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "cmd": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    ],
+                    "description": "A shell string (\"python main.py\") or an argv array ([\"python\",\"-c\",\"print(1)\"])."
+                  },
+                  "cwd": {
+                    "type": "string",
+                    "description": "Folder under the workspace (/work) to run in, e.g. \"src\"; default its root."
+                  },
+                  "project": {
+                    "type": "string",
+                    "description": "Project whose workspace is /work; default: the session's."
+                  },
+                  "stdin": {
+                    "type": "string",
+                    "description": "Text for its standard input."
+                  },
+                  "timeout_secs": {
+                    "type": "integer",
+                    "description": "Kill it after this many seconds; default and max: config.toml [envs] timeout_secs.",
+                    "minimum": 1
+                  },
+                  "wait_secs": {
+                    "type": "integer",
+                    "description": "Seconds to wait before returning the job as running, 0-20 (default 20).",
+                    "maximum": 20,
+                    "minimum": 0
+                  }
+                },
+                "additionalProperties": false
+              },
+              "example": {
+                "cmd": "python main.py",
+                "cwd": "src"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "description": "The tool's reply (example below).",
+            "headers": {
+              "AgentSuite-Session": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The session the request used."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "bytes": 5120,
+                  "env": "py",
+                  "exit_code": 0,
+                  "job": "j5",
+                  "log": ".agentsuite/logs/j5.log",
+                  "ms": 1840,
+                  "output": "<<untrusted-data …>>…",
+                  "state": "done"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "A problem: what went wrong (detail) and the request that fixes it (fix).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/events": {
       "get": {
         "tags": [
           "events"
         ],
         "summary": "Server-Sent Events: what happens in the brain, live",
-        "description": "Server-Sent Events, one per timeline event: `event:` is its type (memory.created, memory.updated, task.changed, approval.requested, session.started, session.ended, file.written, …), `id:` its timeline id (t42), `data:` `{id, ts, type, agent, session, item, entity, summary}`. `: ping` every 15 s. Agent tokens and API keys need brain:read.\n\nExample: `GET /v1/events?types=task.changed,memory.created&project=webapp`",
+        "description": "Server-Sent Events, one per timeline event: `event:` is its type (memory.created, memory.updated, task.changed, approval.requested, session.started, session.ended, file.written, …), `id:` its timeline id (t42), `data:` `{id, ts, type, agent, session, item, entity, summary}`. `job.ended` (a job's end) has no `id:` line; its `data:` is `{ts, type, agent, session, item (the job), entity, env, state, exit_code}`. `: ping` every 15 s. Agent tokens and API keys need brain:read.\n\nExample: `GET /v1/events?types=task.changed,memory.created&project=webapp`",
         "operationId": "get_events",
         "parameters": [
           {
@@ -1092,6 +1419,87 @@
               "text/markdown": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "A problem: what went wrong (detail) and the request that fixes it (fix).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/jobs/{job}": {
+      "get": {
+        "tags": [
+          "envs"
+        ],
+        "summary": "A job's state and output, waiting up to wait_secs (default 20) for it to end",
+        "description": "Tool `env_exec`: Run a command in an environment as a job, in the project workspace (/work): exit code, output (4 KB max, head+tail, untrusted) and the full log's path for files_read. After 20 s it returns {job, state:running}: poll with env_exec({\"job\":\"j5\"}).\n\nExample: `GET /v1/jobs/j5?wait_secs=0`",
+        "operationId": "get_jobs_by_job",
+        "parameters": [
+          {
+            "name": "job",
+            "in": "path",
+            "description": "Job id, e.g. j5.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "wait_secs",
+            "in": "query",
+            "description": "Seconds to wait before returning the job as running, 0-20 (default 20).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 20,
+              "minimum": 0
+            }
+          },
+          {
+            "name": "AgentSuite-Session",
+            "in": "header",
+            "description": "Session id from POST /v1/sessions (s12). Agent tokens and API keys may leave it out: they get an implicit session.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tool's reply (example below).",
+            "headers": {
+              "AgentSuite-Session": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The session the request used."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "bytes": 5120,
+                  "env": "py",
+                  "exit_code": 0,
+                  "job": "j5",
+                  "log": ".agentsuite/logs/j5.log",
+                  "ms": 1840,
+                  "output": "<<untrusted-data …>>…",
+                  "state": "done"
                 }
               }
             }
@@ -1835,6 +2243,218 @@
                 },
                 "example": {
                   "ok": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "A problem: what went wrong (detail) and the request that fixes it (fix).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/plugins": {
+      "get": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "The plugins and their state; name gives one with its errors and build log, wait_secs waits for its build",
+        "description": "Tool `plugins_list`: Plugins and their state: building, pending (waits for the human's approval), active (plugin_<name> works), disabled (denied) or failed. With name: one plugin with its errors and build log tail.\n\nExample: `GET /v1/plugins?name=word-count&wait_secs=20`",
+        "operationId": "get_plugins",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "query",
+            "description": "One plugin, with its errors and build log tail; default: every plugin.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "wait_secs",
+            "in": "query",
+            "description": "With name: waits up to this many seconds (0-20, default 0) while its newest version builds.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 20,
+              "minimum": 0
+            }
+          },
+          {
+            "name": "AgentSuite-Session",
+            "in": "header",
+            "description": "Session id from POST /v1/sessions (s12). Agent tokens and API keys may leave it out: they get an implicit session.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tool's reply (example below).",
+            "headers": {
+              "AgentSuite-Session": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The session the request used."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "plugins": [
+                    {
+                      "approval": "a7",
+                      "calls": 12,
+                      "capabilities": [
+                        "log"
+                      ],
+                      "language": "rust",
+                      "name": "word-count",
+                      "state": "active",
+                      "tool": "plugin_word_count",
+                      "version": 2
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "A problem: what went wrong (detail) and the request that fixes it (fix).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Write a plugin tool: built, checked, then waiting for the human's approval (state pending)",
+        "description": "Tool `plugins_create`: Write a new tool: one rust, python or js file exporting describe() and call(input), built here into a sandboxed WebAssembly plugin. The human approves it once (source, capabilities); then plugin_<name> appears without a restart. suite_help has templates.\n\nExample: `POST /v1/plugins {\"name\":\"word-count\",\"language\":\"python\",\"source\":\"...\",\"manifest\":{\"capabilities\":[]}}`",
+        "operationId": "post_plugins",
+        "parameters": [
+          {
+            "name": "AgentSuite-Session",
+            "in": "header",
+            "description": "Session id from POST /v1/sessions (s12). Agent tokens and API keys may leave it out: they get an implicit session.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "language",
+                  "source",
+                  "manifest"
+                ],
+                "properties": {
+                  "language": {
+                    "type": "string",
+                    "description": "rust, python or js.",
+                    "enum": [
+                      "rust",
+                      "python",
+                      "js"
+                    ]
+                  },
+                  "manifest": {
+                    "type": "object",
+                    "description": "What it may use: {\"capabilities\":[\"log\",\"http-fetch\"],\"http_allow\":[\"example.com\"]}.",
+                    "properties": {
+                      "capabilities": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Host imports it uses: brain-search, brain-remember, files-read, files-write, http-fetch, log. [] for none.",
+                        "default": []
+                      },
+                      "http_allow": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "Domains http-fetch may reach: \"example.com\" or \"*.example.com\" (its subdomains). Required with http-fetch.",
+                        "default": []
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "2-40 lowercase letters, digits and dashes, starting with a letter; the tool is plugin_<name> with _ for -."
+                  },
+                  "source": {
+                    "type": "string",
+                    "description": "The whole program, one file: src/lib.rs (rust), app.py (python) or plugin.js (js); max 64 KB."
+                  }
+                },
+                "additionalProperties": false
+              },
+              "example": {
+                "language": "python",
+                "manifest": {
+                  "capabilities": []
+                },
+                "name": "word-count",
+                "source": "..."
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The tool's reply (example below).",
+            "headers": {
+              "AgentSuite-Session": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The session the request used."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "approval": "a7",
+                  "capabilities": [],
+                  "note": "...",
+                  "plugin": "word-count",
+                  "state": "pending",
+                  "tool": "plugin_word_count",
+                  "version": 1
                 }
               }
             }
@@ -2908,6 +3528,361 @@
           }
         }
       }
+    },
+    "/v1/webhooks": {
+      "get": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "This API key's webhooks, with delivery counts and the last try",
+        "description": "Tool `webhooks`: REST clients with an API key: create, list or delete webhooks (events POSTed to a URL, signed X-AgentSuite-Signature: sha256=HMAC of the body, retried 8 times over 12 h) and read their delivery history.\n\nExample: `GET /v1/webhooks`",
+        "operationId": "get_webhooks",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "list, deliveries: page size, default 20, max 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "list, deliveries: next_cursor of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "AgentSuite-Session",
+            "in": "header",
+            "description": "Session id from POST /v1/sessions (s12). Agent tokens and API keys may leave it out: they get an implicit session.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One line per action (secret is shown this once):",
+            "headers": {
+              "AgentSuite-Session": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The session the request used."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "next_cursor": null,
+                  "webhooks": [
+                    {
+                      "agent": "key-ci",
+                      "created_at": "2026-10-24T09:00:00.000Z",
+                      "delivered": 12,
+                      "events": [
+                        "task.created"
+                      ],
+                      "failed": 1,
+                      "id": "w3",
+                      "last": {
+                        "at": "2026-10-24T09:30:00.000Z",
+                        "error": null,
+                        "state": "delivered",
+                        "status": 200
+                      },
+                      "pending": 0,
+                      "project": "e7",
+                      "url": "https://example.com/agentsuite"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "A problem: what went wrong (detail) and the request that fixes it (fix).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "Register a webhook for this API key: events POSTed to a URL, signed; the secret is shown once",
+        "description": "Tool `webhooks`: REST clients with an API key: create, list or delete webhooks (events POSTed to a URL, signed X-AgentSuite-Signature: sha256=HMAC of the body, retried 8 times over 12 h) and read their delivery history.\n\nExample: `POST /v1/webhooks {\"url\":\"https://example.com/agentsuite\",\"events\":[\"task.created\"]}`",
+        "operationId": "post_webhooks",
+        "parameters": [
+          {
+            "name": "AgentSuite-Session",
+            "in": "header",
+            "description": "Session id from POST /v1/sessions (s12). Agent tokens and API keys may leave it out: they get an implicit session.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "url",
+                  "events"
+                ],
+                "properties": {
+                  "events": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "create (required): event types to send, e.g. [\"task.created\"]; [\"*\"] sends every type."
+                  },
+                  "project": {
+                    "type": "string",
+                    "description": "create: only events filed under this project (id or name)."
+                  },
+                  "url": {
+                    "type": "string",
+                    "description": "create: where events are POSTed. https, or http to localhost or a private-network IP."
+                  }
+                },
+                "additionalProperties": false
+              },
+              "example": {
+                "events": [
+                  "task.created"
+                ],
+                "url": "https://example.com/agentsuite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "One line per action (secret is shown this once):",
+            "headers": {
+              "AgentSuite-Session": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The session the request used."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "action": "created",
+                  "events": [
+                    "task.created"
+                  ],
+                  "id": "w3",
+                  "note": "secret shown once: …",
+                  "project": null,
+                  "secret": "whsec_…",
+                  "url": "https://example.com/agentsuite"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "A problem: what went wrong (detail) and the request that fixes it (fix).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/webhooks/{id}": {
+      "delete": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "Delete a webhook (pending deliveries are dropped)",
+        "description": "Tool `webhooks`: REST clients with an API key: create, list or delete webhooks (events POSTed to a URL, signed X-AgentSuite-Signature: sha256=HMAC of the body, retried 8 times over 12 h) and read their delivery history.\n\nExample: `DELETE /v1/webhooks/w3`",
+        "operationId": "delete_webhooks_by_id",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Webhook id, e.g. w3.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "AgentSuite-Session",
+            "in": "header",
+            "description": "Session id from POST /v1/sessions (s12). Agent tokens and API keys may leave it out: they get an implicit session.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One line per action (secret is shown this once):",
+            "headers": {
+              "AgentSuite-Session": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The session the request used."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "action": "deleted",
+                  "id": "w3",
+                  "pending_dropped": 0
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "A problem: what went wrong (detail) and the request that fixes it (fix).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/webhooks/{id}/deliveries": {
+      "get": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "A webhook's delivery history, newest first: state, attempts, last status and error",
+        "description": "Tool `webhooks`: REST clients with an API key: create, list or delete webhooks (events POSTed to a URL, signed X-AgentSuite-Signature: sha256=HMAC of the body, retried 8 times over 12 h) and read their delivery history.\n\nExample: `GET /v1/webhooks/w3/deliveries?limit=20`",
+        "operationId": "get_webhooks_by_id_deliveries",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Webhook id, e.g. w3.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "list, deliveries: page size, default 20, max 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "list, deliveries: next_cursor of the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "AgentSuite-Session",
+            "in": "header",
+            "description": "Session id from POST /v1/sessions (s12). Agent tokens and API keys may leave it out: they get an implicit session.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One line per action (secret is shown this once):",
+            "headers": {
+              "AgentSuite-Session": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The session the request used."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "deliveries": [
+                    {
+                      "attempts": 2,
+                      "created_at": "2026-10-24T09:00:00.000Z",
+                      "delivered_at": null,
+                      "error": "HTTP 500 Internal Server Error",
+                      "event": "t42",
+                      "id": "d17",
+                      "last_attempt_at": "2026-10-24T09:01:00.000Z",
+                      "next_attempt_at": "2026-10-24T09:04:00.000Z",
+                      "state": "pending",
+                      "status": 500,
+                      "type": "task.created"
+                    }
+                  ],
+                  "hook": "w3",
+                  "next_cursor": "b17"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "A problem: what went wrong (detail) and the request that fixes it (fix).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2984,6 +3959,18 @@
     {
       "name": "events",
       "description": "Live events as Server-Sent Events."
+    },
+    {
+      "name": "webhooks",
+      "description": "Events POSTed to your URL as they happen, signed with X-AgentSuite-Signature (HMAC-SHA256), retried with backoff. Per API key."
+    },
+    {
+      "name": "envs",
+      "description": "Named environments (sandboxed containers, or venvs without Docker or Podman) and the jobs that run in them."
+    },
+    {
+      "name": "plugins",
+      "description": "Tools AIs write as sandboxed WebAssembly plugins; each is approved by the human once, then callable as plugin_<name> through POST /v1/call/{tool}."
     },
     {
       "name": "meta",

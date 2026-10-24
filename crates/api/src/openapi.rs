@@ -31,6 +31,9 @@ const TAGS: &[(&str, &str)] = &[
     ("files", "Project workspaces. Writes never clobber: replacing a file needs its ETag in If-Match."),
     ("tasks", "The shared task board; a claim is a lease other sessions cannot edit through."),
     ("events", "Live events as Server-Sent Events."),
+    ("webhooks", "Events POSTed to your URL as they happen, signed with X-AgentSuite-Signature (HMAC-SHA256), retried with backoff. Per API key."),
+    ("envs", "Named environments (sandboxed containers, or venvs without Docker or Podman) and the jobs that run in them."),
+    ("plugins", "Tools AIs write as sandboxed WebAssembly plugins; each is approved by the human once, then callable as plugin_<name> through POST /v1/call/{tool}."),
     ("meta", "Docs, and any tool by name."),
 ];
 
@@ -88,11 +91,15 @@ fn operation(op: &Op) -> utoipa::openapi::path::Operation {
         let what = match (name, op.id_kind) {
             ("id", Some('m')) => "Memory id, e.g. m42.",
             ("id", Some('e')) => "Entity id, e.g. e7.",
+            ("id", Some('w')) => "Webhook id, e.g. w3.",
             ("id", Some(_)) => "Task id, e.g. k12.",
             ("id", None) => "Session id, e.g. s12.",
             ("project", _) => "Project id (e7) or name; its workspace is workspaces/<slug>/.",
             ("path", _) => "File path inside the workspace, e.g. notes/plan.md (slashes as is or as %2F).",
-            _ => "Tool name, e.g. brain_search.",
+            ("tool", _) => "Tool name, e.g. brain_search.",
+            ("name", _) => "Environment name, e.g. py.",
+            ("job", _) => "Job id, e.g. j5.",
+            _ => panic!("{}: path parameter {{{name}}} has no description; add one in openapi::operation", op.path),
         };
         b = b.parameter(param(name, ParameterIn::Path, true, what, json!({"type": "string"})));
     }
@@ -128,7 +135,7 @@ fn operation(op: &Op) -> utoipa::openapi::path::Operation {
     }
     // 201 when the request created what it names (a merge, an update or a replace answers 200).
     let codes: &[&str] = match (op.method, op.tool, op.kind) {
-        (_, _, Kind::SessionStart) | ("POST", "tasks_update", _) => &["201"],
+        (_, _, Kind::SessionStart) | ("POST", "tasks_update" | "webhooks", _) => &["201"],
         ("POST", "brain_remember" | "brain_link", _) | ("PUT", _, _) | (_, _, Kind::Call) => &["201", "200"],
         _ => &["200"],
     };
@@ -164,7 +171,7 @@ fn param(name: &str, at: ParameterIn, required: bool, desc: &str, s: Value) -> u
 
 fn description(op: &Op, doc: Option<&ToolDoc>) -> String {
     let mut d = match (op.kind, doc) {
-        (Kind::Events, _) => "Server-Sent Events, one per timeline event: `event:` is its type (memory.created, memory.updated, task.changed, approval.requested, session.started, session.ended, file.written, …), `id:` its timeline id (t42), `data:` `{id, ts, type, agent, session, item, entity, summary}`. `: ping` every 15 s. Agent tokens and API keys need brain:read.".to_string(),
+        (Kind::Events, _) => "Server-Sent Events, one per timeline event: `event:` is its type (memory.created, memory.updated, task.changed, approval.requested, session.started, session.ended, file.written, …), `id:` its timeline id (t42), `data:` `{id, ts, type, agent, session, item, entity, summary}`. `job.ended` (a job's end) has no `id:` line; its `data:` is `{ts, type, agent, session, item (the job), entity, env, state, exit_code}`. `: ping` every 15 s. Agent tokens and API keys need brain:read.".to_string(),
         _ if op.body == Body::File => "Writes the request body as the file (up to 10 MB, text or binary), creating folders as needed. Without If-Match it creates the file (201; 409 if it exists); with `If-Match: <etag>` from GET it replaces the file only if nobody changed it since (409 otherwise: read it again, merge, retry; `*` is refused); `mode=append` appends. The old content is kept as a version.".to_string(),
         (Kind::Call, _) => "Calls any tool by name with its MCP arguments as the body, for what no resource route covers (forgetting entities or links, brain_get of any id). Same scopes, audit and events as MCP. Tools: GET /v1/help.".to_string(),
         (_, Some(t)) => format!("Tool `{}`: {}", t.name, t.description.split(" Example: ").next().unwrap_or(t.description)),
@@ -233,13 +240,17 @@ fn success(op: &Op, doc: Option<&ToolDoc>) -> utoipa::openapi::Response {
             Some(json!({"session": "s12", "briefing": "# AgentSuite briefing\n…"})),
         ),
         (Kind::Events, _) => ("text/event-stream".to_string(), None),
-        (_, Some(d)) => response_doc(d),
+        (Kind::Call, _) => ("The tool's reply: JSON, or Markdown (text/markdown) from suite_help and plugin_<name>.".to_string(), None),
+        (_, Some(d)) => response_doc(d, fixed_action(op)),
         _ => ("The tool's reply.".to_string(), None),
     };
     let mut r = ResponseBuilder::new().description(desc);
     r = match (op.kind, op.tool) {
         (Kind::Events, _) => r.content("text/event-stream", ContentBuilder::new().schema(Some(schema(json!({"type": "string"})))).build()),
         (_, "suite_help") => r.content("text/markdown", ContentBuilder::new().schema(Some(schema(json!({"type": "string"})))).build()),
+        (Kind::Call, _) => r
+            .content("application/json", ContentBuilder::new().schema(Some(schema(json!({"type": "object"})))).example(example).build())
+            .content("text/markdown", ContentBuilder::new().schema(Some(schema(json!({"type": "string"})))).build()),
         _ => r.content("application/json", ContentBuilder::new().schema(Some(schema(json!({"type": "object"})))).example(example).build()),
     };
     if op.kind != Kind::SessionEnd && op.tool != "suite_help" {
@@ -251,10 +262,17 @@ fn success(op: &Op, doc: Option<&ToolDoc>) -> utoipa::openapi::Response {
     r.build()
 }
 
-/// The first paragraph of the tool help's `## Response` section, and its first JSON example.
-fn response_doc(d: &ToolDoc) -> (String, Option<Value>) {
+/// The `action` a route fixes (`webhooks`' routes are one tool), if any.
+fn fixed_action(op: &Op) -> Option<String> {
+    serde_json::from_str::<Value>(op.fixed).ok()?["action"].as_str().map(String::from)
+}
+
+/// The first paragraph of the tool help's `## Response` section, and its first JSON example
+/// (for a route that fixes an `action`, the first one after `<action>: `).
+fn response_doc(d: &ToolDoc, action: Option<String>) -> (String, Option<Value>) {
     let section = d.help.split("\n## Response\n").nth(1).map(|s| s.split("\n## ").next().unwrap_or(s)).unwrap_or_default();
-    let example = section.split('`').skip(1).step_by(2).find_map(|s| serde_json::from_str::<Value>(s).ok().filter(Value::is_object));
+    let from = action.and_then(|a| section.find(&format!("{a}: `"))).map_or(section, |i| &section[i..]);
+    let example = from.split('`').skip(1).step_by(2).find_map(|s| serde_json::from_str::<Value>(s).ok().filter(Value::is_object));
     let text = section.trim().lines().next().unwrap_or("The tool's reply.");
     let text = if text.starts_with('`') { "The tool's reply (example below).".to_string() } else { text.replace('`', "") };
     (text, example)
