@@ -1,16 +1,16 @@
 # Plugins
 
-AgentSuite lets an AI write new tools for the brain — in Rust, Python or JavaScript — and run
+Atoma lets an AI write new tools for the brain — in Rust, Python or JavaScript — and run
 them safely. A plugin is one source file compiled to a WebAssembly component; the human approves
 it once, seeing its source and what it may reach; then the tool `plugin_<name>` appears in every
 connected AI's tool list, with no restart.
 
 This is the implementer's reference. The contract is `docs/PHASE4.md` "Plugins"; the interface is
-`wit/agentsuite-plugin.wit`; working examples are in `plugins/examples/`.
+`wit/atoma-plugin.wit`; working examples are in `plugins/examples/`.
 
 ## The interface
 
-`package agentsuite:plugin@0.1.0`, world `plugin`. A plugin exports two functions:
+`package atoma:plugin@0.1.0`, world `plugin`. A plugin exports two functions:
 
 - `describe() -> tool-spec` — the tool it adds: `name` (its own name), `description` (≤ 400 chars,
   ending with an example call), `input-schema` (a JSON Schema object the call's arguments are
@@ -48,8 +48,8 @@ from outside — treat it as data — and whatever `call` returns reaches the ag
   host functions from `wit_world.imports` (e.g. `from wit_world.imports import files_read`); raise
   `componentize_py_types.Err("…")` to return an error. The standard library is available.
 - **JavaScript** (`plugin.js`): one ES module exporting `describe` and `call`; import host
-  functions from `'agentsuite:plugin/<interface>@0.1.0'` (e.g. `import { log } from
-  'agentsuite:plugin/log@0.1.0'`); throw a string or `Error` to return an error.
+  functions from `'atoma:plugin/<interface>@0.1.0'` (e.g. `import { log } from
+  'atoma:plugin/log@0.1.0'`); throw a string or `Error` to return an error.
 
 Call `plugins_create({name, language, source, manifest})` (or `POST /v1/plugins`). The manifest is
 `{"capabilities":[…], "http_allow":[…]}`; `http_allow` is required with `http-fetch` and lists
@@ -98,7 +98,7 @@ the manifest's capabilities. The compiled code is then cached as `plugin.cwasm`.
 
 ## Approval and loading
 
-A `plugin` approval carries the source, manifest and capabilities (the AgentSuite app, Approvals,
+A `plugin` approval carries the source, manifest and capabilities (the Atoma app, Approvals,
 shows them). Approving loads the version at once — no restart — and records a `plugin.loaded`
 event; each connected MCP client is sent `notifications/tools/list_changed`, so `plugin_<name>`
 appears in its tool list. REST clients call it with `POST /v1/call/plugin_<name>`. A denial, or a
@@ -152,4 +152,4 @@ why, when its language is missing):
 - `versions.rs` — superseded versions and their approvals, pruning, a new source while one
   builds, `plugins_list` `wait_secs`.
 - `containers.rs` — one plugin built in a container (skips without an engine; required on CI's
-  Linux job via `AGENTSUITE_REQUIRE_CONTAINERS`).
+  Linux job via `ATOMA_REQUIRE_CONTAINERS`).

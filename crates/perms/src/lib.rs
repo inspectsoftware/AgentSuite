@@ -10,8 +10,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use agentsuite_core::{Error, Result};
-use agentsuite_store::{db_err, rusqlite};
+use atoma_core::{Error, Result};
+use atoma_store::{db_err, rusqlite};
 pub use credentials::{Kind, NewCredential, Principal};
 use rusqlite::Connection;
 
@@ -78,7 +78,7 @@ mod tests {
 
     #[test]
     fn scopes_are_checked() {
-        for ok in ["brain:read", "brain:write", "files:agentsuite", "files:my_proj.v2", "env:exec", "connector:git"] {
+        for ok in ["brain:read", "brain:write", "files:atoma", "files:my_proj.v2", "env:exec", "connector:git"] {
             check_scope(ok).unwrap();
         }
         for bad in ["brain:wirte", "files:", "files:a b", "files:../x", "admin", "brain", ""] {

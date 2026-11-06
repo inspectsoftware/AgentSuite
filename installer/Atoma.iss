@@ -1,10 +1,10 @@
-; AgentSuite for Windows: the app, the daemon and the MCP shim. Contract: docs/DESKTOP.md
+; Atoma for Windows: the app, the daemon and the MCP shim. Contract: docs/DESKTOP.md
 ; ("Installer"). Build it with scripts\build-installer.ps1, which passes the workspace version.
 
 #ifndef AppVersion
   #error Pass /DAppVersion=x.y.z, or build with scripts\build-installer.ps1
 #endif
-; Release builds of the workspace (agentsuited, agentsuite-mcp, agentsuite) and of the app.
+; Release builds of the workspace (atomad, atoma-mcp, atoma) and of the app.
 #ifndef Bin
   #define Bin "..\target\release"
 #endif
@@ -21,18 +21,18 @@
 
 [Setup]
 AppId={{0B923C6E-232C-45FF-94E0-E4CB179EA2B1}
-AppName=AgentSuite
+AppName=Atoma
 AppVersion={#AppVersion}
 AppPublisher=inspectsoftware
-AppPublisherURL=https://github.com/inspectsoftware/AgentSuite
+AppPublisherURL=https://github.com/inspectsoftware/Atoma
 VersionInfoVersion={#AppVersion}
-DefaultDirName={autopf}\AgentSuite
+DefaultDirName={autopf}\Atoma
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-; 1903, the first Windows with DirectML.dll, which agentsuited imports.
+; 1903, the first Windows with DirectML.dll, which atomad imports.
 MinVersion=10.0.18362
 WizardStyle=modern dynamic windows11
 ; The same images in dark mode (the DynamicDark ones default to Inno Setup's own).
@@ -41,31 +41,31 @@ WizardImageFileDynamicDark={#WizardImages}
 WizardSmallImageFile={#WizardSmallImages}
 WizardSmallImageFileDynamicDark={#WizardSmallImages}
 SetupIconFile=..\apps\desktop\src-tauri\icons\icon.ico
-UninstallDisplayIcon={app}\AgentSuite.exe
-UninstallDisplayName=AgentSuite
+UninstallDisplayIcon={app}\Atoma.exe
+UninstallDisplayName=Atoma
 OutputDir=..\dist
-OutputBaseFilename=AgentSuite-Setup-{#AppVersion}
+OutputBaseFilename=Atoma-Setup-{#AppVersion}
 Compression=lzma2/max
 SolidCompression=yes
 
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-Name: addtopath; Description: "Add agentsuited, agentsuite-mcp and the agentsuite CLI to PATH, for terminals"; GroupDescription: "Command line:"
+Name: addtopath; Description: "Add atomad, atoma-mcp and the atoma CLI to PATH, for terminals"; GroupDescription: "Command line:"
 ; Per-user installs only: an all-users Setup runs elevated and must not run the user's claude or
 ; write their files as admin (the app's Settings connects them instead). checkedonce unticks them
 ; on upgrades, so Setup never re-adds what Settings removed; unticked, nothing is removed.
-Name: claudedesktop; Description: "Claude Desktop (restart it afterwards)"; GroupDescription: "Connect AgentSuite to:"; Flags: checkedonce; Check: not IsAdminInstallMode
-Name: claudecode; Description: "Claude Code"; GroupDescription: "Connect AgentSuite to:"; Flags: checkedonce; Check: ClaudeCodeFound and not IsAdminInstallMode
-Name: autostart; Description: "Start the AgentSuite daemon when I sign in"; GroupDescription: "Background:"; Flags: unchecked
+Name: claudedesktop; Description: "Claude Desktop (restart it afterwards)"; GroupDescription: "Connect Atoma to:"; Flags: checkedonce; Check: not IsAdminInstallMode
+Name: claudecode; Description: "Claude Code"; GroupDescription: "Connect Atoma to:"; Flags: checkedonce; Check: ClaudeCodeFound and not IsAdminInstallMode
+Name: autostart; Description: "Start the Atoma daemon when I sign in"; GroupDescription: "Background:"; Flags: unchecked
 
 [Files]
-Source: "{#AppBin}\AgentSuite.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Bin}\agentsuited.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Bin}\agentsuite-mcp.exe"; DestDir: "{app}"; Flags: ignoreversion
-; The CLI has a folder of its own: agentsuite.exe and the app's AgentSuite.exe are one file name
-; on Windows. On PATH it comes before {app}, so "agentsuite" in a terminal is the CLI.
-Source: "{#Bin}\agentsuite.exe"; DestDir: "{app}\cli"; Flags: ignoreversion
-; The VC++ runtime agentsuited and agentsuite-mcp import (AgentSuite.exe links it statically).
+Source: "{#AppBin}\Atoma.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Bin}\atomad.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Bin}\atoma-mcp.exe"; DestDir: "{app}"; Flags: ignoreversion
+; The CLI has a folder of its own: atoma.exe and the app's Atoma.exe are one file name
+; on Windows. On PATH it comes before {app}, so "atoma" in a terminal is the CLI.
+Source: "{#Bin}\atoma.exe"; DestDir: "{app}\cli"; Flags: ignoreversion
+; The VC++ runtime atomad and atoma-mcp import (Atoma.exe links it statically).
 ; Next to them it is found first and needs no admin rights or vc_redist.
 Source: "{#Crt}\vcruntime140.dll"; DestDir: "{app}"
 Source: "{#Crt}\vcruntime140_1.dll"; DestDir: "{app}"
@@ -79,18 +79,18 @@ Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 ; The example plugins and the WIT they implement: the daemon needs neither (both are built in),
 ; but without the repo they are how "node plugins\examples\install.mjs" installs an example.
 Source: "..\plugins\examples\*"; DestDir: "{app}\plugins\examples"; Flags: ignoreversion recursesubdirs
-Source: "..\wit\agentsuite-plugin.wit"; DestDir: "{app}\wit"; Flags: ignoreversion
+Source: "..\wit\atoma-plugin.wit"; DestDir: "{app}\wit"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\AgentSuite"; Filename: "{app}\AgentSuite.exe"
-Name: "{autodesktop}\AgentSuite"; Filename: "{app}\AgentSuite.exe"; Tasks: desktopicon
+Name: "{autoprograms}\Atoma"; Filename: "{app}\Atoma.exe"
+Name: "{autodesktop}\Atoma"; Filename: "{app}\Atoma.exe"; Tasks: desktopicon
 
 [Registry]
 ; The value the app's "Start with Windows" switch writes, so either one can turn it off.
-Root: HKCU; Subkey: "{code:RunKey}"; ValueType: string; ValueName: "AgentSuite"; ValueData: """{app}\AgentSuite.exe"" --start-daemon"; Tasks: autostart
+Root: HKCU; Subkey: "{code:RunKey}"; ValueType: string; ValueName: "Atoma"; ValueData: """{app}\Atoma.exe"" --start-daemon"; Tasks: autostart
 
 [Run]
-Filename: "{app}\AgentSuite.exe"; Description: "{cm:LaunchProgram,AgentSuite}"; Flags: nowait postinstall skipifsilent; Check: WebView2Installed
+Filename: "{app}\Atoma.exe"; Description: "{cm:LaunchProgram,Atoma}"; Flags: nowait postinstall skipifsilent; Check: WebView2Installed
 
 [Code]
 #include "path.iss"
@@ -102,15 +102,15 @@ const
 { The brain's folder, found as the app and the daemon find it. }
 function DataDir: String;
 begin
-  Result := GetEnv('AGENTSUITE_HOME');
+  Result := GetEnv('ATOMA_HOME');
   if Result = '' then
-    Result := ExpandConstant('{userappdata}\AgentSuite');
+    Result := ExpandConstant('{userappdata}\Atoma');
 end;
 
-{ HKCU Run key; AGENTSUITE_RUN_KEY (another HKCU subkey) keeps tests off the real one, as in the app. }
+{ HKCU Run key; ATOMA_RUN_KEY (another HKCU subkey) keeps tests off the real one, as in the app. }
 function RunKey(Param: String): String;
 begin
-  Result := GetEnv('AGENTSUITE_RUN_KEY');
+  Result := GetEnv('ATOMA_RUN_KEY');
   if Result = '' then
     Result := 'Software\Microsoft\Windows\CurrentVersion\Run';
 end;
@@ -147,8 +147,8 @@ var
   Code: Integer;
 begin
   if not WebView2Installed and (SuppressibleMsgBox(
-      'AgentSuite draws its window with the Microsoft Edge WebView2 Runtime, which is not installed.' #13#10#13#10 +
-      'Setup will continue: the daemon and your AI apps'' connection work without it. To open the AgentSuite app, ' +
+      'Atoma draws its window with the Microsoft Edge WebView2 Runtime, which is not installed.' #13#10#13#10 +
+      'Setup will continue: the daemon and your AI apps'' connection work without it. To open the Atoma app, ' +
       'install the Evergreen Bootstrapper from Microsoft''s WebView2 page.' #13#10#13#10 + 'Open that page now?',
       mbConfirmation, MB_YESNO, IDNO) = IDYES) then
     ShellExecAsOriginalUser('open', WebView2Page, '', '', SW_SHOWNORMAL, ewNoWait, Code);
@@ -182,34 +182,34 @@ begin
       end;
     end;
   except
-    Log('Could not list AgentSuite processes: ' + GetExceptionMessage);
+    Log('Could not list Atoma processes: ' + GetExceptionMessage);
   end;
 end;
 
 { Closes the app and the shims MCP clients run from here (so none restarts the daemon), then
   stops the daemon cleanly (open sessions get their digest), then ends anything left. }
-procedure StopAgentSuite;
+procedure StopAtoma;
 var
   Daemon: String;
   Code: Integer;
 begin
-  EndFromApp(['AgentSuite.exe', 'agentsuite-mcp.exe']);
-  Daemon := ExpandConstant('{app}\agentsuited.exe');
+  EndFromApp(['Atoma.exe', 'atoma-mcp.exe']);
+  Daemon := ExpandConstant('{app}\atomad.exe');
   { No daemon.addr means no daemon runs, and "stop" would create the data folder. }
   if FileExists(Daemon) and FileExists(DataDir + '\daemon.addr') then
     ExecAndLogOutput(Daemon, 'stop', '', SW_HIDE, ewWaitUntilTerminated, Code, nil);
-  EndFromApp(['agentsuited.exe']);
+  EndFromApp(['atomad.exe']);
   { TerminateProcess returns before the exe files are released. }
   Sleep(500);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  StopAgentSuite;
+  StopAtoma;
   Result := '';
 end;
 
-{ AgentSuite.exe <Flag>, telling the user what failed and how to fix it. }
+{ Atoma.exe <Flag>, telling the user what failed and how to fix it. }
 procedure Connect(Flag, Client: String);
 var
   Output: TExecOutput;
@@ -217,7 +217,7 @@ var
   Why: String;
 begin
   WizardForm.StatusLabel.Caption := 'Connecting ' + Client + '...';
-  if ExecAndCaptureOutput(ExpandConstant('{app}\AgentSuite.exe'), Flag, '', SW_HIDE, ewWaitUntilTerminated, Code, Output) then begin
+  if ExecAndCaptureOutput(ExpandConstant('{app}\Atoma.exe'), Flag, '', SW_HIDE, ewWaitUntilTerminated, Code, Output) then begin
     if Code = 0 then begin
       Log(Client + ': ' + StringJoin(' ', Output.StdOut));
       exit;
@@ -227,7 +227,7 @@ begin
     Why := SysErrorMessage(Code);
   Log(Client + ' failed: ' + Why);
   SuppressibleMsgBox('Could not connect ' + Client + '.' #13#10#13#10 + Why + #13#10#13#10 +
-    'You can connect it later in AgentSuite, under Settings.', mbError, MB_OK, IDOK);
+    'You can connect it later in Atoma, under Settings.', mbError, MB_OK, IDOK);
 end;
 
 var
@@ -241,7 +241,7 @@ begin
   if (CurPageID <> wpSelectTasks) or TasksShown then
     exit;
   TasksShown := True;
-  if not RegValueExists(HKCU, RunKey(''), 'AgentSuite') and
+  if not RegValueExists(HKCU, RunKey(''), 'Atoma') and
       (Pos('autostart', Lowercase(ExpandConstant('{param:tasks|}{param:mergetasks|}'))) = 0) then
     WizardSelectTasks('!autostart');
 end;
@@ -251,7 +251,7 @@ begin
   if CurStep <> ssPostInstall then
     exit;
   { The cli folder first, then the app folder (re-added after it, also on upgrades from builds
-    without the CLI), so "agentsuite" in a terminal finds the CLI before AgentSuite.exe. }
+    without the CLI), so "atoma" in a terminal finds the CLI before Atoma.exe. }
   RemoveFromUserPath(ExpandConstant('{app}\cli'));
   RemoveFromUserPath(ExpandConstant('{app}'));
   if WizardIsTaskSelected('addtopath') then begin
@@ -274,22 +274,22 @@ begin
     { Unregister this install's shim, or Claude keeps starting the deleted exe. Before stopping:
       claude's health check starts the shim, which may start the daemon. Skipped when elevated,
       which must not run the user's claude; Setup connects only per-user installs. }
-    if not IsAdminInstallMode and not ExecAndLogOutput(App + '\AgentSuite.exe',
+    if not IsAdminInstallMode and not ExecAndLogOutput(App + '\Atoma.exe',
         '--disconnect-claude-desktop --disconnect-claude-code', '', SW_HIDE, ewWaitUntilTerminated, Code, nil) then
       Log('Could not disconnect Claude: ' + SysErrorMessage(Code));
-    StopAgentSuite;
+    StopAtoma;
     RemoveFromUserPath(App + '\cli');
     RemoveFromUserPath(App);
     { Only this install's value: the app may have set it for another copy. }
-    if RegQueryStringValue(HKCU, RunKey(''), 'AgentSuite', Run) and (Pos(Lowercase(App) + '\', Lowercase(Run)) > 0) then
-      RegDeleteValue(HKCU, RunKey(''), 'AgentSuite');
+    if RegQueryStringValue(HKCU, RunKey(''), 'Atoma', Run) and (Pos(Lowercase(App) + '\', Lowercase(Run)) > 0) then
+      RegDeleteValue(HKCU, RunKey(''), 'Atoma');
   end;
   if (CurUninstallStep = usPostUninstall) and not UninstallSilent and DirExists(DataDir) then begin
-    WebView := ExpandConstant('{localappdata}\com.inspectsoftware.agentsuite');
-    if TaskDialogMsgBox('Also delete your AgentSuite brain?',
+    WebView := ExpandConstant('{localappdata}\com.inspectsoftware.atoma');
+    if TaskDialogMsgBox('Also delete your Atoma brain?',
         'It holds everything your agents remembered: memories, sessions, snapshots and settings, in' #13#10 + DataDir,
         { Yes, the first and default button, keeps it. }
-        mbConfirmation, MB_YESNO, ['&Keep it' #10 'Pick up where you left off if you install AgentSuite again.',
+        mbConfirmation, MB_YESNO, ['&Keep it' #10 'Pick up where you left off if you install Atoma again.',
         '&Delete it' #10 'This cannot be undone.'], 0) = IDNO then begin
       DelTree(DataDir, True, True, True);
       DelTree(WebView, True, True, True);

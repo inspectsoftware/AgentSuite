@@ -21,5 +21,5 @@ locally). The source is [`lib.rs`](lib.rs); the build prepends
 
 ## Test
 
-`cargo test -p agentsuite-plugins --test examples word_count_rust` creates it, approves it as the
+`cargo test -p atoma-plugins --test examples word_count_rust` creates it, approves it as the
 human, calls it and checks the output in [`plugin.json`](plugin.json)'s `expect`.

@@ -2,9 +2,9 @@
 //! (conflicts, blocker notes, renew, release, expiry, session end, auto-close), events, the new
 //! ids in `brain_get`, and the briefing's Open tasks and Inbox.
 
-use agentsuite_brain::{Brain, Config, Ctx, Error, ErrorCode, Reply};
-use agentsuite_core::{local_short, untrusted};
-use agentsuite_store::db_err;
+use atoma_brain::{Brain, Config, Ctx, Error, ErrorCode, Reply};
+use atoma_core::{local_short, untrusted};
+use atoma_store::db_err;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 

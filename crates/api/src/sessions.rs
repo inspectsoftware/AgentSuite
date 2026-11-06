@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use agentsuite_brain::{Brain, Ctx, Error, ErrorCode, Principal, Reply, Result};
+use atoma_brain::{Brain, Ctx, Error, ErrorCode, Principal, Reply, Result};
 use axum::Json;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
@@ -63,7 +63,7 @@ impl Sessions {
             return self.named(h, &req.principal);
         }
         let Principal::Credential { id, agent, .. } = &req.principal else {
-            return Err(Error::new(ErrorCode::NoSession, "no session: open one with POST /v1/sessions and send its id in the AgentSuite-Session header").fix(START));
+            return Err(Error::new(ErrorCode::NoSession, "no session: open one with POST /v1/sessions and send its id in the Atoma-Session header").fix(START));
         };
         let mut implicit = lock(&self.implicit);
         if let Some(s) = implicit.get(id).and_then(|sid| lock(&self.open).get(sid).cloned()) {
@@ -141,7 +141,7 @@ impl Session {
     }
 }
 
-/// `POST /v1/sessions`: `201 {session, briefing}` and the `AgentSuite-Session` header. An agent
+/// `POST /v1/sessions`: `201 {session, briefing}` and the `Atoma-Session` header. An agent
 /// token or API key may leave out `agent_name`: it can only be its own agent.
 pub(crate) async fn start(api: Arc<Api>, op: &'static Op, req: Request, body: Bytes) -> Response {
     let mut a = match args(op, op.tool, &HashMap::new(), &[], &HeaderMap::new(), &body) {

@@ -1,11 +1,11 @@
-//! `AgentSuite.exe`, the desktop app. The webview reaches the daemon only through the commands
+//! `Atoma.exe`, the desktop app. The webview reaches the daemon only through the commands
 //! below. With `--start-daemon`, `--connect-claude-desktop`, `--connect-claude-code`,
 //! `--disconnect-claude-desktop` or `--disconnect-claude-code` (used by the installer and at
 //! sign-in) it does those jobs without a window and exits 0, or 1 on failure. The disconnects
 //! remove only registrations that run this install's shim.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-#![allow(non_snake_case)] // the binary is AgentSuite.exe
+#![allow(non_snake_case)] // the binary is Atoma.exe
 
 mod autostart;
 mod claude;
@@ -38,7 +38,7 @@ fn main() -> ExitCode {
     let http = match reqwest::Client::builder().no_proxy().connect_timeout(Duration::from_secs(2)).build() {
         Ok(http) => http,
         Err(e) => {
-            eprintln!("AgentSuite: cannot create an HTTP client: {e}");
+            eprintln!("Atoma: cannot create an HTTP client: {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -82,7 +82,7 @@ fn main() -> ExitCode {
     match app {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("AgentSuite: {e}");
+            eprintln!("Atoma: {e}");
             ExitCode::FAILURE
         }
     }
@@ -93,7 +93,7 @@ fn run_flags(flags: &[String]) -> ExitCode {
     let mut ok = true;
     for flag in flags {
         let done = match flag.as_str() {
-            "--start-daemon" => daemon::start().map(|addr| format!("agentsuited is running at {addr}")),
+            "--start-daemon" => daemon::start().map(|addr| format!("atomad is running at {addr}")),
             "--connect-claude-desktop" => claude::desktop_connect(),
             "--connect-claude-code" => claude::code_connect(),
             "--disconnect-claude-desktop" => claude::desktop_disconnect_own(),
@@ -106,7 +106,7 @@ fn run_flags(flags: &[String]) -> ExitCode {
         match done {
             Ok(msg) => println!("{msg}"),
             Err(e) => {
-                eprintln!("AgentSuite: {e}");
+                eprintln!("Atoma: {e}");
                 ok = false;
             }
         }
@@ -127,7 +127,7 @@ async fn api(state: State<'_, Shared>, method: String, path: String, body: Optio
 /// The data folder and app version, known without a daemon.
 #[tauri::command]
 fn app_info() -> Value {
-    json!({ "home": agentsuite_core::paths::home(), "version": env!("CARGO_PKG_VERSION") })
+    json!({ "home": atoma_core::paths::home(), "version": env!("CARGO_PKG_VERSION") })
 }
 
 #[tauri::command]
@@ -212,7 +212,7 @@ fn autostart_set(enabled: bool) -> Res<()> {
 /// A folder for `[watcher] folders`, checked: its full path, or why it cannot be watched.
 #[tauri::command]
 async fn check_folder(path: String) -> Res<String> {
-    blocking(move || folders::check(&path, &agentsuite_core::paths::home())).await
+    blocking(move || folders::check(&path, &atoma_core::paths::home())).await
 }
 
 /// The shell's folder picker over the app's window; `null` when the human cancels.

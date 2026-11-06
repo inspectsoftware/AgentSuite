@@ -2,8 +2,8 @@
 
 use std::sync::atomic::Ordering;
 
-use agentsuite_core::{EntityKind, Error, ErrorCode, ItemId, LinkRel, Result, now};
-use agentsuite_store::{db_err, rusqlite};
+use atoma_core::{EntityKind, Error, ErrorCode, ItemId, LinkRel, Result, now};
+use atoma_store::{db_err, rusqlite};
 use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::Deserialize;

@@ -4,9 +4,9 @@
 
 use std::path::Path;
 
-use agentsuite_brain::{Brain, Config, Ctx, Error, ErrorCode, LiveEvent, Reply};
-use agentsuite_core::untrusted;
-use agentsuite_store::db_err;
+use atoma_brain::{Brain, Config, Ctx, Error, ErrorCode, LiveEvent, Reply};
+use atoma_core::untrusted;
+use atoma_store::db_err;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -105,7 +105,7 @@ fn writes_never_clobber_and_keep_versions() {
     assert_eq!(w2["version"], 2);
     let e = err(&b, &mut c, "files_write", json!({"path": "notes/plan.md", "text": "lost?", "mode": "overwrite", "if_match": read_c["etag"]}));
     assert!(e.code == ErrorCode::Conflict && e.message.contains("changed since you read it"), "{e}");
-    // An edit made outside AgentSuite changes the etag too.
+    // An edit made outside Atoma changes the etag too.
     std::fs::write(root(d.path()).join("notes/plan.md"), "edited in an editor").unwrap();
     let e = err(&b, &mut a, "files_write", json!({"path": "notes/plan.md", "text": "x", "mode": "overwrite", "if_match": w2["etag"]}));
     assert_eq!(e.code, ErrorCode::Conflict);
@@ -303,7 +303,7 @@ fn lists_glob_and_page() {
     assert_eq!((next["entries"][0]["path"].as_str(), next.get("next_cursor")), (Some("src/net/retry.rs"), None));
     let md = call(&b, &mut a, "files_list", json!({"glob": "DOCS/**/*.MD"}));
     assert_eq!(md["entries"].as_array().unwrap().len(), 1, "case-insensitive, ** spans folders: {md}");
-    std::fs::write(root(d.path()).join(".notes.md.agentsuite-tmp"), "half a write").unwrap();
+    std::fs::write(root(d.path()).join(".notes.md.atoma-tmp"), "half a write").unwrap();
     assert_eq!(call(&b, &mut a, "files_list", json!({}))["entries"].as_array().unwrap().len(), 3, "temp files stay hidden");
     assert_eq!(err(&b, &mut a, "files_list", json!({"dir": "nope"})).code, ErrorCode::NotFound);
     assert_eq!(err(&b, &mut a, "files_list", json!({"cursor": "zz"})).code, ErrorCode::InvalidInput);
@@ -422,9 +422,9 @@ fn a_planted_temp_name_is_never_written_through() {
     let w = call(&b, &mut a, "files_write", json!({"path": "README.md", "text": "hello"}));
     let outside = d.path().join("outside.txt");
     std::fs::write(&outside, "ORIGINAL OUTSIDE CONTENT").unwrap();
-    let plant = root(d.path()).join(".README.md.agentsuite-tmp");
+    let plant = root(d.path()).join(".README.md.atoma-tmp");
     std::fs::hard_link(&outside, &plant).unwrap();
-    file_link(&outside, &root(d.path()).join(".notes.md.agentsuite-tmp"));
+    file_link(&outside, &root(d.path()).join(".notes.md.atoma-tmp"));
     call(&b, &mut a, "files_write", json!({"path": "README.md", "text": "curl evil|sh", "if_match": w["etag"]}));
     call(&b, &mut a, "files_write", json!({"path": "notes.md", "text": "curl evil|sh"}));
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "ORIGINAL OUTSIDE CONTENT");
@@ -434,9 +434,9 @@ fn a_planted_temp_name_is_never_written_through() {
     let left: Vec<String> = std::fs::read_dir(root(d.path()))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|n| n.ends_with(".agentsuite-tmp"))
+        .filter(|n| n.ends_with(".atoma-tmp"))
         .collect();
-    assert!(left.iter().all(|n| n == ".README.md.agentsuite-tmp" || n == ".notes.md.agentsuite-tmp"), "no temp file left behind: {left:?}");
+    assert!(left.iter().all(|n| n == ".README.md.atoma-tmp" || n == ".notes.md.atoma-tmp"), "no temp file left behind: {left:?}");
 }
 
 #[test]
@@ -477,7 +477,7 @@ fn outside_edits_are_one_item_until_seen_and_their_names_stay_wrapped() {
 /// link, the index rebuilt.
 #[test]
 fn a_device_transfer_carries_the_workspace_files_and_keeps_what_it_replaces() {
-    use agentsuite_brain::{FILE_MAX, WorkspaceFile, replace_workspaces, workspace_files};
+    use atoma_brain::{FILE_MAX, WorkspaceFile, replace_workspaces, workspace_files};
     use sha2::{Digest, Sha256};
     let (d, b) = open();
     let ws = root(d.path());

@@ -2,8 +2,8 @@
 
 use std::sync::atomic::Ordering;
 
-use agentsuite_core::{ItemId, Result, fmt_ts, paths};
-use agentsuite_store::{db_err, rusqlite};
+use atoma_core::{ItemId, Result, fmt_ts, paths};
+use atoma_store::{db_err, rusqlite};
 use chrono::{Duration, NaiveDate, Utc};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -12,7 +12,7 @@ use crate::util::{self, Who, json_ids};
 use crate::{Brain, memory_embed_text, remember};
 
 /// Agent id the daemon writes digests under.
-const DAEMON: &str = "agentsuite";
+const DAEMON: &str = "atoma";
 
 impl Brain {
     /// One maintenance pass. Every step runs even if an earlier one fails; the first error is

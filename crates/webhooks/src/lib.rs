@@ -1,6 +1,6 @@
 //! Delivers the brain's events to webhooks. A listener queues every timeline event for the
 //! hooks that asked for it (rows in `webhook_deliveries`, so retries survive a restart); a sender
-//! POSTs what is due, signed `X-AgentSuite-Signature: sha256=<hex HMAC-SHA256 of the body>` with
+//! POSTs what is due, signed `X-Atoma-Signature: sha256=<hex HMAC-SHA256 of the body>` with
 //! the hook's secret, and retries failures after 1, 3, 9, 27, 81 and 243 minutes and 6 hours
 //! (8 tries), then gives up. Never to the daemon itself, never following redirects.
 
@@ -8,8 +8,8 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use agentsuite_brain::{Brain, Delivery, LiveEvent, Outcome, is_daemon};
-use agentsuite_core::{fmt_ts, parse_ts};
+use atoma_brain::{Brain, Delivery, LiveEvent, Outcome, is_daemon};
+use atoma_core::{fmt_ts, parse_ts};
 use reqwest::header::CONTENT_TYPE;
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast::error::RecvError;
@@ -111,7 +111,7 @@ async fn send_loop(brain: Brain, opts: Options, wake: Arc<Notify>, mut stopping:
                 None => match reqwest::Client::builder()
                     .redirect(reqwest::redirect::Policy::none())
                     .timeout(opts.timeout)
-                    .user_agent(concat!("AgentSuite-Webhooks/", env!("CARGO_PKG_VERSION")))
+                    .user_agent(concat!("Atoma-Webhooks/", env!("CARGO_PKG_VERSION")))
                     .build()
                 {
                     Ok(c) => client.insert(c).clone(),
@@ -170,15 +170,15 @@ async fn deliver(client: &reqwest::Client, opts: &Options, d: &Delivery) -> Outc
         Err(e) => return Outcome::Failed { status: None, error: format!("bad URL: {e}") },
     };
     if let Some(addr) = daemon_target(&url, opts.daemon).await {
-        return Outcome::Failed { status: None, error: format!("not sent: {addr} is AgentSuite's own daemon") };
+        return Outcome::Failed { status: None, error: format!("not sent: {addr} is Atoma's own daemon") };
     }
     let res = client
         .post(url)
         .header(CONTENT_TYPE, "application/json")
-        .header("X-AgentSuite-Signature", format!("sha256={}", sign(d.secret.as_bytes(), d.payload.as_bytes())))
-        .header("X-AgentSuite-Event", &d.event_type)
-        .header("X-AgentSuite-Delivery", format!("d{}", d.id))
-        .header("X-AgentSuite-Hook", &d.hook)
+        .header("X-Atoma-Signature", format!("sha256={}", sign(d.secret.as_bytes(), d.payload.as_bytes())))
+        .header("X-Atoma-Event", &d.event_type)
+        .header("X-Atoma-Delivery", format!("d{}", d.id))
+        .header("X-Atoma-Hook", &d.hook)
         .body(d.payload.clone())
         .send()
         .await;
@@ -222,7 +222,7 @@ async fn daemon_target(url: &reqwest::Url, daemon: SocketAddr) -> Option<SocketA
 }
 
 /// Lowercase hex HMAC-SHA256 (RFC 2104) of `body` keyed with `key`: what
-/// `X-AgentSuite-Signature: sha256=…` carries.
+/// `X-Atoma-Signature: sha256=…` carries.
 pub fn sign(key: &[u8], body: &[u8]) -> String {
     let mut k = [0u8; 64];
     if key.len() > 64 {

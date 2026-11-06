@@ -1,9 +1,9 @@
 //! `docs/TOOLS.md` is generated from the brain's tool docs and schemas. This test fails when the
-//! file is stale; `UPDATE_TOOLS_MD=1 cargo test -p agentsuite-tests --test tools_md` rewrites it.
+//! file is stale; `UPDATE_TOOLS_MD=1 cargo test -p atoma-tests --test tools_md` rewrites it.
 
 use std::path::Path;
 
-use agentsuite_brain::{ResourceDoc, prompts, resource_templates, resources, tools};
+use atoma_brain::{ResourceDoc, prompts, resource_templates, resources, tools};
 use serde_json::Value;
 
 /// Type of one schema property, e.g. `string`, `integer 1-5`, `string[]`, `(string | object)[]`.
@@ -63,9 +63,9 @@ fn resource_rows(list: &[ResourceDoc]) -> String {
 fn render() -> String {
     let tools = tools();
     let mut md = String::from(
-        "# AgentSuite tools\n\n\
+        "# Atoma tools\n\n\
          Generated from the tool docs and JSON schemas in `crates/brain/src/docs.rs` by `tests/tests/tools_md.rs`. \
-         Do not edit by hand; regenerate with `UPDATE_TOOLS_MD=1 cargo test -p agentsuite-tests --test tools_md`.\n\n\
+         Do not edit by hand; regenerate with `UPDATE_TOOLS_MD=1 cargo test -p atoma-tests --test tools_md`.\n\n\
          Wire names use underscores; the spec's dotted names map 1:1 and are accepted too (`brain.search` = `brain_search`). \
          Every tool except `session_start` and `suite_help` needs an open session. Errors are tool results with `isError: true` \
          and the text `<what went wrong>\\nfix: <exact call>`.\n\n",
@@ -105,5 +105,5 @@ fn tools_md_is_current() {
         return;
     }
     let have = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
-    assert!(have == want, "docs/TOOLS.md is stale; regenerate it: UPDATE_TOOLS_MD=1 cargo test -p agentsuite-tests --test tools_md");
+    assert!(have == want, "docs/TOOLS.md is stale; regenerate it: UPDATE_TOOLS_MD=1 cargo test -p atoma-tests --test tools_md");
 }

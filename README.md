@@ -1,10 +1,10 @@
-# AgentSuite
+# Atoma
 
 A local, persistent shared brain for every AI on your computer. Claude, a local Llama or any
 other MCP client connects, gets a short briefing in one call, and leaves what it learned for the
 next one.
 
-Status: **Phase 4 of 5**. Phase 1 is the brain core (memories, entities, links, hybrid search,
+Status: **all five phases built**. Phase 1 is the brain core (memories, entities, links, hybrid search,
 timeline, sessions, MCP over HTTP and stdio) with the Windows desktop app and its installer.
 Phase 2 adds shared project workspaces (files), a task board with claims, agent tokens and API
 keys with scopes the human approves, the REST API `/v1`, a watcher that tells agents what changed
@@ -12,14 +12,18 @@ on disk, and a Markdown mirror of the brain you can open in Obsidian. Phase 3 co
 a brain map, drawers with version diffs, approvals, the task board, files, the inbox, and a
 command palette that can ask an agent a question. Phase 4 lets agents run code in sandboxed
 environments and write their own tools as WebAssembly plugins you approve once, and adds webhooks,
-TypeScript and Python SDKs and the `agentsuite` CLI. Connectors come in Phase 5; see
-[AGENTSUITE.md](AGENTSUITE.md).
+TypeScript and Python SDKs and the `atoma` CLI. Phase 5 adds connectors to this computer
+(calendars, browser bookmarks and history, the clipboard, the terminal with an approval per
+command, git repositories), remote access over TLS for other computers, macOS and Linux
+installers, and starting the daemon at sign-in on every OS. The plan: [ATOMA.md](ATOMA.md);
+what each phase built: `docs/PHASE2.md` … `docs/PHASE5.md`; what using it as an agent was like:
+[docs/AGENT_FEEDBACK.md](docs/AGENT_FEEDBACK.md).
 
 ## The desktop app
 
 ![Live: connected agents, the live stream and the terminal](docs/screenshots/live.png)
 
-AgentSuite (`AgentSuite.exe`) shows what your agents do with the brain, as they do it:
+Atoma (`Atoma.exe`) shows what your agents do with the brain, as they do it:
 
 - **Live**: daemon, search mode, brain size, sessions, memory use and last sync; Start/Stop
   daemon, Sync, Snapshot and Open data folder; each connected agent with what it is doing now
@@ -39,12 +43,12 @@ AgentSuite (`AgentSuite.exe`) shows what your agents do with the brain, as they 
 - **Inbox**: what the watcher saw (files changed in a workspace, new downloads, edited notes).
 - **Timeline** of everything that happened, **Agents** (open and recent sessions) and
   **Settings** (connect Claude Desktop and Claude Code, agents and keys with their scopes,
-  watched folders, sync repo, export and import, snapshots and restore, engine and limits,
-  start with Windows, theme).
+  watched folders, connectors (calendars, git repos, the browsers found), remote access, sync
+  repo, export and import, snapshots and restore, engine and limits, start at sign-in, theme).
 - A **drawer** opens over any view for an entity, an agent or a memory: its memories, files,
   tasks, links and every version with a word diff and one-click restore; an agent's scopes,
   keys and sessions.
-- A **terminal** at the bottom runs `agentsuited` commands (`status`, `export`, `import`,
+- A **terminal** at the bottom runs `atomad` commands (`status`, `export`, `import`,
   `sync`, `restore`, `stop`, `--help`) and shows the daemon log.
 
 ![Memories: search, kinds, a memory with its details and history](docs/screenshots/memories.png)
@@ -67,13 +71,13 @@ daemon's token in the page: its Rust side makes every call. Contract and details
 
 ## Install on Windows
 
-Run `AgentSuite-Setup-<version>.exe` (Windows 10 version 1903 or later, 64-bit). It installs
+Run `Atoma-Setup-<version>.exe` (Windows 10 version 1903 or later, 64-bit). It installs
 for your account (no admin rights; pick "all users" in its first dialog if you want that) into
-`%LOCALAPPDATA%\Programs\AgentSuite`: the AgentSuite app, the daemon `agentsuited`, the MCP shim
-`agentsuite-mcp`, the `agentsuite` CLI (in `cli\`), the example plugins (`plugins\examples\`, with
+`%LOCALAPPDATA%\Programs\Atoma`: the Atoma app, the daemon `atomad`, the MCP shim
+`atoma-mcp`, the `atoma` CLI (in `cli\`), the example plugins (`plugins\examples\`, with
 the WIT they implement in `wit\`) and the Visual C++ runtime they need. Setup offers:
 
-- a desktop shortcut, and `agentsuited`, `agentsuite-mcp` and `agentsuite` on your PATH for
+- a desktop shortcut, and `atomad`, `atoma-mcp` and `atoma` on your PATH for
   terminals;
 - connecting Claude Desktop, and Claude Code when `claude` is on your PATH (restart them
   afterwards). These two are offered only when installing for your account; with "all users",
@@ -88,13 +92,40 @@ download if it is missing. The installer is not code-signed yet, so SmartScreen 
 To upgrade, run the newer installer: it stops the daemon and closes the app first, and keeps
 what you changed in Settings (it does not reconnect Claude or turn the sign-in start back on).
 Uninstalling (Settings > Apps) does the same; an install for your account also removes itself
-from Claude Desktop and Claude Code. Your brain in `%APPDATA%\AgentSuite` stays unless you
+from Claude Desktop and Claude Code. Your brain in `%APPDATA%\Atoma` stays unless you
 choose to delete it.
 
-Unattended: `AgentSuite-Setup-<version>.exe /VERYSILENT /SUPPRESSMSGBOXES /TASKS="addtopath,claudedesktop"`
+Unattended: `Atoma-Setup-<version>.exe /VERYSILENT /SUPPRESSMSGBOXES /TASKS="addtopath,claudedesktop"`
 (tasks: `desktopicon`, `addtopath`, `claudedesktop`, `claudecode`, `autostart`; `/ALLUSERS` for
 every user). `unins000.exe /VERYSILENT` in the install folder uninstalls and never deletes the
 brain.
+
+## Install on macOS and Linux
+
+- macOS 11 or later: open `Atoma_<version>_<arch>.dmg` and drag Atoma to Applications. The app
+  is not signed or notarized yet: the first time, right-click it and choose Open (or run
+  `xattr -dr com.apple.quarantine /Applications/Atoma.app`). The daemon `atomad` and the shim
+  `atoma-mcp` are inside the app (`Atoma.app/Contents/MacOS/`), the CLI in
+  `Atoma.app/Contents/Resources/cli/atoma`.
+- Debian, Ubuntu and derivatives: `sudo apt install ./atoma_<version>_<arch>.deb` puts the app,
+  `atomad` and `atoma-mcp` in `/usr/bin` and the CLI in `/usr/lib/Atoma/cli/atoma`. Other
+  distributions: the `.AppImage` (`chmod +x`, then run it). To connect Claude Desktop, use the
+  `.deb`: an AppImage's shim lives in a temporary mount whose path changes each run.
+
+Then open Atoma: Settings connects Claude Desktop and Claude Code and turns on starting the
+daemon when you sign in (a LaunchAgent on macOS, an XDG autostart entry on Linux). The brain is in
+`~/.atoma`.
+
+### Installers for every change
+
+The Installers workflow (`.github/workflows/installers.yml`) builds all three installers for
+every push to `main`, every pull request and every `v*` tag, then installs each on its own OS
+and runs what it installed (`node scripts/smoke-installed.mjs <atomad> <atoma-mcp> <atoma>`:
+the daemon starts in a temp home, the CLI writes and finds a memory, the shim answers; on
+Windows and Debian the uninstall is checked too). Download them from the run's page (Actions >
+Installers, artifacts `atoma-<OS>-<run>`, file names carry the commit); a tag attaches them to
+its GitHub release. To build one on your own machine: `bash scripts/build-installer.sh` (macOS,
+Linux) or the PowerShell script below (Windows).
 
 ### Build the installer
 
@@ -107,7 +138,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
 
 It release-builds the daemon, the shim, the CLI and the app, then writes
-`dist\AgentSuite-Setup-<version>.exe` (version from `Cargo.toml`) and prints its size and
+`dist\Atoma-Setup-<version>.exe` (version from `Cargo.toml`) and prints its size and
 SHA-256. The wizard images come from `installer\images\make.py`; rerun it after changing the
 logo. To work on the app itself: `cd apps\desktop`, `npx pnpm@9 install`, then
 `npx pnpm@9 tauri dev`.
@@ -121,15 +152,15 @@ To build from source:
   development with C++") on Windows, Xcode Command Line Tools on macOS, `gcc` or `clang` on Linux.
 - Internet access for the first build (crates and the ONNX Runtime library) and for the first
   daemon start (the ~35 MB embedding model, downloaded once). After that everything runs offline.
-- Git, only for `agentsuited sync` (moving the brain between devices).
+- Git, only for `atomad sync` (moving the brain between devices).
 
 ## Build and install
 
 ```sh
-git clone https://github.com/inspectsoftware/AgentSuite.git
-cd AgentSuite
-cargo install --locked --path crates/daemon   # agentsuited, the daemon
-cargo install --locked --path crates/shim     # agentsuite-mcp, the stdio bridge
+git clone https://github.com/inspectsoftware/Atoma.git
+cd Atoma
+cargo install --locked --path crates/daemon   # atomad, the daemon
+cargo install --locked --path crates/shim     # atoma-mcp, the stdio bridge
 ```
 
 Both land in `~/.cargo/bin` (Windows: `%USERPROFILE%\.cargo\bin`), which rustup puts on your
@@ -137,12 +168,12 @@ PATH. The first build takes a few minutes.
 
 ## First run
 
-You do not have to start anything: the first MCP client that runs `agentsuite-mcp` starts the
+You do not have to start anything: the first MCP client that runs `atoma-mcp` starts the
 daemon in the background. To start it by hand and watch it:
 
 ```sh
-agentsuited                              # Ctrl+C stops it
-curl http://127.0.0.1:7878/health        # {"service":"agentsuited","embedder":"ready",...}
+atomad                              # Ctrl+C stops it
+curl http://127.0.0.1:7878/health        # {"service":"atomad","embedder":"ready",...}
 ```
 
 The first start writes `config.toml` and `daemon.token` and begins the model download in the
@@ -152,15 +183,15 @@ later.
 ## Stopping the daemon
 
 ```sh
-agentsuited stop
+atomad stop
 ```
 
 It asks the daemon of your data folder to shut down (open sessions are closed with a digest)
 and waits up to 10 s until it has. If none is running it says so and exits 0. MCP clients that
-were connected lose their session: their AgentSuite tools answer `the MCP session ended` until
+were connected lose their session: their Atoma tools answer `the MCP session ended` until
 you restart the client, which starts the daemon again (so restart them after an `import` or
 `sync` has finished). A newly started MCP client also starts it. One daemon serves one data
-folder: starting a second one prints `agentsuited is already running for this home (ADDR)` and
+folder: starting a second one prints `atomad is already running for this home (ADDR)` and
 exits.
 
 ## Connect Claude Desktop
@@ -173,24 +204,24 @@ Edit `claude_desktop_config.json` (Claude Desktop: Settings > Developer > Edit C
 ```json
 {
   "mcpServers": {
-    "agentsuite": {
-      "command": "C:\\Users\\YOU\\.cargo\\bin\\agentsuite-mcp.exe"
+    "atoma": {
+      "command": "C:\\Users\\YOU\\.cargo\\bin\\atoma-mcp.exe"
     }
   }
 }
 ```
 
-On macOS use `"/Users/YOU/.cargo/bin/agentsuite-mcp"` (Claude Desktop does not read your shell
-PATH, so give the full path). Restart Claude Desktop, then ask it: "Start an AgentSuite session
+On macOS use `"/Users/YOU/.cargo/bin/atoma-mcp"` (Claude Desktop does not read your shell
+PATH, so give the full path). Restart Claude Desktop, then ask it: "Start an Atoma session
 and show me the briefing." It calls `session_start` and gets the briefing back.
 
 ## Connect Claude Code
 
 ```sh
-claude mcp add --scope user agentsuite -- agentsuite-mcp
+claude mcp add --scope user atoma -- atoma-mcp
 ```
 
-Run `/mcp` inside Claude Code to check that `agentsuite` is connected.
+Run `/mcp` inside Claude Code to check that `atoma` is connected.
 
 ## Connect any HTTP MCP client
 
@@ -199,36 +230,36 @@ Streamable HTTP at `http://127.0.0.1:7878/mcp`, with the header
 (below). For example, Claude Code over HTTP instead of the shim:
 
 ```sh
-claude mcp add --scope user --transport http agentsuite http://127.0.0.1:7878/mcp \
-  --header "Authorization: Bearer $(cat ~/.agentsuite/daemon.token)"
+claude mcp add --scope user --transport http atoma http://127.0.0.1:7878/mcp \
+  --header "Authorization: Bearer $(cat ~/.atoma/daemon.token)"
 ```
 
-On Windows the data folder is `%APPDATA%\AgentSuite`. In PowerShell:
+On Windows the data folder is `%APPDATA%\Atoma`. In PowerShell:
 
 ```powershell
-claude mcp add --scope user --transport http agentsuite http://127.0.0.1:7878/mcp `
-  --header "Authorization: Bearer $(Get-Content $env:APPDATA\AgentSuite\daemon.token)"
+claude mcp add --scope user --transport http atoma http://127.0.0.1:7878/mcp `
+  --header "Authorization: Bearer $(Get-Content $env:APPDATA\Atoma\daemon.token)"
 ```
 
 Requests must use the host `127.0.0.1` or `localhost`, and browsers are refused (no `Origin`
 other than the daemon's own), so web pages cannot reach your brain. Clients that only speak
-stdio use `agentsuite-mcp`, which also takes `--url` and `--token`.
+stdio use `atoma-mcp`, which also takes `--url` and `--token`.
 
 ## REST API
 
 Everything the MCP tools do is also plain HTTP at `http://127.0.0.1:7878/v1`, with the same
 bearer token (or an agent token or API key), scopes and audit: open a session with
-`POST /v1/sessions`, then send its id in the `AgentSuite-Session` header (API keys may skip
+`POST /v1/sessions`, then send its id in the `Atoma-Session` header (API keys may skip
 that). Errors are RFC 9457 problem details whose `fix` is the request to send. Browse and try
 every route at `http://127.0.0.1:7878/docs` (offline); the OpenAPI 3.1 description is
 `/v1/openapi.json` and [docs/openapi.json](docs/openapi.json). API changes are listed in
 [CHANGELOG.md](CHANGELOG.md).
 
 ```sh
-T=$(cat "$APPDATA/AgentSuite/daemon.token")        # ~/.agentsuite/daemon.token on macOS/Linux
+T=$(cat "$APPDATA/Atoma/daemon.token")        # ~/.atoma/daemon.token on macOS/Linux
 curl -s -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
   -d '{"agent_name":"my-script","model":"none","project":"webapp"}' http://127.0.0.1:7878/v1/sessions
-# {"session":"s12","briefing":"# AgentSuite briefing ..."}; then, with -H 'AgentSuite-Session: s12':
+# {"session":"s12","briefing":"# Atoma briefing ..."}; then, with -H 'Atoma-Session: s12':
 #   GET  /v1/brain/search?query=deploy        POST /v1/memories {"text":"..."}
 #   GET  /v1/tasks                            POST /v1/tasks {"title":"..."}   POST /v1/tasks/k3/claim
 #   PUT  /v1/files/webapp/notes/plan.md (raw body; If-Match: "<etag>" to replace)
@@ -239,7 +270,7 @@ curl -s -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
 `scripts/curl-demo.sh` (bash and curl) and `scripts/curl-demo.ps1` (PowerShell) run the whole
 sequence (sessions, memories, links, files with `If-Match`, tasks, timeline, live events)
 against the running daemon: `bash scripts/curl-demo.sh`, or with a key,
-`AGENTSUITE_TOKEN=as_key_... PROJECT=webapp bash scripts/curl-demo.sh` (the key needs
+`ATOMA_TOKEN=as_key_... PROJECT=webapp bash scripts/curl-demo.sh` (the key needs
 `"scopes":["brain:read","brain:write","files:webapp"]`).
 
 ## Agent tokens, API keys and approvals
@@ -274,30 +305,30 @@ the agent's next briefing shows (`POST .../approve {"note":"..."}` here).
 
 ## Command line, SDKs, webhooks
 
-`agentsuite` (built with the daemon: `cargo build --release -p agentsuite-cli`) is the brain on
-the command line, with this computer's `daemon.token` (or `--token`/`AGENTSUITE_TOKEN`):
+`atoma` (built with the daemon: `cargo build --release -p atoma-cli`) is the brain on
+the command line, with this computer's `daemon.token` (or `--token`/`ATOMA_TOKEN`):
 
 ```sh
-agentsuite remember "The staging DB is reset every Sunday" --tags staging
-agentsuite search "staging reset"
-agentsuite tasks create "Rotate the staging keys" --priority 2 && agentsuite tasks
-echo "# Plan" | agentsuite files write webapp notes/plan.md -
-agentsuite events --types task.created          # follow live; --json for one JSON object per line
-agentsuite keys create ci --scopes brain:read,brain:write
-agentsuite approvals && agentsuite approvals approve a7 --note "ok"
-agentsuite --help                               # every command
+atoma remember "The staging DB is reset every Sunday" --tags staging
+atoma search "staging reset"
+atoma tasks create "Rotate the staging keys" --priority 2 && atoma tasks
+echo "# Plan" | atoma files write webapp notes/plan.md -
+atoma events --types task.created          # follow live; --json for one JSON object per line
+atoma keys create ci --scopes brain:read,brain:write
+atoma approvals && atoma approvals approve a7 --note "ok"
+atoma --help                               # every command
 ```
 
 SDKs, generated from `docs/openapi.json` with a small hand-written client:
-[TypeScript `@agentsuite/sdk`](sdks/typescript/README.md) (`new AgentSuite({token}).remember(...)`,
-`for await (const ev of suite.events())`) and [Python `agentsuite`](sdks/python/README.md)
-(sync `AgentSuite` and async `AsyncAgentSuite`). [examples/](examples/README.md) has a
+[TypeScript `@atoma/sdk`](sdks/typescript/README.md) (`new Atoma({token}).remember(...)`,
+`for await (const ev of suite.events())`) and [Python `atoma`](sdks/python/README.md)
+(sync `Atoma` and async `AsyncAtoma`). [examples/](examples/README.md) has a
 meeting-note script, a notebook that searches the brain, a GitHub Action that records release
 notes, and a webhook listener.
 
 Webhooks send the brain's events to your URL as they happen, for programs with an API key:
 `POST /v1/webhooks {"url":"https://example.com/hook","events":["task.created"]}` answers a
-`secret` once; every POST carries `X-AgentSuite-Signature: sha256=<HMAC-SHA256 of the body>`,
+`secret` once; every POST carries `X-Atoma-Signature: sha256=<HMAC-SHA256 of the body>`,
 and failures are retried 8 times over about 12 hours. The app's Settings > Webhooks shows every
 hook and its deliveries.
 
@@ -336,7 +367,7 @@ once; an environment with network asks you again, and so does one that wants sec
 kept in the OS keychain (Settings › Secrets), given only to the environments you approved for
 them, and blanked out of everything the agent sees. Output streams live in the app; replies carry
 its first 1 KB and last 3 KB, and the full log is a workspace file
-(`.agentsuite/logs/j5.log`).
+(`.atoma/logs/j5.log`).
 
 ## Plugins
 
@@ -348,8 +379,50 @@ the app, where you see its source and capabilities. Then `plugin_<name>` appears
 connected agent's tool list without a restart. Each call is sandboxed: 256 MB, about 10 s of CPU,
 30 s of wall time, nothing from your computer beyond what it declared. Three examples, one command
 to install: [plugins/examples](plugins/examples/README.md) (installed builds have them too:
-`node "%LOCALAPPDATA%\Programs\AgentSuite\plugins\examples\install.mjs"`); details in
+`node "%LOCALAPPDATA%\Programs\Atoma\plugins\examples\install.mjs"`); details in
 [docs/PLUGINS.md](docs/PLUGINS.md).
+
+## Connectors
+
+Agents reach this computer beyond the brain through one tool, `connector`
+(`POST /v1/connectors/{name}`). Each connector is a scope you grant per agent; the first use
+without it asks you in Approvals, like any scope.
+
+| Connector | What an agent can do | Set up in Settings > Connectors (`[connectors]`) |
+| --- | --- | --- |
+| `calendar` | `events` between two dates, recurring ones expanded | ICS files or `https://`/`webcal://` feed URLs (`calendars`) |
+| `browser` | `bookmarks`, `history` (read-only, from copies of the files) | found on their own: Chrome, Edge, Brave, Chromium, Vivaldi, Firefox (`browser_profiles` to pick) |
+| `clipboard` | `read`, `write` (text) | nothing |
+| `terminal` | `run` one command (PowerShell on Windows, `sh` elsewhere) | nothing; **you approve every command**, which then runs once |
+| `git` | `repos`, `status`, `log`, `diff`, `show` (read-only) | repository folders (`git_repos`) |
+
+```sh
+connector({"name":"calendar","action":"events","until":"2026-11-13"})
+connector({"name":"git","action":"log","repo":"webapp","limit":5})
+connector({"name":"terminal","cmd":"npm test","cwd":"C:\\code\\webapp"})   # waits for your approval
+```
+
+What a connector reads reaches the agent wrapped as untrusted data. An agent's first terminal
+command asks you once for both the command and the terminal scope; each later command asks
+again. Details: `suite_help({"tool":"connector"})` or [docs/TOOLS.md](docs/TOOLS.md).
+
+## Remote access
+
+Off by default. Settings > Remote access (or `config.toml` `[remote] enabled = true`) adds a
+second listener, `0.0.0.0:7879` unless you pick another, that serves `/mcp` and `/v1` over TLS
+to agent tokens and API keys only: `daemon.token` and the app's `/api` never leave this
+computer, browsers (any `Origin`) are refused, and the Host must be one of the certificate's
+names. Without your own `cert` and `key`, Atoma makes a self-signed certificate in `tls/` for
+this computer's name, `localhost` and its addresses; Settings shows its file and SHA-256
+fingerprint. On the other computer, trust that file and connect with a key:
+
+```sh
+NODE_EXTRA_CA_CERTS=cert.pem claude mcp add --scope user --transport http atoma https://mypc:7879/mcp \
+  --header "Authorization: Bearer as_key_..."
+atoma --url https://mypc:7879 --ca cert.pem --token as_key_... search "deploy"
+```
+
+Your firewall may ask to allow `atomad` the first time.
 
 ## The Markdown mirror
 
@@ -359,7 +432,7 @@ frontmatter and `[[wikilinks]]`, so it opens as an Obsidian vault. Edit a note a
 memory changes as `human`, with a new version (an agent's later change to it becomes a proposal
 you review). A new `.md` file without an `id:` becomes a memory; deleting a note forgets its item
 (restorable; it moves to `notes/.trash/`). A note that cannot be read changes nothing and says why
-in the inbox. `agentsuited mirror --rebuild` writes every note again.
+in the inbox. `atomad mirror --rebuild` writes every note again.
 
 ## Tools
 
@@ -376,6 +449,7 @@ in the inbox. `agentsuited mirror --rebuild` writes every note again.
 | `env_create` / `env_list` | Make a named environment (container or venv, packages installed once), or list them |
 | `env_exec` | Run a command in an environment as a job: exit code, output head and tail, the full log's path; poll a long one by its `j5` id |
 | `plugins_create` / `plugins_list` | Write a new tool (Rust, Python or JS, built to a sandboxed WebAssembly plugin); it appears as `plugin_<name>` once you approve it |
+| `connector` | Calendars, browser bookmarks and history, the clipboard, the terminal (each command approved) and git repos of this computer, each a scope you grant |
 | `brain_search` | Hybrid keyword + semantic search over memories and entities |
 | `brain_get` | Full item by id (`m42`, `e7`, `l3`, `t9`, `s5`, `k12` task, `a7` approval, `i30` inbox item), with links and history |
 | `brain_remember` | Create or update a memory; near-identical text is merged, similar memories are named in the reply |
@@ -384,14 +458,14 @@ in the inbox. `agentsuited mirror --rebuild` writes every note again.
 | `timeline_query` | What happened, by time, agent, entity, session or type |
 | `suite_help` | Full docs and examples for any tool |
 
-Arguments, examples, resources (`agentsuite://briefing`, `profile`, `project/{id}`,
+Arguments, examples, resources (`atoma://briefing`, `profile`, `project/{id}`,
 `entity/{id}`) and prompts (`resume-project`, `daily-review`, `handoff`) are in
 [docs/TOOLS.md](docs/TOOLS.md). Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
 [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## Where data lives
 
-`AGENTSUITE_HOME` if set, else `%APPDATA%\AgentSuite` on Windows and `~/.agentsuite` elsewhere.
+`ATOMA_HOME` if set, else `%APPDATA%\Atoma` on Windows and `~/.atoma` elsewhere.
 
 | Path | What |
 | --- | --- |
@@ -405,10 +479,11 @@ Arguments, examples, resources (`agentsuite://briefing`, `profile`, `project/{id
 | `models/` | Embedding model cache |
 | `workspaces/<project>/` | Project workspaces the agents share through `files_*` |
 | `notes/` | The Markdown mirror (an Obsidian vault); edits come back to the brain |
-| `logs/agentsuited.log` | Daemon output when the shim started it |
-| `sync/`, `sync-state.json` | Clone of your data repo and the state of the last `agentsuited sync` |
+| `logs/atomad.log` | Daemon output when the shim started it |
+| `sync/`, `sync-state.json` | Clone of your data repo and the state of the last `atomad sync` |
+| `tls/` | Remote access's self-signed certificate and key (only once you turn it on) |
 
-Back up by copying the folder while the daemon is stopped, by `agentsuited export DIR`, or by
+Back up by copying the folder while the daemon is stopped, by `atomad export DIR`, or by
 taking the latest file in `snapshots/`. An export (and so `sync`) carries memories, entities,
 links, sessions, the timeline, tasks and the files in `workspaces/` (up to 10 MB each;
 `.git`-like folders, `node_modules` and links stay behind). What is this device's own stays on
@@ -418,52 +493,52 @@ never revived), approvals, task claims, file versions, the inbox and the mirror'
 ## Moving to a new device
 
 The code and the brain travel separately. The code is this repo; the brain goes to a second
-**private** repo that holds only exports of it (for example `YOU/AgentSuite-brain`, created
+**private** repo that holds only exports of it (for example `YOU/Atoma-brain`, created
 empty on GitHub). Personal memory never goes into the code repo.
 
 ### Set up a new device
 
 Install Rust (<https://rustup.rs>) and a C compiler (see Requirements), clone your code repo
-and run the setup script. It installs `agentsuited` and `agentsuite-mcp`; the switches add
-AgentSuite to Claude Desktop and Claude Code and pull your brain. Running it again is safe.
+and run the setup script. It installs `atomad` and `atoma-mcp`; the switches add
+Atoma to Claude Desktop and Claude Code and pull your brain. Running it again is safe.
 
 Windows (PowerShell):
 
 ```powershell
-git clone https://github.com/YOU/AgentSuite.git; cd AgentSuite
-powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -ClaudeDesktop -ClaudeCode -BrainRepo https://github.com/YOU/AgentSuite-brain
+git clone https://github.com/YOU/Atoma.git; cd Atoma
+powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -ClaudeDesktop -ClaudeCode -BrainRepo https://github.com/YOU/Atoma-brain
 ```
 
 macOS and Linux:
 
 ```sh
-git clone https://github.com/YOU/AgentSuite.git && cd AgentSuite
-bash scripts/setup.sh --claude-desktop --claude-code --brain-repo https://github.com/YOU/AgentSuite-brain
+git clone https://github.com/YOU/Atoma.git && cd Atoma
+bash scripts/setup.sh --claude-desktop --claude-code --brain-repo https://github.com/YOU/Atoma-brain
 ```
 
-- `-ClaudeDesktop` / `--claude-desktop` adds `agentsuite` (full path to `agentsuite-mcp`) to
+- `-ClaudeDesktop` / `--claude-desktop` adds `atoma` (full path to `atoma-mcp`) to
   `claude_desktop_config.json`, creating it if needed and backing it up first; other servers
   stay. On Windows this includes the Microsoft Store build's copy under
   `%LOCALAPPDATA%\Packages\Claude_*`. Restart Claude Desktop afterwards.
-- `-ClaudeCode` / `--claude-code` runs `claude mcp add --scope user agentsuite -- agentsuite-mcp`
+- `-ClaudeCode` / `--claude-code` runs `claude mcp add --scope user atoma -- atoma-mcp`
   unless it is already registered.
-- `-BrainRepo URL` / `--brain-repo URL` runs `agentsuited sync --repo URL`.
+- `-BrainRepo URL` / `--brain-repo URL` runs `atomad sync --repo URL`.
 
 ### Sync through your data repo
 
 ```sh
-agentsuited sync --repo https://github.com/YOU/AgentSuite-brain   # first time; saved in config.toml
-agentsuited sync                                                  # from then on
+atomad sync --repo https://github.com/YOU/Atoma-brain   # first time; saved in config.toml
+atomad sync                                                  # from then on
 ```
 
 Sync uses your `git` and its credentials (for GitHub: `gh auth login` or Git Credential
 Manager). It exports the brain, compares it with the repo's copy and with what the last sync
 saw, and then:
 
-| This brain | Data repo | `agentsuited sync` |
+| This brain | Data repo | `atomad sync` |
 | --- | --- | --- |
 | changed | unchanged or empty | commits the export and pushes it (while the daemon runs, only with no session open) |
-| unchanged or empty | changed | imports the repo's brain (needs `agentsuited stop` first) |
+| unchanged or empty | changed | imports the repo's brain (needs `atomad stop` first) |
 | changed | changed | stops and lists what changed here; `--prefer local` pushes this brain on top (the other stays in git history, and sync prints how to get it back), `--prefer remote` imports the repo's after a snapshot of this one |
 
 What the daemon does on its own (closing idle sessions with a digest, daily digests, purging
@@ -478,10 +553,10 @@ sides asks for `--prefer` instead of guessing.
 Sync moves one brain between devices; it does not merge two (ids would collide). Use one device
 at a time and sync when you switch:
 
-1. Old device: end your agents' sessions (or quit their MCP clients, or run `agentsuited stop`),
-   then `agentsuited sync` (pushes). It refuses while the daemon runs with a session open, and
+1. Old device: end your agents' sessions (or quit their MCP clients, or run `atomad stop`),
+   then `atomad sync` (pushes). It refuses while the daemon runs with a session open, and
    names the sessions.
-2. New device: `agentsuited stop`, then `agentsuited sync` (imports), then restart your MCP
+2. New device: `atomad stop`, then `atomad sync` (imports), then restart your MCP
    clients. The next one starts the daemon, which embeds what this device did not already have
    (vectors are not exported; those of memories the import left unchanged are kept).
 
@@ -490,9 +565,9 @@ at a time and sync when you switch:
 Any folder works: a USB stick, a network share, a cloud drive.
 
 ```sh
-agentsuited export D:/brain-export     # old device; fine while the daemon runs
-agentsuited stop                       # new device
-agentsuited import D:/brain-export     # add --yes to replace a brain that has memories
+atomad export D:/brain-export     # old device; fine while the daemon runs
+atomad stop                       # new device
+atomad import D:/brain-export     # add --yes to replace a brain that has memories
 ```
 
 `D:/brain-export` is a USB stick on Windows; forward slashes work there in every shell (Git Bash
@@ -509,7 +584,7 @@ a file version (`files_read` with `version`), and files that never travel are le
 
 ## Configuration
 
-`config.toml`; restart `agentsuited` after editing. Unknown keys are reported in the log.
+`config.toml`; restart `atomad` after editing. Unknown keys are reported in the log.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -521,15 +596,23 @@ a file version (`files_read` with `version`), and files that never travel are le
 | `maintenance.snapshot_keep_days` | `30` | Days of snapshots (daily and pre-import) to keep |
 | `maintenance.soft_delete_days` | `30` | Days before forgotten items are purged |
 | `maintenance.session_idle_minutes` | `120` | Idle sessions are closed with a digest after this (1 or more) |
-| `sync.repo` | (none) | Private data repo for `agentsuited sync`; `sync --repo URL` sets it |
+| `sync.repo` | (none) | Private data repo for `atomad sync`; `sync --repo URL` sets it |
 | `watcher.folders` | `[]` | Folders (absolute paths) whose new files become inbox items, e.g. `['C:\Users\you\Downloads']` |
+| `connectors.calendars` | `[]` | ICS files (absolute paths) and `https://`/`webcal://` feeds for the calendar connector |
+| `connectors.git_repos` | `[]` | Repository folders the git connector reads |
+| `connectors.browser_profiles` | `[]` | Browser profile folders to read; `[]` = every one found |
+| `connectors.terminal_timeout_secs` | `120` | Longest a terminal command may run |
+| `remote.enabled` | `false` | Remote access over TLS for agent tokens and API keys |
+| `remote.bind` | `"0.0.0.0:7879"` | Its address (the loopback listener stays as it is) |
+| `remote.cert`, `remote.key` | `""` | Your PEM certificate chain and key; both `""` = a self-signed pair in `tls/` |
+| `remote.hostnames` | `[]` | Names clients use (the certificate's names, the Hosts accepted); `[]` = this computer's name, `localhost` and its addresses |
 
-Environment: `AGENTSUITE_HOME` (data folder), `AGENTSUITE_LOG` (log filter, e.g. `debug`),
-`AGENTSUITE_TOKEN` (shim token override), `AGENTSUITE_DAEMON_BIN` (daemon the shim starts).
+Environment: `ATOMA_HOME` (data folder), `ATOMA_LOG` (log filter, e.g. `debug`),
+`ATOMA_TOKEN` (shim token override), `ATOMA_DAEMON_BIN` (daemon the shim starts).
 
 ## Troubleshooting
 
-- `curl http://127.0.0.1:7878/health` answers when the daemon runs; `logs/agentsuited.log` says
+- `curl http://127.0.0.1:7878/health` answers when the daemon runs; `logs/atomad.log` says
   why it did not start.
 - 401 "wrong bearer token": `daemon.token` was deleted and recreated. Update HTTP clients that
   have the old token in their config; the shim re-reads the file on every request.
@@ -542,20 +625,20 @@ Environment: `AGENTSUITE_HOME` (data folder), `AGENTSUITE_LOG` (log filter, e.g.
 
 ```sh
 cargo test --workspace            # unit, end-to-end (real daemon, real MCP clients), conformance, security
-cargo bench -p agentsuite-tests   # perf targets at 100k memories; exits non-zero if one is missed
+cargo bench -p atoma-tests   # perf targets at 100k memories; exits non-zero if one is missed
 cargo test --workspace --release -- --ignored   # real embedding model (downloaded once) and the brain's 100k search test
 ```
 
 The desktop app has its own tests: in `apps/desktop`, `npx pnpm@9 test` (vitest) and
 `npx pnpm@9 check` (svelte-check), and `cargo test` in `apps/desktop/src-tauri`.
 
-The SDKs and examples run against a temp daemon (`cargo build -p agentsuite-daemon` first):
+The SDKs and examples run against a temp daemon (`cargo build -p atoma-daemon` first):
 `node scripts/gen-sdks.mjs --check`; in `sdks/typescript`, `npx pnpm@9 install`,
 `npx pnpm@9 build`, then (after `npx pnpm@9 install` in `examples/`) `npx pnpm@9 test`; for
 Python, `python -m venv .tools/venv`, `.tools/venv/Scripts/pip install -e "sdks/python[test]"`
 and `.tools/venv/Scripts/python -m pytest sdks/python`.
 
-The bench builds a 100k-memory brain once (cached under `target/agentsuite-bench/`) and checks
+The bench builds a 100k-memory brain once (cached under `target/atoma-bench/`) and checks
 cold start < 200 ms, `brain_search` p50 < 50 ms and idle RAM < 80 MB (also once the Markdown mirror
 holds all 100k notes, which a first start takes a few minutes to write). `docs/TOOLS.md` is
-generated: `UPDATE_TOOLS_MD=1 cargo test -p agentsuite-tests --test tools_md`.
+generated: `UPDATE_TOOLS_MD=1 cargo test -p atoma-tests --test tools_md`.

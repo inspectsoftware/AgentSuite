@@ -1,21 +1,21 @@
 [package]
-name = "agentsuite-desktop"
-description = "AgentSuite desktop app (Tauri): status, live activity, memories and settings"
+name = "atoma-desktop"
+description = "Atoma desktop app (Tauri): status, live activity, memories and settings"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.90"
-default-run = "AgentSuite"
+default-run = "Atoma"
 publish = false
 
 [[bin]]
-name = "AgentSuite"
+name = "Atoma"
 path = "src/main.rs"
 
 [build-dependencies]
 tauri-build = { version = "2.7", features = [] }
 
 [dependencies]
-agentsuite-core = { path = "../../../crates/core" }
+atoma-core = { path = "../../../crates/core" }
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 serde = { version = "1", features = ["derive"] }
 # preserve_order: Claude Desktop's config is rewritten with its keys in the user's order.

@@ -1,9 +1,10 @@
-//! Requests only the human may grant: a scope an agent lacks, a forget beyond the session budget
-//! (later phases add plugins, network environments and terminal commands). One pending request
-//! per agent, kind and subject; unanswered for 24 h it expires, which counts as denied.
+//! Requests only the human may grant: a scope an agent lacks, a forget beyond the session budget,
+//! a plugin, a network or secrets environment, a terminal command. One pending request per
+//! agent, kind and subject; unanswered for 24 h it expires, which counts as denied. An approved
+//! terminal command runs once (`used_at`).
 
-use agentsuite_core::{Error, ErrorCode, HUMAN, Result, fmt_ts, now};
-use agentsuite_store::{db_err, rusqlite};
+use atoma_core::{Error, ErrorCode, HUMAN, Result, fmt_ts, now};
+use atoma_store::{db_err, rusqlite};
 use chrono::{Duration, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -11,6 +12,8 @@ use serde_json::{Value, json};
 pub const SCOPE: &str = "scope";
 pub const DELETE: &str = "delete";
 pub const PLUGIN: &str = "plugin";
+/// One command line for the terminal connector; approving it lets it run once.
+pub const TERMINAL: &str = "terminal";
 /// Hours a request waits for the human, and hours a denial keeps the same request from being
 /// filed again.
 pub const TTL_HOURS: i64 = 24;
@@ -41,7 +44,7 @@ pub struct Request<'a> {
     pub kind: &'a str,
     pub agent: &'a str,
     pub session: Option<i64>,
-    /// What is asked for: `files:agentsuite`, `m12,m13`.
+    /// What is asked for: `files:atoma`, `m12,m13`.
     pub subject: &'a str,
     pub reason: &'a str,
     pub details: Option<&'a Value>,
@@ -113,7 +116,7 @@ pub fn withdraw(c: &Connection, id: i64, by: &str, note: &str) -> Result<bool> {
 }
 
 /// `[{id, kind, agent, session, subject, reason, details, status, created_at, expires_at,
-/// decided_at, decided_by, note}]`, newest first: with `status` only those, ids below `before`, at most
+/// decided_at, decided_by, note, used_at}]`, newest first: with `status` only those, ids below `before`, at most
 /// `limit`. A pending request past its expiry reads as `expired` before [`expire`] marks it.
 pub fn list(c: &Connection, status: Option<&str>, before: Option<i64>, limit: i64) -> Result<Vec<Value>> {
     if let Some(s) = status.filter(|s| !STATUSES.contains(s)) {
@@ -134,7 +137,7 @@ fn rows(c: &Connection, id: Option<i64>, status: Option<&str>, before: Option<i6
                SELECT id, kind, agent_id, session_id, subject, reason, details,
                       CASE WHEN status = 'pending' AND expires_at <= ?1 THEN 'expired' ELSE status END AS status,
                       created_at, expires_at,
-                      CASE WHEN status = 'pending' AND expires_at <= ?1 THEN expires_at ELSE decided_at END, decided_by, note
+                      CASE WHEN status = 'pending' AND expires_at <= ?1 THEN expires_at ELSE decided_at END, decided_by, note, used_at
                FROM approvals WHERE (?2 IS NULL OR id = ?2) AND (?3 IS NULL OR id < ?3))
              WHERE ?4 IS NULL OR status = ?4 ORDER BY id DESC LIMIT ?5",
         )
@@ -156,6 +159,7 @@ fn rows(c: &Connection, id: Option<i64>, status: Option<&str>, before: Option<i6
                 "decided_at": r.get::<_, Option<String>>(10)?,
                 "decided_by": r.get::<_, Option<String>>(11)?,
                 "note": r.get::<_, Option<String>>(12)?,
+                "used_at": r.get::<_, Option<String>>(13)?,
             }))
         })
         .map_err(db_err)?;
@@ -189,10 +193,18 @@ pub fn decide(c: &Connection, id: i64, approve: bool, note: Option<&str>) -> Res
         params![id, if approve { "approved" } else { "denied" }, ts, HUMAN, note],
     )
     .map_err(db_err)?;
-    if approve && d.kind == SCOPE {
+    // A scope request grants its scope; a terminal command an agent asked for without the
+    // terminal scope grants that scope with it (`details.grants`), so its first command is one
+    // decision for the human, not two.
+    let grant = match d.kind.as_str() {
+        SCOPE => Some(d.subject.clone()),
+        TERMINAL => d.details.as_ref().and_then(|v| v["grants"].as_str()).filter(|s| *s == "connector:terminal").map(String::from),
+        _ => None,
+    };
+    if approve && let Some(scope) = grant {
         c.execute(
             "INSERT OR IGNORE INTO permissions(agent_id, scope, granted_by, granted_at) VALUES (?1, ?2, ?3, ?4)",
-            params![d.agent, d.subject, HUMAN, ts],
+            params![d.agent, scope, HUMAN, ts],
         )
         .map_err(db_err)?;
     }
@@ -201,7 +213,7 @@ pub fn decide(c: &Connection, id: i64, approve: bool, note: Option<&str>) -> Res
 
 #[cfg(test)]
 mod tests {
-    use agentsuite_store::Store;
+    use atoma_store::Store;
 
     use super::*;
 

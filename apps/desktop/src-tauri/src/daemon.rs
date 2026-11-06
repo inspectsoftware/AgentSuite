@@ -8,7 +8,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use agentsuite_core::paths;
+use atoma_core::paths;
 use reqwest::{Client, Method};
 use serde::Serialize;
 use serde_json::Value;
@@ -31,13 +31,13 @@ impl Failure {
     }
 
     fn offline() -> Self {
-        Self { offline: true, ..Self::new("AgentSuite is not running", "start the daemon") }
+        Self { offline: true, ..Self::new("Atoma is not running", "start the daemon") }
     }
 
-    /// From an AgentSuite CLI error: `agentsuited: <what>\nfix: <how>`.
+    /// From an Atoma CLI error: `atomad: <what>\nfix: <how>`.
     fn from_cli(stderr: &str) -> Self {
         let text = stderr.trim();
-        let text = text.strip_prefix("agentsuited: ").unwrap_or(text);
+        let text = text.strip_prefix("atomad: ").unwrap_or(text);
         let (error, fix) = match text.split_once("\nfix: ") {
             Some((what, fix)) => (what.trim().to_owned(), Some(fix.trim().to_owned())),
             None => (text.to_owned(), None),
@@ -109,7 +109,7 @@ pub async fn api(http: &Client, method: &str, path: &str, body: Option<Value>) -
     if text.trim().is_empty() {
         return Ok(Value::Null);
     }
-    serde_json::from_str(&text).map_err(|e| Failure::new(format!("{path} answered with invalid JSON: {e}"), "update AgentSuite"))
+    serde_json::from_str(&text).map_err(|e| Failure::new(format!("{path} answered with invalid JSON: {e}"), "update Atoma"))
 }
 
 /// Under `/api/` once the URL is normalized: no dot segments (`..`, `%2e%2e`) or backslashes in
@@ -129,8 +129,8 @@ fn http_failure(status: u16, path: &str, body: &str) -> Failure {
             (v["error"].as_str().unwrap_or_default().to_owned(), v.get("fix").and_then(Value::as_str).map(str::to_owned))
         }
         _ if body.is_empty() && matches!(status, 404 | 405) => (
-            format!("this agentsuited has no {route} (HTTP {status})"),
-            Some("update AgentSuite: the daemon is older than this app".to_owned()),
+            format!("this atomad has no {route} (HTTP {status})"),
+            Some("update Atoma: the daemon is older than this app".to_owned()),
         ),
         _ if body.is_empty() => (format!("{route} failed (HTTP {status})"), None),
         _ => match body.split_once("\nfix: ") {
@@ -237,20 +237,20 @@ fn find_in(name: &str, beside: Option<&Path>, path: Option<&OsStr>) -> Option<Pa
     beside.map(Path::to_path_buf).into_iter().chain(on_path).map(|dir| dir.join(&file)).find(|p| p.is_file())
 }
 
-/// `AGENTSUITE_DAEMON_BIN` (strict, as in the shim), else `agentsuited` next to this app, else on `PATH`.
+/// `ATOMA_DAEMON_BIN` (strict, as in the shim), else `atomad` next to this app, else on `PATH`.
 pub fn daemon_bin() -> Result<PathBuf, Failure> {
-    if let Some(bin) = std::env::var_os("AGENTSUITE_DAEMON_BIN").filter(|b| !b.is_empty()) {
+    if let Some(bin) = std::env::var_os("ATOMA_DAEMON_BIN").filter(|b| !b.is_empty()) {
         let bin = PathBuf::from(bin);
         return match bin.is_file() {
             true => Ok(bin),
             false => Err(Failure::new(
-                format!("AGENTSUITE_DAEMON_BIN={} does not exist", bin.display()),
-                "point AGENTSUITE_DAEMON_BIN at agentsuited.exe or unset it",
+                format!("ATOMA_DAEMON_BIN={} does not exist", bin.display()),
+                "point ATOMA_DAEMON_BIN at atomad.exe or unset it",
             )),
         };
     }
-    find_bin("agentsuited").ok_or_else(|| {
-        Failure::new("agentsuited was not found next to AgentSuite or on PATH", "reinstall AgentSuite")
+    find_bin("atomad").ok_or_else(|| {
+        Failure::new("atomad was not found next to Atoma or on PATH", "reinstall Atoma")
     })
 }
 
@@ -265,16 +265,16 @@ pub fn no_window(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
-/// `agentsuited <args>` for this home, hidden, with no stdin.
+/// `atomad <args>` for this home, hidden, with no stdin.
 fn cli(args: &[String]) -> Result<Command, Failure> {
     let mut cmd = Command::new(daemon_bin()?);
-    cmd.args(args).env("AGENTSUITE_HOME", paths::home()).stdin(Stdio::null());
+    cmd.args(args).env("ATOMA_HOME", paths::home()).stdin(Stdio::null());
     no_window(&mut cmd);
     Ok(cmd)
 }
 
 fn log_path(home: &Path) -> PathBuf {
-    paths::logs(home).join("agentsuited.log")
+    paths::logs(home).join("atomad.log")
 }
 
 /// Whether something answers `GET /health` at `addr` with 200 within about a second.
@@ -292,7 +292,7 @@ fn running(home: &Path) -> Option<String> {
 }
 
 /// Starts this home's daemon hidden and detached (it outlives the app), output appended to
-/// `logs/agentsuited.log`, and waits until it answers. Returns its address.
+/// `logs/atomad.log`, and waits until it answers. Returns its address.
 pub fn start() -> Result<String, Failure> {
     let home = paths::home();
     if let Some(addr) = running(&home) {
@@ -301,7 +301,7 @@ pub fn start() -> Result<String, Failure> {
     let bin = daemon_bin()?;
     let log = log_path(&home);
     let mut child = spawn_detached(&bin, &home, &log).map_err(|e| {
-        Failure::new(format!("cannot start {}: {e}", bin.display()), "reinstall AgentSuite, or allow agentsuited.exe in your antivirus")
+        Failure::new(format!("cannot start {}: {e}", bin.display()), "reinstall Atoma, or allow atomad.exe in your antivirus")
     })?;
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
@@ -312,14 +312,14 @@ pub fn start() -> Result<String, Failure> {
         if let Ok(Some(status)) = child.try_wait() {
             let why = tail_lines(&log, 2).join(" | ");
             return Err(Failure::new(
-                format!("agentsuited exited ({status}) without starting: {why}"),
+                format!("atomad exited ({status}) without starting: {why}"),
                 "read the Daemon log tab, fix what it names, then start again",
             ));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
     Err(Failure::new(
-        "agentsuited did not answer within 20 s",
+        "atomad did not answer within 20 s",
         "read the Daemon log tab: it may still be waiting for an import or sync to finish",
     ))
 }
@@ -328,7 +328,7 @@ fn spawn_detached(bin: &Path, home: &Path, log: &Path) -> std::io::Result<Child>
     std::fs::create_dir_all(paths::logs(home))?;
     let log = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
     let mut cmd = Command::new(bin);
-    cmd.env("AGENTSUITE_HOME", home).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    cmd.env("ATOMA_HOME", home).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -345,11 +345,11 @@ fn spawn_detached(bin: &Path, home: &Path, log: &Path) -> std::io::Result<Child>
     cmd.spawn()
 }
 
-/// `agentsuited stop`: asks the daemon to shut down and waits (up to 10 s) until it has.
+/// `atomad stop`: asks the daemon to shut down and waits (up to 10 s) until it has.
 pub fn stop() -> Result<String, Failure> {
     let out = cli(&["stop".to_owned()])?
         .output()
-        .map_err(|e| Failure::new(format!("cannot run agentsuited stop: {e}"), "reinstall AgentSuite"))?;
+        .map_err(|e| Failure::new(format!("cannot run atomad stop: {e}"), "reinstall Atoma"))?;
     match out.status.success() {
         true => Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned()),
         false => Err(Failure::from_cli(&String::from_utf8_lossy(&out.stderr))),
@@ -363,13 +363,13 @@ struct CliLine {
     line: String,
 }
 
-/// Runs `agentsuited <args>` hidden, emitting each output line as `suite://cli` (tagged with
+/// Runs `atomad <args>` hidden, emitting each output line as `suite://cli` (tagged with
 /// `id`), and returns its exit code.
 pub fn run_cli(app: &AppHandle, id: u32, args: &[String]) -> Result<i32, Failure> {
     let serves = args.first().is_none_or(|a| a.starts_with('-') && !matches!(a.as_str(), "-h" | "--help" | "-V" | "--version"));
     if serves {
         return Err(Failure::new(
-            "agentsuited without a command would run the daemon inside this terminal",
+            "atomad without a command would run the daemon inside this terminal",
             "use start (or the Start daemon button), which runs it in the background",
         ));
     }
@@ -377,10 +377,10 @@ pub fn run_cli(app: &AppHandle, id: u32, args: &[String]) -> Result<i32, Failure
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| Failure::new(format!("cannot run agentsuited: {e}"), "reinstall AgentSuite"))?;
+        .map_err(|e| Failure::new(format!("cannot run atomad: {e}"), "reinstall Atoma"))?;
     let out = child.stdout.take().map(|s| pump(app, id, "out", s));
     let err = child.stderr.take().map(|s| pump(app, id, "err", s));
-    let status = child.wait().map_err(|e| Failure::new(format!("agentsuited did not finish: {e}"), "run the command again"))?;
+    let status = child.wait().map_err(|e| Failure::new(format!("atomad did not finish: {e}"), "run the command again"))?;
     for pump in [out, err].into_iter().flatten() {
         let _ = pump.join();
     }
@@ -403,7 +403,7 @@ pub struct LogTail {
     lines: Vec<String>,
 }
 
-/// The tail of `logs/agentsuited.log`, readable while the daemon is down.
+/// The tail of `logs/atomad.log`, readable while the daemon is down.
 pub fn read_log(lines: usize) -> LogTail {
     let path = log_path(&paths::home());
     LogTail { lines: tail_lines(&path, lines.clamp(1, 2000)), path: path.display().to_string() }
@@ -474,8 +474,8 @@ mod tests {
         let guard = http_failure(401, "/api/status", "missing bearer token for /api/status\nfix: send the header");
         assert_eq!((guard.error.as_str(), guard.fix.as_deref()), ("missing bearer token for /api/status", Some("send the header")));
         let missing = http_failure(404, "/api/log?lines=5", "");
-        assert_eq!(missing.error, "this agentsuited has no /api/log (HTTP 404)");
-        assert!(missing.fix.unwrap().contains("update AgentSuite"));
+        assert_eq!(missing.error, "this atomad has no /api/log (HTTP 404)");
+        assert!(missing.fix.unwrap().contains("update Atoma"));
         assert_eq!(http_failure(500, "/api/x", "").error, "/api/x failed (HTTP 500)");
         assert_eq!(http_failure(409, "/api/sync", "plain").error, "plain");
         assert!(!http_failure(409, "/api/sync", "plain").offline);
@@ -492,23 +492,23 @@ mod tests {
 
     #[test]
     fn cli_errors_split_into_what_and_fix() {
-        let f = Failure::from_cli("agentsuited: the daemon is running\nfix: agentsuited stop\n");
-        assert_eq!((f.error.as_str(), f.fix.as_deref()), ("the daemon is running", Some("agentsuited stop")));
-        assert_eq!(f.to_string(), "the daemon is running\nfix: agentsuited stop");
+        let f = Failure::from_cli("atomad: the daemon is running\nfix: atomad stop\n");
+        assert_eq!((f.error.as_str(), f.fix.as_deref()), ("the daemon is running", Some("atomad stop")));
+        assert_eq!(f.to_string(), "the daemon is running\nfix: atomad stop");
         assert_eq!(Failure::from_cli("boom").fix, None);
     }
 
     #[test]
     fn daemon_lookup_prefers_the_app_folder_then_path() {
         let (app, path_a, path_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let exe = |dir: &Path| dir.join(format!("agentsuited{}", std::env::consts::EXE_SUFFIX));
+        let exe = |dir: &Path| dir.join(format!("atomad{}", std::env::consts::EXE_SUFFIX));
         let path = std::env::join_paths([path_a.path(), path_b.path()]).unwrap();
-        assert_eq!(find_in("agentsuited", Some(app.path()), Some(&path)), None);
+        assert_eq!(find_in("atomad", Some(app.path()), Some(&path)), None);
         std::fs::write(exe(path_b.path()), "").unwrap();
-        assert_eq!(find_in("agentsuited", Some(app.path()), Some(&path)), Some(exe(path_b.path())));
+        assert_eq!(find_in("atomad", Some(app.path()), Some(&path)), Some(exe(path_b.path())));
         std::fs::write(exe(app.path()), "").unwrap();
-        assert_eq!(find_in("agentsuited", Some(app.path()), Some(&path)), Some(exe(app.path())));
-        assert_eq!(find_in("agentsuited", None, None), None);
+        assert_eq!(find_in("atomad", Some(app.path()), Some(&path)), Some(exe(app.path())));
+        assert_eq!(find_in("atomad", None, None), None);
     }
 
     #[test]

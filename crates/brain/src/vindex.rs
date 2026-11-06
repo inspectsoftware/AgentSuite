@@ -9,8 +9,8 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use agentsuite_core::Result;
-use agentsuite_store::{db_err, rusqlite};
+use atoma_core::Result;
+use atoma_store::{db_err, rusqlite};
 use rusqlite::Connection;
 
 use crate::util;
@@ -182,7 +182,7 @@ fn build(c: &Connection, table: &str) -> Result<Codes> {
         v.extend(blob.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)));
         idx.put(id, &v);
     };
-    let fast = agentsuite_store::vec_chunks(c, "main", table, |id, blob| {
+    let fast = atoma_store::vec_chunks(c, "main", table, |id, blob| {
         put(&mut idx, id, blob);
         Ok(())
     })
@@ -215,7 +215,7 @@ fn quantize(v: &[f32]) -> (Vec<i8>, f32) {
 mod tests {
     use super::*;
     use crate::hash_embed;
-    use agentsuite_store::{Store, vec_blob};
+    use atoma_store::{Store, vec_blob};
 
     #[test]
     fn matches_exact_cosine_and_tracks_changes() {

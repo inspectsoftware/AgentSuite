@@ -1,16 +1,54 @@
 # Changelog
 
-Changes to AgentSuite's public interfaces (MCP tools, the REST API, later the SDKs), newest
+Changes to Atoma's public interfaces (MCP tools, the REST API, later the SDKs), newest
 first. Versions follow semantic versioning: a breaking REST change goes to `/v2`, and `/v1` stays
 supported for at least two minor releases after it. `docs/openapi.json` changes only together
 with an entry here for the version it describes (`crates/api/tests/openapi.rs` checks).
 
 ## 0.1.0 (unreleased)
 
+### Phase 5: connectors and remote mode
+
+- MCP tool `connector({name, action, …})` and REST routes `GET /v1/connectors` (the
+  connectors, the scopes the caller holds, whether each is ready on this computer) and
+  `POST /v1/connectors/{name}`. Connectors: `calendar` (`events`: ICS files and https/webcal
+  feeds from `[connectors] calendars`, recurring events expanded), `browser` (`bookmarks`,
+  `history`: Chrome, Edge, Brave, Chromium, Vivaldi and Firefox profiles, read-only from copies),
+  `clipboard` (`read`, `write`; text), `terminal` (`run`: PowerShell or `sh -c`) and `git`
+  (`repos`, `status`, `log`, `diff`, `show`: the repos in `[connectors] git_repos`, read-only).
+  Each needs the scope `connector:<name>`, filed as a scope approval on first use (and listed in
+  `GET /api/agents` `scopes_available`). Every terminal command needs a `terminal` approval of
+  that command and folder, which lets it run once: approvals gain `used_at` (migration 7).
+  Replies carry what the connector read in `data`, wrapped as untrusted data, one JSON object
+  per line for lists. `connector` is not a write: it neither counts toward the write limit nor
+  stops the "nothing saved yet" nudge. `config.toml` gains `[connectors]` (`calendars`,
+  `git_repos`, `browser_profiles`, `terminal_timeout_secs`). Owner route for the app:
+  `GET /api/connectors`.
+- Remote mode: `config.toml` `[remote]` (`enabled`, `bind`, `cert`, `key`, `hostnames`; off by
+  default). When on, a second listener serves `/mcp`, `/v1`, `/health` (service and version
+  only) and the API docs over TLS, to agent tokens and API keys only: `daemon.token` is
+  refused there (403), `/api` and `/shutdown` are not served, any `Origin` is refused, and
+  `Host` must be one of the certificate's names. Without `cert`/`key` a self-signed certificate
+  is made once in `<home>/tls/` for this computer's name, `localhost` and its addresses (again
+  when the names change). `GET /api/status` gains `remote` (`addr`, `names`, `fingerprint`,
+  `cert_file`, `urls`, or `error`).
+- From using it as an agent (docs/AGENT_FEEDBACK.md): an agent's first terminal command files
+  one `terminal` approval that also grants `connector:terminal` (`details.grants`), not a scope
+  request and then a command request; connector `data` holds one plain line per item instead
+  of escaped JSON; `git status` takes `limit` (default 20); git `diff` and `show` take `offset`
+  and answer `next_offset`, `patch_chars` and a `note` with the call that reads on (the stat
+  comes with the first page only); a scope request's reason names the connector and action.
+  `POST /api/approvals/{id}/approve|deny` decide without a note on an empty body of any
+  Content-Type.
+- CLI: `--ca FILE` (`ATOMA_CA`) trusts a PEM certificate (remote access's `tls/cert.pem`); a
+  refused certificate's fix names it.
+- `docs/openapi.json` (38 operations), `docs/TOOLS.md` and the SDKs' generated layer
+  regenerated.
+
 ### Phase 4: integration
 
 - `docs/openapi.json` (36 operations), `docs/TOOLS.md` and the SDKs' generated layer
-  (`sdks/typescript/src/generated.ts`, `sdks/python/agentsuite/_generated.py`) regenerated from
+  (`sdks/typescript/src/generated.ts`, `sdks/python/atoma/_generated.py`) regenerated from
   the combined Phase 4 surface below; nothing changed beyond those entries.
   `plugins/examples/install.mjs` now waits for the build and names the approval to grant.
 - `plugins_list` takes `wait_secs` (with `name`, 0-20, default 0): it waits while that plugin's
@@ -18,7 +56,7 @@ with an entry here for the version it describes (`crates/api/tests/openapi.rs` c
   with the same arguments also waits for that build (`unchanged: true`); a different source while
   a version builds is a Conflict naming that version. A version that reaches `pending` withdraws
   the approvals of older pending versions: they read `expired` with the note "… is superseded by
-  vN (aM)", recorded as `approval.decided` by `agentsuite`. A Rust source the check refuses gets
+  vN (aM)", recorded as `approval.decided` by `atoma`. A Rust source the check refuses gets
   a Rust fix line.
 - `POST /v1/call/{tool}` documents both replies, `application/json` and `text/markdown`
   (`suite_help`, `plugin_<name>`); the SDKs type `call()`/`postCallByTool` as
@@ -32,7 +70,7 @@ with an entry here for the version it describes (`crates/api/tests/openapi.rs` c
 - Webhooks get the events of the sessions the daemon closes as it starts and as it stops (the
   latter are sent on the next start). Job ids continue past imported ones.
 - SDKs: a session the SDK opened itself is reopened once when the daemon forgot it; text
-  replies are strings; an unreachable daemon is `AgentSuiteError` code `unreachable`; leaving
+  replies are strings; an unreachable daemon is `AtomaError` code `unreachable`; leaving
   `events()` closes the connection. CLI: `env exec`/`env job` exit with the command's exit code
   (1 for failed, timeout or lost jobs), `--` ends the flags, `--takeover` is a switch, and
   `events` opens no session.
@@ -51,7 +89,7 @@ with an entry here for the version it describes (`crates/api/tests/openapi.rs` c
 
 - MCP tools `plugins_create` and `plugins_list` and REST routes `POST /v1/plugins`,
   `GET /v1/plugins?name=`. A plugin is one Rust, Python or JavaScript file implementing
-  `wit/agentsuite-plugin.wit` (`describe()`, `call(input)`), built into a WebAssembly component
+  `wit/atoma-plugin.wit` (`describe()`, `call(input)`), built into a WebAssembly component
   (in Docker/Podman when an engine answers, else with local toolchains), checked, and kept
   `pending` behind a `plugin` approval that shows its source, manifest and capabilities. Once the
   human approves it, the tool `plugin_<name>` appears without a restart (MCP clients get
@@ -68,7 +106,7 @@ with an entry here for the version it describes (`crates/api/tests/openapi.rs` c
   or without an engine a venv (uv, else `python -m venv`) that isolates nothing; the briefing's
   third line and `env_list` say which. Jobs are `j5` ids (`brain_get` reads them too): exit
   code, 4 KB of output (head and tail, untrusted), the full log in the workspace at
-  `.agentsuite/logs/j5.log`. `network: true` files an `env_network` approval (none for an agent
+  `.atoma/logs/j5.log`. `network: true` files an `env_network` approval (none for an agent
   holding `env:network`), `secrets` an `env_secrets` one; secret values come from the OS
   keychain and are redacted from output, logs and replies. New timeline event `env.created`;
   `/v1/events` streams `job.ended` (`item` the job, no output). Owner routes for the app:
@@ -81,16 +119,16 @@ with an entry here for the version it describes (`crates/api/tests/openapi.rs` c
 - Webhooks, per API key: `POST /v1/webhooks {url, events, project?}` (the reply's `secret`,
   `whsec_…`, is shown once), `GET /v1/webhooks`, `DELETE /v1/webhooks/{id}`,
   `GET /v1/webhooks/{id}/deliveries`. Every matching event is POSTed as the JSON
-  `GET /v1/events` streams plus `hook`, signed `X-AgentSuite-Signature: sha256=<hex HMAC-SHA256
-  of the body>`, with `X-AgentSuite-Event`, `X-AgentSuite-Delivery` (`d17`, the same on every
-  retry) and `X-AgentSuite-Hook`. Non-2xx answers are retried after 1, 3, 9, 27, 81 and 243
+  `GET /v1/events` streams plus `hook`, signed `X-Atoma-Signature: sha256=<hex HMAC-SHA256
+  of the body>`, with `X-Atoma-Event`, `X-Atoma-Delivery` (`d17`, the same on every
+  retry) and `X-Atoma-Hook`. Non-2xx answers are retried after 1, 3, 9, 27, 81 and 243
   minutes and 6 hours (8 tries). Agent tokens cannot register hooks; a revoked key's hooks stop.
   The tool behind the routes, `webhooks`, is not in MCP's tool list. Owner routes for the app:
   `GET /api/webhooks`, `DELETE /api/webhooks/{id}`, `GET /api/webhooks/{id}/deliveries`.
 - Response examples in `docs/openapi.json` are per route for tools with several routes.
-- SDKs: `@agentsuite/sdk` (TypeScript, `sdks/typescript`) and `agentsuite` (Python, sync and
+- SDKs: `@atoma/sdk` (TypeScript, `sdks/typescript`) and `atoma` (Python, sync and
   async, `sdks/python`), their typed layer generated from `docs/openapi.json` by
-  `scripts/gen-sdks.mjs`. CLI: `agentsuite` (`crates/cli`).
+  `scripts/gen-sdks.mjs`. CLI: `atoma` (`crates/cli`).
 
 ### Phase 3: the viewer's daemon side
 
@@ -133,11 +171,11 @@ with an entry here for the version it describes (`crates/api/tests/openapi.rs` c
   `GET`/`PATCH /v1/tasks/{id}`, `POST`/`DELETE /v1/tasks/{id}/claim`, `POST /v1/notes`,
   `GET /v1/help[/{tool}]`, and `POST /v1/call/{tool}` for any tool by name.
 - Sessions: `POST /v1/sessions` returns `{session, briefing}`; requests name it in the
-  `AgentSuite-Session` header; `POST /v1/sessions/{id}/end` saves learned, decided and next,
+  `Atoma-Session` header; `POST /v1/sessions/{id}/end` saves learned, decided and next,
   and closes the tasks in `done`.
   Agent tokens and API keys without the header get an implicit session per credential.
 - Errors are RFC 9457 problem details (`application/problem+json`, `type`
-  `urn:agentsuite:problem:<code>`) whose `fix` is the REST request that fixes them. A fix taken
+  `urn:atoma:problem:<code>`) whose `fix` is the REST request that fixes them. A fix taken
   from a route's example names the request's own resource, and a write's values are `<name>`
   placeholders. A method a path does not take is a 405, a body over its limit a 413 (10 MB for
   files, 2 MB for JSON).
@@ -166,7 +204,7 @@ with an entry here for the version it describes (`crates/api/tests/openapi.rs` c
   stored text stays, read in the same write). Tags drop a leading `#` (`#Ops` is `ops`).
 - The briefing shows Open tasks (replacing "Left for you") and an Inbox: files changed on disk,
   downloads, edited notes and the human's approval decisions.
-- `agentsuited export` and `sync` carry the task board (`brain/tasks.jsonl`, its history in
+- `atomad export` and `sync` carry the task board (`brain/tasks.jsonl`, its history in
   `memory_versions`) and the workspace files (export format 2: `brain/workspaces.jsonl` and
   `brain/workspaces/`, files up to 10 MB; bigger ones are named in the manifest's `skipped`).
   `import` makes the workspaces match the export, keeping what a replaced or removed file held
@@ -180,4 +218,4 @@ with an entry here for the version it describes (`crates/api/tests/openapi.rs` c
 
 - MCP tools `session_start`, `session_end`, `brain_search`, `brain_get`, `brain_remember`,
   `brain_link`, `brain_forget`, `timeline_query`, `session_note`, `suite_help`; resources and
-  prompts; Streamable HTTP on `127.0.0.1:7878/mcp` and the `agentsuite-mcp` stdio shim.
+  prompts; Streamable HTTP on `127.0.0.1:7878/mcp` and the `atoma-mcp` stdio shim.

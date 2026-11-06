@@ -2,9 +2,9 @@
 
 use std::time::Duration;
 
-use agentsuite_brain::{Brain, Config};
-use agentsuite_mcp_server::AgentSuiteServer;
-use agentsuite_store::db_err;
+use atoma_brain::{Brain, Config};
+use atoma_mcp_server::AtomaServer;
+use atoma_store::db_err;
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, GetPromptRequestParams, Implementation,
     ReadResourceRequestParams, ResourceContents,
@@ -24,7 +24,7 @@ async fn connect() -> (TempDir, Brain, Client, JoinHandle<()>) {
     let server = tokio::spawn({
         let brain = brain.clone();
         async move {
-            let running = AgentSuiteServer::new(brain).serve(server_io).await.unwrap();
+            let running = AtomaServer::new(brain).serve(server_io).await.unwrap();
             running.waiting().await.unwrap();
         }
     });
@@ -68,7 +68,7 @@ async fn lists_tools_resources_and_prompts() {
     let (_dir, brain, client, task) = connect().await;
     let info = client.peer_info().unwrap();
     let server = info.server_info.as_ref().unwrap();
-    assert_eq!((server.name.as_str(), server.title.as_deref()), ("agentsuite", Some("AgentSuite")));
+    assert_eq!((server.name.as_str(), server.title.as_deref()), ("atoma", Some("Atoma")));
     assert_eq!(info.protocol_version.as_str(), "2025-11-25");
     assert!(info.instructions.as_deref().unwrap().contains("session_start"));
     assert!(info.capabilities.tools.as_ref().unwrap().list_changed == Some(true));
@@ -99,6 +99,7 @@ async fn lists_tools_resources_and_prompts() {
             "env_create",
             "env_exec",
             "env_list",
+            "connector",
             "suite_help"
         ]
     );
@@ -119,11 +120,11 @@ async fn lists_tools_resources_and_prompts() {
     assert_eq!(prompts.len(), 3);
     assert!(prompts[0].arguments.as_ref().unwrap()[0].required == Some(true));
 
-    let briefing = client.read_resource(ReadResourceRequestParams::new("agentsuite://briefing")).await.unwrap();
+    let briefing = client.read_resource(ReadResourceRequestParams::new("atoma://briefing")).await.unwrap();
     let ResourceContents::TextResourceContents { text, mime_type, .. } = &briefing.contents[0] else { panic!() };
-    assert!(text.contains("# AgentSuite briefing"));
+    assert!(text.contains("# Atoma briefing"));
     assert_eq!(mime_type.as_deref(), Some("text/markdown"));
-    let missing = client.read_resource(ReadResourceRequestParams::new("agentsuite://nope")).await.unwrap_err();
+    let missing = client.read_resource(ReadResourceRequestParams::new("atoma://nope")).await.unwrap_err();
     assert!(missing.to_string().contains("fix:"), "{missing}");
     let handoff = client.get_prompt(GetPromptRequestParams::new("handoff")).await.unwrap();
     assert!(!handoff.messages.is_empty());
@@ -140,7 +141,7 @@ async fn session_remember_search_and_teaching_errors() {
 
     let start = call(&client, "session_start", json!({"agent_name": "claude-code", "model": "test"})).await;
     assert_eq!(start.is_error, Some(false));
-    assert!(text(&start).contains("# AgentSuite briefing"));
+    assert!(text(&start).contains("# Atoma briefing"));
     assert_eq!(session_row(&brain).0.as_deref(), Some("test-client/1.2.3"));
 
     let saved = call(&client, "brain_remember", json!({"text": "The deploy script lives in ops/deploy.sh"})).await;
@@ -196,7 +197,7 @@ async fn a_loaded_plugin_tells_connected_clients_their_tool_list_changed() {
     let brain = Brain::open(dir.path(), Config { embedding_model: "hash".into(), ..Config::default() }).unwrap();
     let (server_io, client_io) = tokio::io::duplex(1 << 16);
     let b = brain.clone();
-    let server = tokio::spawn(async move { AgentSuiteServer::new(b).serve(server_io).await.unwrap().waiting().await.unwrap() });
+    let server = tokio::spawn(async move { AtomaServer::new(b).serve(server_io).await.unwrap().waiting().await.unwrap() });
     let changed = std::sync::Arc::new(tokio::sync::Notify::new());
     let info = ClientConfig::new(ClientCapabilities::default(), Implementation::new("test-client", "1"));
     let client = Watcher(changed.clone(), info).serve(client_io).await.unwrap();

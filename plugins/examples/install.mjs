@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-// Installs an example plugin through the AgentSuite REST API: reads its plugin.json and source,
+// Installs an example plugin through the Atoma REST API: reads its plugin.json and source,
 // POSTs /v1/plugins, and prints what to do next (the human approves it in the app). One command:
 //
 //   node plugins/examples/install.mjs word-count
 //   node plugins/examples/install.mjs            # every example
 //
-//   AGENTSUITE_URL    default: http://<daemon.addr> of the data folder, else http://127.0.0.1:7878
-//   AGENTSUITE_TOKEN  default: that folder's daemon.token; an API key with plugins:create works too
+//   ATOMA_URL    default: http://<daemon.addr> of the data folder, else http://127.0.0.1:7878
+//   ATOMA_TOKEN  default: that folder's daemon.token; an API key with plugins:create works too
 //
-// It only creates the plugin; approval is the human's, in the AgentSuite app (Approvals).
+// It only creates the plugin; approval is the human's, in the Atoma app (Approvals).
 
 import { readFileSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -18,28 +18,28 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 
 function dataHome() {
-  if (process.env.AGENTSUITE_HOME) return process.env.AGENTSUITE_HOME;
-  if (process.platform === 'win32' && process.env.APPDATA) return join(process.env.APPDATA, 'AgentSuite');
-  return join(homedir(), '.agentsuite');
+  if (process.env.ATOMA_HOME) return process.env.ATOMA_HOME;
+  if (process.platform === 'win32' && process.env.APPDATA) return join(process.env.APPDATA, 'Atoma');
+  return join(homedir(), '.atoma');
 }
 
 function base() {
-  if (process.env.AGENTSUITE_URL) return process.env.AGENTSUITE_URL.replace(/\/$/, '');
+  if (process.env.ATOMA_URL) return process.env.ATOMA_URL.replace(/\/$/, '');
   const addr = join(dataHome(), 'daemon.addr');
   return existsSync(addr) ? `http://${readFileSync(addr, 'utf8').trim()}` : 'http://127.0.0.1:7878';
 }
 
 function token() {
-  if (process.env.AGENTSUITE_TOKEN) return process.env.AGENTSUITE_TOKEN;
+  if (process.env.ATOMA_TOKEN) return process.env.ATOMA_TOKEN;
   const f = join(dataHome(), 'daemon.token');
   if (existsSync(f)) return readFileSync(f, 'utf8').trim();
-  throw new Error(`no token: set AGENTSUITE_TOKEN, or run where ${f} exists`);
+  throw new Error(`no token: set ATOMA_TOKEN, or run where ${f} exists`);
 }
 
 /** One JSON request; a non-2xx answer throws its problem detail and fix. */
 async function call(url, auth, session, method, path, body) {
   const headers = { authorization: `Bearer ${auth}` };
-  if (session) headers['AgentSuite-Session'] = session;
+  if (session) headers['Atoma-Session'] = session;
   if (body) headers['content-type'] = 'application/json';
   const res = await fetch(`${url}${path}`, { method, headers, body: body && JSON.stringify(body) });
   const text = await res.text();
@@ -68,7 +68,7 @@ async function install(api, dir) {
   const state = out.state;
   const line =
     state === 'pending'
-      ? `approve ${out.approval} in the AgentSuite app (Approvals); then call ${out.tool}`
+      ? `approve ${out.approval} in the Atoma app (Approvals); then call ${out.tool}`
       : state === 'active'
         ? `active: call ${out.tool}`
         : `state ${state}${out.errors ? `: ${JSON.stringify(out.errors)}` : ''}`;
@@ -80,7 +80,7 @@ const dirs = process.argv.slice(2);
 const which = dirs.length ? dirs : ['word-count', 'summarize-folder', 'rss-digest'];
 const url = base();
 const auth = token();
-console.log(`AgentSuite at ${url}`);
+console.log(`Atoma at ${url}`);
 const agent = 'plugin-installer';
 let failed = 0;
 try {

@@ -27,7 +27,7 @@ or PATH. The source is [`plugin.js`](plugin.js).
 
 ## Test
 
-`cargo test -p agentsuite-plugins --test examples rss_digest_js` installs it, digests the sample
+`cargo test -p atoma-plugins --test examples rss_digest_js` installs it, digests the sample
 feed in [`plugin.json`](plugin.json), checks a saved memory is stored untrusted as the agent, and
 checks a host off the allowlist is refused. A second test fetches a real feed when the network is
 reachable (and skips, saying so, when it is not).

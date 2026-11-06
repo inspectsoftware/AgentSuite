@@ -1,13 +1,13 @@
 [package]
-name = "agentsuite-watcher"
-description = "File watcher, inbox batching and the Markdown mirror (notes/) for AgentSuite"
+name = "atoma-watcher"
+description = "File watcher, inbox batching and the Markdown mirror (notes/) for Atoma"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-agentsuite-brain.workspace = true
-agentsuite-core.workspace = true
+atoma-brain.workspace = true
+atoma-core.workspace = true
 notify.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -18,4 +18,4 @@ tokio = { version = "1.54", default-features = false, features = ["sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
-agentsuite-store.workspace = true
+atoma-store.workspace = true

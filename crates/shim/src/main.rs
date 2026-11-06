@@ -1,7 +1,7 @@
-//! `agentsuite-mcp`: line-delimited JSON-RPC on stdin/stdout ⇄ the daemon's Streamable HTTP `/mcp`.
+//! `atoma-mcp`: line-delimited JSON-RPC on stdin/stdout ⇄ the daemon's Streamable HTTP `/mcp`.
 //!
 //! A raw JSON-RPC proxy (no MCP library), so MCP methods it has never heard of pass through
-//! untouched. Starts `agentsuited` when nothing answers. stdout carries only JSON-RPC lines;
+//! untouched. Starts `atomad` when nothing answers. stdout carries only JSON-RPC lines;
 //! diagnostics go to stderr.
 
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use agentsuite_core::{Error, paths, truncate};
+use atoma_core::{Error, paths, truncate};
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::{Client, Method, RequestBuilder, Response, StatusCode, Url};
 use serde_json::{Value, json};
@@ -23,21 +23,21 @@ const DEFAULT_BIND: &str = "127.0.0.1:7878";
 const SESSION: &str = "mcp-session-id";
 const PROTOCOL: &str = "mcp-protocol-version";
 const USAGE: &str = "\
-agentsuite-mcp: stdio bridge from an MCP client to the AgentSuite daemon (agentsuited),
+atoma-mcp: stdio bridge from an MCP client to the Atoma daemon (atomad),
 which it starts if nothing answers.
 
-usage: agentsuite-mcp [--url URL] [--token TOKEN]
+usage: atoma-mcp [--url URL] [--token TOKEN]
   --url URL      daemon endpoint, e.g. http://127.0.0.1:7878/mcp
                  (default: <home>/daemon.addr, else config.toml [server] bind)
-  --token TOKEN  bearer token (default: $AGENTSUITE_TOKEN, else <home>/daemon.token)
+  --token TOKEN  bearer token (default: $ATOMA_TOKEN, else <home>/daemon.token)
   -h, --help     this text
   -V, --version  version
-env: AGENTSUITE_HOME (data dir), AGENTSUITE_TOKEN, AGENTSUITE_DAEMON_BIN (daemon to start)
+env: ATOMA_HOME (data dir), ATOMA_TOKEN, ATOMA_DAEMON_BIN (daemon to start)
 ";
 
 macro_rules! diag {
     ($($arg:tt)*) => {
-        eprintln!("agentsuite-mcp: {}", format!($($arg)*).replace('\n', " | "))
+        eprintln!("atoma-mcp: {}", format!($($arg)*).replace('\n', " | "))
     };
 }
 
@@ -47,7 +47,7 @@ async fn main() -> ExitCode {
         Ok(Some(args)) => args,
         Ok(None) => return ExitCode::SUCCESS,
         Err(e) => {
-            diag!("{e} (see agentsuite-mcp --help)");
+            diag!("{e} (see atoma-mcp --help)");
             return ExitCode::from(2);
         }
     };
@@ -59,7 +59,7 @@ async fn main() -> ExitCode {
         }
     };
     let token_arg = token_arg
-        .or_else(|| std::env::var("AGENTSUITE_TOKEN").ok())
+        .or_else(|| std::env::var("ATOMA_TOKEN").ok())
         .map(|t| t.trim().to_owned())
         .filter(|t| !t.is_empty());
     let (out, lines_out) = unbounded_channel();
@@ -128,7 +128,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
                 return Ok(None);
             }
             "-V" | "--version" => {
-                println!("agentsuite-mcp {}", env!("CARGO_PKG_VERSION"));
+                println!("atoma-mcp {}", env!("CARGO_PKG_VERSION"));
                 return Ok(None);
             }
             "--url" => {
@@ -147,7 +147,7 @@ struct Shim {
     http: Client,
     home: PathBuf,
     url_arg: Option<String>,
-    /// `--token` or `AGENTSUITE_TOKEN`; without it the token file is re-read per request,
+    /// `--token` or `ATOMA_TOKEN`; without it the token file is re-read per request,
     /// because the daemon creates it on first start.
     token_arg: Option<String>,
     session: Mutex<Option<String>>,
@@ -160,7 +160,7 @@ struct Shim {
     initialized: AtomicBool,
     /// The daemon lost the session (stopped or restarted). Until the next `initialize` the shim
     /// answers requests itself: a daemon it started would not know the session either, and
-    /// would only block `agentsuited import`/`sync`.
+    /// would only block `atomad import`/`sync`.
     ended: AtomicBool,
     stream: Mutex<Option<JoinHandle<()>>>,
     out: UnboundedSender<String>,
@@ -178,7 +178,7 @@ impl Shim {
     }
 
     fn log_path(&self) -> PathBuf {
-        paths::logs(&self.home).join("agentsuited.log")
+        paths::logs(&self.home).join("atomad.log")
     }
 
     fn request(&self, method: Method, accept: &str, init: bool) -> RequestBuilder {
@@ -234,7 +234,7 @@ impl Shim {
         }
         if !self.relay(resp, id, init).await {
             let fix = format!("retry; if it keeps failing see {}", self.log_path().display());
-            self.fail(&msg, &teach("agentsuited closed the response before answering", fix));
+            self.fail(&msg, &teach("atomad closed the response before answering", fix));
         }
     }
 
@@ -268,13 +268,13 @@ impl Shim {
         };
         resp.map_err(|e| {
             teach(
-                format!("cannot reach AgentSuite at {}: {}", self.url(), chain(&e)),
-                "start the daemon: agentsuited",
+                format!("cannot reach Atoma at {}: {}", self.url(), chain(&e)),
+                "start the daemon: atomad",
             )
         })
     }
 
-    /// Makes sure `/health` answers, starting agentsuited if it does not.
+    /// Makes sure `/health` answers, starting atomad if it does not.
     async fn ensure_daemon(&self) -> Result<(), String> {
         let mut failed = self.start.lock().await;
         // Generous: a slow but running daemon must not get a second one started next to it.
@@ -292,7 +292,7 @@ impl Shim {
         result
     }
 
-    /// Whether this home's daemon (or `--url`) answers HTTP. A server that is not AgentSuite is
+    /// Whether this home's daemon (or `--url`) answers HTTP. A server that is not Atoma is
     /// reported by the POST's own status; starting a daemon on a taken port would not help.
     async fn healthy(&self, wait: Duration) -> bool {
         if !self.trusted() {
@@ -310,7 +310,7 @@ impl Shim {
         let bind = self.url_arg.as_deref().and_then(bind_of);
         let mut child = spawn_daemon(&bin, &self.home, &log, bind).map_err(|e| {
             let what = format!("cannot start {}: {e}", bin.display());
-            teach(what, "run agentsuited in a terminal to see why")
+            teach(what, "run atomad in a terminal to see why")
         })?;
         diag!("started {} (log: {})", bin.display(), log.display());
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -324,16 +324,16 @@ impl Shim {
             if let Ok(Some(status)) = child.try_wait()
                 && !self.healthy(Duration::from_secs(1)).await
             {
-                let what = format!("agentsuited exited at start ({status}); see {}", log.display());
-                return Err(teach(what, "run agentsuited in a terminal to see the error"));
+                let what = format!("atomad exited at start ({status}); see {}", log.display());
+                return Err(teach(what, "run atomad in a terminal to see the error"));
             }
         }
         let what = format!(
-            "started agentsuited but {} did not answer /health within 10 s; see {}",
+            "started atomad but {} did not answer /health within 10 s; see {}",
             self.url(),
             log.display()
         );
-        Err(teach(what, "run agentsuited in a terminal to see why"))
+        Err(teach(what, "run atomad in a terminal to see why"))
     }
 
     /// Writes each payload of a JSON or SSE body as one stdout line as soon as it arrives.
@@ -398,25 +398,25 @@ impl Shim {
         }
         match status.as_u16() {
             401 => teach(
-                "AgentSuite rejected the bearer token (401)",
+                "Atoma rejected the bearer token (401)",
                 format!(
-                    "the token is in {}; drop or correct --token/AGENTSUITE_TOKEN, then restart this MCP client",
+                    "the token is in {}; drop or correct --token/ATOMA_TOKEN, then restart this MCP client",
                     paths::token(&self.home).display()
                 ),
             ),
             403 => teach(
-                format!("AgentSuite refused the request (403): {body}"),
-                format!("use the loopback address: agentsuite-mcp --url http://{DEFAULT_BIND}/mcp"),
+                format!("Atoma refused the request (403): {body}"),
+                format!("use the loopback address: atoma-mcp --url http://{DEFAULT_BIND}/mcp"),
             ),
             404 => teach(
-                format!("{} is not an AgentSuite /mcp endpoint (404)", self.url()),
-                format!("agentsuite-mcp --url http://{DEFAULT_BIND}/mcp"),
+                format!("{} is not an Atoma /mcp endpoint (404)", self.url()),
+                format!("atoma-mcp --url http://{DEFAULT_BIND}/mcp"),
             ),
             500.. => teach(
-                format!("agentsuited failed ({status}): {body}"),
+                format!("atomad failed ({status}): {body}"),
                 format!("retry; if it keeps failing see {}", self.log_path().display()),
             ),
-            _ => format!("AgentSuite answered {status}: {body}"),
+            _ => format!("Atoma answered {status}: {body}"),
         }
     }
 
@@ -531,7 +531,7 @@ fn config_bind(home: &Path) -> String {
     }
 }
 
-/// `--token`/`AGENTSUITE_TOKEN`, else the trimmed token file.
+/// `--token`/`ATOMA_TOKEN`, else the trimmed token file.
 fn resolve_token(arg: Option<&str>, home: &Path) -> Option<String> {
     if let Some(token) = arg {
         return Some(token.to_owned());
@@ -546,17 +546,17 @@ fn bind_of(url: &str) -> Option<String> {
     Some(format!("{}:{}", url.host_str()?, url.port_or_known_default()?))
 }
 
-/// `AGENTSUITE_DAEMON_BIN`, else `agentsuited` next to this exe, else on `PATH`.
+/// `ATOMA_DAEMON_BIN`, else `atomad` next to this exe, else on `PATH`.
 fn daemon_bin() -> Result<PathBuf, String> {
-    let name = format!("agentsuited{}", std::env::consts::EXE_SUFFIX);
-    if let Some(bin) = std::env::var_os("AGENTSUITE_DAEMON_BIN").filter(|b| !b.is_empty()) {
+    let name = format!("atomad{}", std::env::consts::EXE_SUFFIX);
+    if let Some(bin) = std::env::var_os("ATOMA_DAEMON_BIN").filter(|b| !b.is_empty()) {
         let bin = PathBuf::from(bin);
         return if bin.is_file() {
             Ok(bin)
         } else {
             Err(teach(
-                format!("AgentSuite is not running and AGENTSUITE_DAEMON_BIN={} does not exist", bin.display()),
-                format!("point AGENTSUITE_DAEMON_BIN at {name} or unset it, then restart this MCP client"),
+                format!("Atoma is not running and ATOMA_DAEMON_BIN={} does not exist", bin.display()),
+                format!("point ATOMA_DAEMON_BIN at {name} or unset it, then restart this MCP client"),
             ))
         };
     }
@@ -565,8 +565,8 @@ fn daemon_bin() -> Result<PathBuf, String> {
     let on_path = std::env::split_paths(&path).map(|dir| dir.join(&name));
     beside.into_iter().chain(on_path).find(|p| p.is_file()).ok_or_else(|| {
         teach(
-            "AgentSuite is not running and agentsuited was not found next to agentsuite-mcp or on PATH",
-            "install it (cargo install --path crates/daemon) or start agentsuited, then restart this MCP client",
+            "Atoma is not running and atomad was not found next to atoma-mcp or on PATH",
+            "install it (cargo install --path crates/daemon) or start atomad, then restart this MCP client",
         )
     })
 }
@@ -576,7 +576,7 @@ fn spawn_daemon(bin: &Path, home: &Path, log: &Path, bind: Option<String>) -> st
     std::fs::create_dir_all(paths::logs(home))?;
     let log = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
     let mut cmd = std::process::Command::new(bin);
-    cmd.env("AGENTSUITE_HOME", home).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    cmd.env("ATOMA_HOME", home).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
     if let Some(bind) = bind {
         cmd.arg("--bind").arg(bind);
     }
@@ -639,12 +639,12 @@ fn error_reply(msg: &Value, text: &str) -> Option<String> {
 /// new one, and a client restarted mid-import would start the daemon too early.
 fn session_ended() -> String {
     teach(
-        "the MCP session ended: agentsuited was stopped or restarted (agentsuited stop, import and sync stop it)",
-        "restart this MCP client once any import or sync has finished; it starts agentsuited again",
+        "the MCP session ended: atomad was stopped or restarted (atomad stop, import and sync stop it)",
+        "restart this MCP client once any import or sync has finished; it starts atomad again",
     )
 }
 
-/// "<what went wrong>\nfix: <exact fix>", the format of every AgentSuite error.
+/// "<what went wrong>\nfix: <exact fix>", the format of every Atoma error.
 fn teach(what: impl Into<String>, fix: impl Into<String>) -> String {
     Error::internal(what).fix(fix).to_string()
 }

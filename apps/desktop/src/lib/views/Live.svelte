@@ -30,7 +30,7 @@
 	async function stop() {
 		const a = await suite.confirm({
 			title: 'Stop the daemon?',
-			body: 'Connected agents lose their AgentSuite session until their apps restart. The brain is kept.',
+			body: 'Connected agents lose their Atoma session until their apps restart. The brain is kept.',
 			confirm: 'Stop daemon',
 			danger: true
 		});

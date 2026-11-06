@@ -119,7 +119,7 @@
 	}
 
 	async function remove(e: Env) {
-		const what = e.runtime === 'venv' || e.runtime === 'uv' ? `Its venv folder${e.size ? ` (${bytes(e.size)})` : ''} is deleted.` : 'The image AgentSuite built for it is removed (a base image it only pulled stays).';
+		const what = e.runtime === 'venv' || e.runtime === 'uv' ? `Its venv folder${e.size ? ` (${bytes(e.size)})` : ''} is deleted.` : 'The image Atoma built for it is removed (a base image it only pulled stays).';
 		const a = await suite.confirm({
 			title: `Delete env ${e.name}?`,
 			body: `${what} Its jobs and their logs stay. Agents that use it get "no environment '${e.name}'" and can create it again.`,

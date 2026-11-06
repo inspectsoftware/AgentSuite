@@ -1,8 +1,8 @@
-# AgentSuite — Master Build Prompt
+# Atoma — Master Build Prompt
 
 ## How to use this prompt
 
-Save this file as `AGENTSUITE.md` in an empty folder and tell your coding agent (Claude Code works best): "Build Phase 1 from AGENTSUITE.md." The agent builds in phases and stops for your review after each one.
+Save this file as `ATOMA.md` in an empty folder and tell your coding agent (Claude Code works best): "Build Phase 1 from ATOMA.md." The agent builds in phases and stops for your review after each one.
 
 - Phase 1 alone gives you a working shared brain any MCP client can use.
 - Every section is written as instructions to the building agent. Edit any choice before you start.
@@ -10,11 +10,11 @@ Save this file as `AGENTSUITE.md` in an empty folder and tell your coding agent 
 
 ---
 
-**You are building AgentSuite.** It is a local, persistent, model-agnostic "shared brain" that any AI model on this computer can connect to over MCP. It stores memory, files, projects, and environments, and it lets AIs extend it with their own tools. A desktop app lets the human see and edit everything inside. You are one of the AIs this suite is for, so design it the way you would want it to work. Where this spec is silent, make the choice you would prefer as a user of the suite, and record it in `docs/DECISIONS.md`.
+**You are building Atoma.** It is a local, persistent, model-agnostic "shared brain" that any AI model on this computer can connect to over MCP. It stores memory, files, projects, and environments, and it lets AIs extend it with their own tools. A desktop app lets the human see and edit everything inside. You are one of the AIs this suite is for, so design it the way you would want it to work. Where this spec is silent, make the choice you would prefer as a user of the suite, and record it in `docs/DECISIONS.md`.
 
 ## Mission and principles
 
-AgentSuite is the brain; the models are interchangeable. Any AI that connects, whether Claude, a local Llama, or a future model, must be fully oriented within one call and must leave the brain smarter than it found it.
+Atoma is the brain; the models are interchangeable. Any AI that connects, whether Claude, a local Llama, or a future model, must be fully oriented within one call and must leave the brain smarter than it found it.
 
 1. **Knowledge lives in the suite, never in the model.** All state is stored in open, readable formats: SQLite plus Markdown files. Swapping models loses nothing.
 2. **Orient in one call.** On connect, a model receives a compact briefing covering who the user is, active projects, recent activity, and how to use the suite.
@@ -41,13 +41,13 @@ The core is Rust for speed and safety, plugins are WebAssembly so AIs can write 
 | Environments | Docker/Podman via `bollard`; `uv` venvs as a light fallback | Isolated code execution with reusable named environments |
 | Viewer | Tauri 2 + SvelteKit + TypeScript + Tailwind | Native feel, small footprint |
 | Graph view | `sigma.js` + `graphology` | WebGL graph that stays smooth at 50k nodes |
-| Config | TOML at `~/.agentsuite/config.toml` | Human-editable |
+| Config | TOML at `~/.atoma/config.toml` | Human-editable |
 
-All data lives under `~/.agentsuite/` (Windows: `%APPDATA%\AgentSuite`). Target Windows, macOS, and Linux.
+All data lives under `~/.atoma/` (Windows: `%APPDATA%\Atoma`). Target Windows, macOS, and Linux.
 
 ## Architecture and repo layout
 
-One daemon (`agentsuited`) owns the brain. AIs reach it over MCP; the viewer reaches it over a local REST + WebSocket API on the same port. A tiny `agentsuite-mcp` shim lets stdio-only clients connect to the running daemon.
+One daemon (`atomad`) owns the brain. AIs reach it over MCP; the viewer reaches it over a local REST + WebSocket API on the same port. A tiny `atoma-mcp` shim lets stdio-only clients connect to the running daemon.
 
 - **Clients:** Claude Desktop, Claude Code, local LLM frontends, other agents → MCP (stdio shim or `http://127.0.0.1:7878/mcp`).
 - **Daemon:** MCP layer → permission gate → services (brain, files, environments, plugins, tasks, watcher, connectors) → SQLite + workspace folders.
@@ -56,7 +56,7 @@ One daemon (`agentsuited`) owns the brain. AIs reach it over MCP; the viewer rea
 Use a Cargo workspace and a pnpm workspace in one repo:
 
 ```
-agentsuite/
+atoma/
   Cargo.toml                # workspace
   crates/
     core/                   # domain types, errors, IDs
@@ -68,16 +68,16 @@ agentsuite/
     envs/                   # container + venv environments
     plugins/                # wasmtime host, WIT interface, hot reload
     watcher/                # filesystem + event watcher, inbox queue
-    daemon/                 # agentsuited binary, config, wiring
-    shim/                   # agentsuite-mcp stdio bridge
-  wit/agentsuite-plugin.wit
+    daemon/                 # atomad binary, config, wiring
+    shim/                   # atoma-mcp stdio bridge
+  wit/atoma-plugin.wit
   apps/viewer/              # Tauri 2 + SvelteKit
   plugins/examples/         # sample plugins in Rust, Python, JS
   docs/                     # ARCHITECTURE.md, TOOLS.md, DECISIONS.md
   tests/                    # integration + MCP conformance
 ```
 
-On disk, the brain lives at `~/.agentsuite/` with `brain.db`, `notes/` (one Markdown file per memory or entity, mirrored from SQLite), `workspaces/<project>/`, `plugins/`, `envs/`, `snapshots/`, and `audit.log`.
+On disk, the brain lives at `~/.atoma/` with `brain.db`, `notes/` (one Markdown file per memory or entity, mirrored from SQLite), `workspaces/<project>/`, `plugins/`, `envs/`, `snapshots/`, and `audit.log`.
 
 ## Brain data model
 
@@ -102,7 +102,7 @@ A connecting model is oriented by the server's `instructions` field plus one `se
 
 **Boot sequence**
 
-1. The MCP `initialize` response carries short `instructions`: what AgentSuite is, and to call `session.start` first and `session.end` before finishing.
+1. The MCP `initialize` response carries short `instructions`: what Atoma is, and to call `session.start` first and `session.end` before finishing.
 2. `session.start({agent_name, model, purpose?})` registers or recognizes the agent and returns the briefing: core memory, active projects with one-line status, the last 10 timeline events, open tasks assigned to this agent, inbox items from the watcher, and the agent's granted scopes. Hard cap: 1,500 tokens.
 3. `session.end({summary, learned[], decided[], next[]})` writes these as memories and events. If a session disconnects without it, the daemon auto-writes a digest from the timeline.
 
@@ -123,7 +123,7 @@ A connecting model is oriented by the server's `instructions` field plus one `se
 | `plugins.create` / `plugins.list` | Write and register new tools (see next section) |
 | `suite.help` | Detailed docs and examples for any tool, so descriptions stay short |
 
-**Resources:** `agentsuite://briefing`, `agentsuite://profile`, `agentsuite://project/{id}`, `agentsuite://entity/{id}`. **Prompts:** `resume-project`, `daily-review`, `handoff`.
+**Resources:** `atoma://briefing`, `atoma://profile`, `atoma://project/{id}`, `atoma://entity/{id}`. **Prompts:** `resume-project`, `daily-review`, `handoff`.
 
 Plugin tools appear in the tool list as `plugin.<name>` and trigger a `tools/list_changed` notification when added.
 
@@ -133,7 +133,7 @@ AIs extend the suite themselves, but every extension runs sandboxed and is appro
 
 **Plugins (AI-written tools)**
 
-- Define the interface in `wit/agentsuite-plugin.wit`: a plugin exports `describe() -> tool-spec` and `call(input-json) -> result-json`. It may import only host functions it declared: `brain-search`, `brain-remember`, `files-read`, `files-write` (scoped to its own folder), `http-fetch` (allowlisted domains), and `log`.
+- Define the interface in `wit/atoma-plugin.wit`: a plugin exports `describe() -> tool-spec` and `call(input-json) -> result-json`. It may import only host functions it declared: `brain-search`, `brain-remember`, `files-read`, `files-write` (scoped to its own folder), `http-fetch` (allowlisted domains), and `log`.
 - `plugins.create({name, language, source, manifest})` builds the plugin inside a build environment (Rust via `cargo component`, Python via `componentize-py`, JS via `jco`), validates it, and stores it as `pending`. The viewer shows the source and requested capabilities; once the human approves, it hot-loads with no restart.
 - Limits per call: 256 MB memory, 10 s CPU (fuel-metered), no ambient filesystem or network.
 - Ship three example plugins: `word-count` (Rust), `summarize-folder` (Python), `rss-digest` (JS).
@@ -154,7 +154,7 @@ AIs extend the suite themselves, but every extension runs sandboxed and is appro
 
 ## Public API and SDKs
 
-Everything available over MCP is also available over a versioned HTTP API, so developers can integrate AgentSuite into their own apps, scripts, and pipelines.
+Everything available over MCP is also available over a versioned HTTP API, so developers can integrate Atoma into their own apps, scripts, and pipelines.
 
 - **One core, two front doors.** MCP tool handlers and API routes are thin adapters over the same service layer. Permissions, provenance, rate limits, and audit logging live in that layer, never in an adapter, so behavior is identical either way.
 - **REST at `/v1`.** Resource-style routes mirror the tools: `/v1/brain/search`, `/v1/memories/{id}`, `/v1/entities`, `/v1/links`, `/v1/timeline`, `/v1/files/{project}/{path}`, `/v1/envs/{name}/exec`, `/v1/tasks`, `/v1/plugins`, `/v1/sessions`. JSON in and out, cursor pagination, and errors as RFC 9457 problem details with a `fix` hint.
@@ -162,7 +162,7 @@ Everything available over MCP is also available over a versioned HTTP API, so de
 - **Events.** Server-Sent Events at `/v1/events` and the existing WebSocket stream emit `memory.created`, `memory.updated`, `task.changed`, `approval.requested`, `session.started`, `session.ended`, and `plugin.loaded`, filterable by type and project.
 - **Webhooks.** Registered per API key, signed with HMAC-SHA256, retried with backoff, and listed with delivery history in the viewer.
 - **Long-running work.** `env.exec` and plugin builds return a job id; poll `/v1/jobs/{id}` or subscribe to its events.
-- **SDKs.** Generate typed clients from the OpenAPI spec for TypeScript (`@agentsuite/sdk`) and Python (`agentsuite`), plus a thin hand-written convenience layer (`suite.remember(...)`, `suite.search(...)`). Ship an `agentsuite` CLI built on the same Rust client for shell scripts.
+- **SDKs.** Generate typed clients from the OpenAPI spec for TypeScript (`@atoma/sdk`) and Python (`atoma`), plus a thin hand-written convenience layer (`suite.remember(...)`, `suite.search(...)`). Ship an `atoma` CLI built on the same Rust client for shell scripts.
 - **API keys.** Created in the viewer, each with a name, scopes from the same scope system as agents, an optional expiry, and a rate limit. Keys appear in the audit log and live activity like any agent.
 - **Remote mode (opt-in).** Default bind stays `127.0.0.1`. Remote mode requires TLS (auto-generated or user-supplied certificate), an explicit bind address, and API keys; it is off until the human enables it in Settings.
 - **Stability.** Semantic versioning for the API and SDKs. Breaking changes go to `/v2`, and `/v1` stays supported for at least two minor releases after. A `CHANGELOG.md` tracks every API change.

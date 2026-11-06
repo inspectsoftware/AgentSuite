@@ -1,4 +1,4 @@
-//! Phase 2's done checks (docs/PHASE2.md) against a real `agentsuited` in a temp home with the
+//! Phase 2's done checks (docs/PHASE2.md) against a real `atomad` in a temp home with the
 //! hash embedder:
 //!
 //! - two agents on one project, one over MCP through the stdio shim and one over `/v1` with an
@@ -11,15 +11,15 @@
 //!   workspace reaches each agent's next briefing once, while the agents' own writes do not;
 //! - tool descriptions stay within 400 chars and typical replies under 2 KB.
 //!
-//! The perf targets are `cargo bench -p agentsuite-tests`.
+//! The perf targets are `cargo bench -p atoma-tests`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use agentsuite_store::rusqlite::types::ValueRef;
-use agentsuite_store::rusqlite::{Connection, OptionalExtension};
-use agentsuite_tests::{Client, DaemonGuard, call_tool, ok, shim_client};
+use atoma_store::rusqlite::types::ValueRef;
+use atoma_store::rusqlite::{Connection, OptionalExtension};
+use atoma_tests::{Client, DaemonGuard, call_tool, ok, shim_client};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
@@ -45,7 +45,7 @@ impl Rest {
     async fn send(&self, method: Method, path: &str, body: Option<Value>, if_match: Option<&str>) -> (StatusCode, Value) {
         let mut r = self.http.request(method.clone(), format!("{}{path}", self.base)).bearer_auth(&self.token);
         if let Some(s) = &self.session {
-            r = r.header("AgentSuite-Session", s);
+            r = r.header("Atoma-Session", s);
         }
         r = match body {
             Some(Value::String(raw)) => r.header("content-type", "text/markdown").body(raw),
@@ -114,10 +114,10 @@ fn rows(db: &Path, sql: &str) -> Vec<Value> {
                     ValueRef::Null => Value::Null,
                 })
             })
-            .collect::<agentsuite_store::rusqlite::Result<Value>>()
+            .collect::<atoma_store::rusqlite::Result<Value>>()
     })
     .unwrap()
-    .collect::<agentsuite_store::rusqlite::Result<_>>()
+    .collect::<atoma_store::rusqlite::Result<_>>()
     .unwrap()
 }
 
@@ -328,9 +328,9 @@ async fn the_curl_demo_runs_clean_with_an_api_key() {
     // The human gives the script its workspace up front, as for any script they trust with one.
     let key = api_key(&owner, "curl", &["brain:read", "brain:write", "files:curl-demo"]).await;
     let out = demo_script()
-        .env("AGENTSUITE_URL", format!("http://{}", d.addr))
-        .env("AGENTSUITE_TOKEN", &key)
-        .env("AGENTSUITE_HOME", &d.home)
+        .env("ATOMA_URL", format!("http://{}", d.addr))
+        .env("ATOMA_TOKEN", &key)
+        .env("ATOMA_HOME", &d.home)
         .env("PROJECT", "curl-demo")
         .output()
         .expect("run the demo script");

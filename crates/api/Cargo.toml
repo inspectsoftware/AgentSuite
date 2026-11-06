@@ -1,13 +1,13 @@
 [package]
-name = "agentsuite-api"
-description = "The public REST API /v1 of AgentSuite: thin routes over Brain::call, SSE events, OpenAPI 3.1"
+name = "atoma-api"
+description = "The public REST API /v1 of Atoma: thin routes over Brain::call, SSE events, OpenAPI 3.1"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-agentsuite-brain.workspace = true
-agentsuite-perms.workspace = true
+atoma-brain.workspace = true
+atoma-perms.workspace = true
 axum.workspace = true
 base64.workspace = true
 futures.workspace = true

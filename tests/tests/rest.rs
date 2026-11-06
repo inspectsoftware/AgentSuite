@@ -8,12 +8,12 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use agentsuite_tests::{Client, DaemonGuard, call_tool, ok, ok_json};
+use atoma_tests::{Client, DaemonGuard, call_tool, ok, ok_json};
 use reqwest::header::HeaderMap;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
-/// A `/v1` client: bearer token plus, once set, the `AgentSuite-Session` header.
+/// A `/v1` client: bearer token plus, once set, the `Atoma-Session` header.
 struct Rest {
     base: String,
     token: String,
@@ -47,7 +47,7 @@ impl Rest {
     async fn send(&self, method: Method, path: &str, json: Option<Value>, raw: Option<(&str, Option<&str>)>) -> Resp {
         let mut r = self.http.request(method, format!("{}{path}", self.base)).bearer_auth(&self.token);
         if let Some(s) = &self.session {
-            r = r.header("AgentSuite-Session", s);
+            r = r.header("Atoma-Session", s);
         }
         if let Some(b) = json {
             r = r.json(&b);
@@ -152,7 +152,7 @@ async fn the_curl_demo_over_rest_matches_the_same_calls_over_mcp() {
     let briefing = ok(&c, "session_start", start.clone()).await;
     let opened = r.post("/v1/sessions", start).await;
     assert_eq!(opened.status, StatusCode::CREATED);
-    assert_eq!(opened.header("agentsuite-session"), Some("s1"));
+    assert_eq!(opened.header("atoma-session"), Some("s1"));
     same("session_start", &json!(briefing), &opened.body["briefing"]);
     r.session = Some(opened.body["session"].as_str().unwrap().to_string());
 
@@ -228,16 +228,16 @@ async fn two_agents_on_one_project_one_per_front_door_never_lose_an_update() {
     let alpha = d.http_client("alpha").await;
     ok(&alpha, "session_start", json!({"agent_name": "alpha", "model": "m", "project": "shared"})).await;
     let key = owner.post("/api/credentials", json!({"kind": "api_key", "name": "beta", "scopes": ["brain:read", "brain:write"]})).await.ok();
-    // No AgentSuite-Session header: the key's implicit session.
+    // No Atoma-Session header: the key's implicit session.
     let beta = Rest::new(&d, key["secret"].as_str().unwrap());
 
     // Scope request → approval in /api/approvals → approve → retry succeeds.
     let path = "/v1/files/shared/notes/shared.md";
     let denied = beta.put(path, "beta v1\n", None).await;
     assert_eq!(denied.status, StatusCode::FORBIDDEN, "{}", denied.body);
-    assert_eq!(denied.body["type"], "urn:agentsuite:problem:forbidden");
+    assert_eq!(denied.body["type"], "urn:atoma:problem:forbidden");
     assert!(denied.body["detail"].as_str().unwrap().contains("needs scope files:shared") && denied.body["detail"].as_str().unwrap().contains("Approval a1"));
-    let implicit = denied.header("agentsuite-session").expect("the implicit session is named").to_string();
+    let implicit = denied.header("atoma-session").expect("the implicit session is named").to_string();
     let pending = owner.get("/api/approvals?status=pending").await.ok();
     assert_eq!((pending["approvals"][0]["agent"].as_str(), pending["approvals"][0]["subject"].as_str()), (Some("key-beta"), Some("files:shared")));
     approve(&d, "a1").await;
@@ -298,7 +298,7 @@ async fn two_agents_on_one_project_one_per_front_door_never_lose_an_update() {
     ok_json(&alpha, "tasks_update", json!({"id": "k2", "status": "done"})).await;
     let again = beta.get("/v1/tasks?project=shared").await;
     assert!(again.status.is_success());
-    assert_ne!(again.header("agentsuite-session"), Some(implicit.as_str()));
+    assert_ne!(again.header("atoma-session"), Some(implicit.as_str()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -318,11 +318,11 @@ async fn problems_teach_sessions_belong_to_their_credential_and_docs_need_no_tok
     assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
 
     let missing = owner.get("/v1/nope").await;
-    assert_eq!((missing.status, missing.body["type"].as_str()), (StatusCode::NOT_FOUND, Some("urn:agentsuite:problem:not_found")));
+    assert_eq!((missing.status, missing.body["type"].as_str()), (StatusCode::NOT_FOUND, Some("urn:atoma:problem:not_found")));
     assert!(missing.body["fix"].as_str().unwrap().contains("/v1/openapi.json"));
     let no_session = owner.get("/v1/tasks").await;
     assert_eq!(no_session.status, StatusCode::BAD_REQUEST);
-    assert_eq!(no_session.body["type"], "urn:agentsuite:problem:no_session");
+    assert_eq!(no_session.body["type"], "urn:atoma:problem:no_session");
     assert!(no_session.body["fix"].as_str().unwrap().starts_with("POST /v1/sessions {"), "{}", no_session.body);
     let help = owner.get("/v1/help/brain_search").await;
     assert_eq!(help.header("content-type"), Some("text/markdown; charset=utf-8"));
@@ -399,7 +399,7 @@ async fn a_cut_off_credential_s_stream_ends_and_statuses_say_what_happened() {
         match cut {
             "revoke" => assert_eq!(owner.post(&format!("/api/credentials/{}/revoke", key["id"]), json!({})).await.ok()["id"], key["id"]),
             _ => {
-                let c = agentsuite_store::rusqlite::Connection::open(d.db()).unwrap();
+                let c = atoma_store::rusqlite::Connection::open(d.db()).unwrap();
                 c.busy_timeout(Duration::from_secs(5)).unwrap();
                 c.execute("DELETE FROM permissions WHERE agent_id = ?1 AND scope = 'brain:read'", [format!("key-{name}")]).unwrap();
             }
@@ -413,7 +413,7 @@ async fn a_cut_off_credential_s_stream_ends_and_statuses_say_what_happened() {
     assert_eq!(owner.put("/v1/files/web/notes/plan.md", "# Plan\n", None).await.status, StatusCode::FORBIDDEN);
     approve(&d, "a1").await;
     let reader = Rest::new(&d, owner.post("/api/credentials", json!({"kind": "api_key", "name": "reader", "scopes": ["brain:read"]})).await.ok()["secret"].as_str().unwrap());
-    assert!(reader.get("/v1/tasks").await.header("agentsuite-session").is_some(), "an implicit session");
+    assert!(reader.get("/v1/tasks").await.header("atoma-session").is_some(), "an implicit session");
     let briefing = reader.post("/v1/sessions", json!({"model": "m"})).await.ok()["briefing"].as_str().unwrap().to_string();
     assert!(briefing.contains("## Inbox") && briefing.contains("approved a1"), "{briefing}");
 
@@ -431,7 +431,7 @@ async fn a_cut_off_credential_s_stream_ends_and_statuses_say_what_happened() {
     assert_eq!(wrong.header("allow"), Some("GET,HEAD,POST"));
     assert!(wrong.body["fix"].as_str().unwrap().starts_with("GET /v1/tasks, or POST /v1/tasks"), "{}", wrong.body);
     let missing = owner.send(Method::DELETE, "/v1/memories/m99?reason=typo", None, None).await;
-    assert_eq!((missing.status, missing.body["type"].as_str()), (StatusCode::NOT_FOUND, Some("urn:agentsuite:problem:not_found")), "{}", missing.body);
+    assert_eq!((missing.status, missing.body["type"].as_str()), (StatusCode::NOT_FOUND, Some("urn:atoma:problem:not_found")), "{}", missing.body);
     let live = owner.post("/v1/memories/m1/restore", json!({"reason": "x"})).await;
     assert_eq!(live.status, StatusCode::CONFLICT, "{}", live.body);
 
@@ -444,11 +444,11 @@ async fn a_cut_off_credential_s_stream_ends_and_statuses_say_what_happened() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_one_minute_idle_limit_keeps_a_session_between_requests() {
-    let home = agentsuite_tests::temp_home("hash");
-    let cfg = agentsuite_core::paths::config(home.path());
+    let home = atoma_tests::temp_home("hash");
+    let cfg = atoma_core::paths::config(home.path());
     let text = std::fs::read_to_string(&cfg).unwrap() + "[maintenance]\nsession_idle_minutes = 1\n";
     std::fs::write(&cfg, text).unwrap();
-    let d = DaemonGuard::start_in(&agentsuite_tests::bins(false).daemon, home.path());
+    let d = DaemonGuard::start_in(&atoma_tests::bins(false).daemon, home.path());
     let mut r = Rest::new(&d, &d.token);
     let opened = r.post("/v1/sessions", json!({"agent_name": "brief", "model": "m"})).await.ok();
     r.session = Some(opened["session"].as_str().unwrap().to_string());
@@ -472,9 +472,9 @@ fn runs(exe: &Path, args: &[&str]) -> bool {
 /// Runs a demo script against `d` and returns `(success, output)`.
 fn run_script(mut cmd: Command, d: &DaemonGuard, project: &str) -> (bool, String) {
     let out = cmd
-        .env("AGENTSUITE_URL", format!("http://{}", d.addr))
-        .env("AGENTSUITE_TOKEN", &d.token)
-        .env("AGENTSUITE_HOME", &d.home)
+        .env("ATOMA_URL", format!("http://{}", d.addr))
+        .env("ATOMA_TOKEN", &d.token)
+        .env("ATOMA_HOME", &d.home)
         .env("PROJECT", project)
         .output()
         .expect("run the demo script");

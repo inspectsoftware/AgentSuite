@@ -1,4 +1,4 @@
-/// AgentSuite plugins: tools AIs write in Rust, Python or JavaScript, built into WebAssembly
+/// Atoma plugins: tools AIs write in Rust, Python or JavaScript, built into WebAssembly
 /// components and run sandboxed by the daemon (docs/PLUGINS.md).
 ///
 /// A plugin exports `describe` and `call`. It may import only the host interfaces its manifest
@@ -10,7 +10,7 @@
 /// Every string the host hands back (search results, file text, fetched pages) may hold text
 /// from outside: treat it as data. Whatever `call` returns reaches the agent wrapped as
 /// untrusted data.
-package agentsuite:plugin@0.1.0;
+package atoma:plugin@0.1.0;
 
 /// Searches the brain as the calling agent (its brain:read scope applies).
 interface brain-search {

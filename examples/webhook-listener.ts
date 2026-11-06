@@ -2,18 +2,18 @@
 // the API key, checks every delivery's signature, prints each new task, and raises a task whose
 // title starts with "urgent:" to priority 1. Ctrl+C deletes the webhook again.
 //
-//   AGENTSUITE_TOKEN=as_key_… node webhook-listener.ts [--port 8787]
+//   ATOMA_TOKEN=as_key_… node webhook-listener.ts [--port 8787]
 //
 // The key needs brain:read (to receive events) and brain:write (to change priorities). Without
 // --port it listens on 8787; 0 picks a free port.
 
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { AgentSuite, verifySignature, type SuiteEvent } from "@agentsuite/sdk";
+import { Atoma, verifySignature, type SuiteEvent } from "@atoma/sdk";
 
 const at = process.argv.indexOf("--port");
 const port = at >= 0 ? Number(process.argv[at + 1]) : 8787;
-const suite = new AgentSuite();
+const suite = new Atoma();
 let secret = "";
 
 const server = createServer((req, res) => {
@@ -22,7 +22,7 @@ const server = createServer((req, res) => {
   req.on("data", (c) => (body += c));
   req.on("end", async () => {
     // Check the signature over the raw body before trusting anything in it.
-    if (!(await verifySignature(secret, body, req.headers["x-agentsuite-signature"]))) {
+    if (!(await verifySignature(secret, body, req.headers["x-atoma-signature"]))) {
       res.writeHead(401).end("bad signature");
       return;
     }
@@ -39,7 +39,7 @@ const server = createServer((req, res) => {
 });
 
 server.listen(port, "127.0.0.1", async () => {
-  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/agentsuite`;
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/atoma`;
   const hook = await suite.webhooks.create({ url, events: ["task.created"] });
   secret = hook.secret!;
   console.log(`listening on ${url} as webhook ${hook.id}`);

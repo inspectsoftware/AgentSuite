@@ -1,11 +1,12 @@
-//! agentsuited: owns `brain.db` and serves the brain over MCP (Streamable HTTP) on loopback,
+//! atomad: owns `brain.db` and serves the brain over MCP (Streamable HTTP) on loopback,
 //! plus the viewer API (`/api`) for the desktop app and the public REST API (`/v1`, crate
-//! `agentsuite-api`). Its commands stop a running daemon and
+//! `atoma-api`). Its commands stop a running daemon and
 //! export, import, sync or restore the brain.
 
 mod api;
 mod auth;
 mod config;
+mod remote;
 mod sync;
 mod transfer;
 
@@ -17,9 +18,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use agentsuite_brain::Brain;
-use agentsuite_core::{Error, ErrorCode, paths};
-use agentsuite_mcp_server::AgentSuiteServer;
+use atoma_brain::Brain;
+use atoma_core::{Error, ErrorCode, paths};
+use atoma_mcp_server::AtomaServer;
 use axum::extract::State;
 use axum::middleware;
 use axum::routing::{get, post};
@@ -31,17 +32,17 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, watch};
 
-const USAGE: &str = "usage: agentsuited [--bind ADDR] [--home DIR]
-       agentsuited stop | export DIR | import DIR [--yes] | sync [--repo URL] [--prefer local|remote]
-       agentsuited restore SNAPSHOT [--yes] | mirror --rebuild
-       agentsuited --version | --help
+const USAGE: &str = "usage: atomad [--bind ADDR] [--home DIR]
+       atomad stop | export DIR | import DIR [--yes] | sync [--repo URL] [--prefer local|remote]
+       atomad restore SNAPSHOT [--yes] | mirror --rebuild
+       atomad --version | --help
 
-Runs the AgentSuite daemon: the shared brain for every AI on this computer, served over MCP
-at http://ADDR/mcp (bearer token in <home>/daemon.token). stdio clients use agentsuite-mcp.
+Runs the Atoma daemon: the shared brain for every AI on this computer, served over MCP
+at http://ADDR/mcp (bearer token in <home>/daemon.token). stdio clients use atoma-mcp.
 One daemon per data directory: a second one says where the first runs and exits.
 
   --bind ADDR  listen address (default: [server] bind in config.toml, else 127.0.0.1:7878)
-  --home DIR   data directory (default: $AGENTSUITE_HOME, else %APPDATA%\\AgentSuite or ~/.agentsuite)
+  --home DIR   data directory (default: $ATOMA_HOME, else %APPDATA%\\Atoma or ~/.atoma)
 
 Commands (each takes --home):
   stop         stop the daemon of this data directory (waits up to 10 s for it to finish)
@@ -74,7 +75,7 @@ Commands (each takes --home):
                write every note of the Markdown mirror (notes/) again from the brain, edits
                not read back yet included. Through the running daemon, or on its own.
 
-Logging: AGENTSUITE_LOG or RUST_LOG filter (default info), to stderr.";
+Logging: ATOMA_LOG or RUST_LOG filter (default info), to stderr.";
 
 enum Cmd {
     Serve,
@@ -109,7 +110,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, Stri
             "--yes" | "-y" => yes = true,
             "--rebuild" => rebuild = true,
             "--version" | "-V" => {
-                println!("agentsuited {}", env!("CARGO_PKG_VERSION"));
+                println!("atomad {}", env!("CARGO_PKG_VERSION"));
                 return Ok(None);
             }
             "--help" | "-h" => {
@@ -152,11 +153,11 @@ fn main() -> ExitCode {
         Ok(Some(a)) => a,
         Ok(None) => return ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("agentsuited: {e}\n\n{USAGE}");
+            eprintln!("atomad: {e}\n\n{USAGE}");
             return ExitCode::from(2);
         }
     };
-    let filter = tracing_subscriber::EnvFilter::try_from_env("AGENTSUITE_LOG")
+    let filter = tracing_subscriber::EnvFilter::try_from_env("ATOMA_LOG")
         .or_else(|_| tracing_subscriber::EnvFilter::try_from_default_env())
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,rmcp=warn"));
     tracing_subscriber::fmt()
@@ -200,7 +201,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("agentsuited: {e}");
+            eprintln!("atomad: {e}");
             ExitCode::FAILURE
         }
     }
@@ -211,7 +212,7 @@ fn main() -> ExitCode {
 const LOCK_WAIT: Duration = Duration::from_secs(60);
 
 async fn run(home: PathBuf, bind: Option<String>, started: Instant) -> Result<(), String> {
-    let started_at = (Instant::now(), agentsuite_core::now());
+    let started_at = (Instant::now(), atoma_core::now());
     // One daemon per home, settled first: a second one must never touch the first one's brain
     // (it would close the "orphan" sessions that are in fact live).
     let mut waiting = false;
@@ -220,7 +221,7 @@ async fn run(home: PathBuf, bind: Option<String>, started: Instant) -> Result<()
             break lock;
         }
         if let Some(addr) = read_addr(&home) {
-            println!("agentsuited is already running for this home ({addr})");
+            println!("atomad is already running for this home ({addr})");
             return Ok(());
         }
         if !std::mem::replace(&mut waiting, true) {
@@ -228,30 +229,30 @@ async fn run(home: PathBuf, bind: Option<String>, started: Instant) -> Result<()
         }
         if started.elapsed() > LOCK_WAIT {
             return Err(format!(
-                "{} is still held after {} s, and no daemon wrote {}\nfix: let the agentsuited import or sync that holds it finish (or end that agentsuited process), then {}",
+                "{} is still held after {} s, and no daemon wrote {}\nfix: let the atomad import or sync that holds it finish (or end that atomad process), then {}",
                 paths::lock(&home).display(),
                 LOCK_WAIT.as_secs(),
                 paths::daemon_addr(&home).display(),
-                agentsuited(&home, "")
+                atomad(&home, "")
             ));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
     // Released by the OS when the process exits, once no background thread can touch brain.db:
-    // `agentsuited stop` waits for exactly that before an import may replace the file.
+    // `atomad stop` waits for exactly that before an import may replace the file.
     std::mem::forget(lock);
     let cfg = config::Config::load(&home)?;
     let token = ensure_token(&home)?;
 
     // Bind before opening the brain, so a daemon that cannot serve leaves it untouched.
     let bind = bind.unwrap_or(cfg.server.bind.clone());
-    let fix = format!("fix: {} (or change [server] bind in {})", agentsuited(&home, "--bind 127.0.0.1:7879"), paths::config(&home).display());
+    let fix = format!("fix: {} (or change [server] bind in {})", atomad(&home, "--bind 127.0.0.1:7879"), paths::config(&home).display());
     let listener = match TcpListener::bind(&bind).await {
         Ok(l) => l,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             // The daemon of another home.
-            if is_agentsuited(&bind).await {
-                println!("agentsuited is already running on {bind}");
+            if is_atomad(&bind).await {
+                println!("atomad is already running on {bind}");
                 return Ok(());
             }
             return Err(format!("{bind} is in use by another program\n{fix}"));
@@ -259,12 +260,34 @@ async fn run(home: PathBuf, bind: Option<String>, started: Instant) -> Result<()
         Err(e) => return Err(format!("cannot listen on {bind}: {e}\n{fix}")),
     };
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
+    // Remote mode: its own TLS listener. A failure there is reported (log, /api/status), never
+    // fatal: this computer's own clients keep working.
+    let remote = if cfg.remote.enabled {
+        let bound = match remote::load(&home, &cfg.remote) {
+            Ok(tls) => match TcpListener::bind(&cfg.remote.bind).await {
+                Ok(l) => Ok((l, tls)),
+                Err(e) => Err(format!("cannot listen on {}: {e}\nfix: change [remote] bind in {}", cfg.remote.bind, paths::config(&home).display())),
+            },
+            Err(e) => Err(e),
+        };
+        if let Err(e) = &bound {
+            tracing::error!("remote mode is off: {e}");
+        }
+        Some(bound)
+    } else {
+        None
+    };
+    let remote_status = match &remote {
+        None => remote::status(&cfg.remote, &Err(String::new())),
+        Some(Ok((l, tls))) => remote::status(&cfg.remote, &l.local_addr().map(|a| (a, tls)).map_err(|e| e.to_string())),
+        Some(Err(e)) => remote::status(&cfg.remote, &Err(e.clone())),
+    };
     let brain = Brain::open(&home, cfg.brain()).map_err(|e| e.to_string())?;
     // Webhooks subscribe first, so the events of everything below (the last run's sessions
     // closed, plugins settled, maintenance) are queued for them too.
     let (stopping_tx, stopping) = watch::channel(false);
-    let webhooks = agentsuite_webhooks::start(brain.clone(), agentsuite_webhooks::Options::new(addr), stopping.clone());
-    agentsuite_plugins::Plugins::start(&brain, &home, &cfg.plugins).map_err(|e| e.to_string())?;
+    let webhooks = atoma_webhooks::start(brain.clone(), atoma_webhooks::Options::new(addr), stopping.clone());
+    atoma_plugins::Plugins::start(&brain, &home, &cfg.plugins).map_err(|e| e.to_string())?;
     let closed = brain.close_orphan_sessions().map_err(|e| e.to_string())?;
     if closed > 0 {
         tracing::info!("auto-closed {closed} session(s) left open by the last run");
@@ -273,7 +296,7 @@ async fn run(home: PathBuf, bind: Option<String>, started: Instant) -> Result<()
     std::fs::write(&addr_file, addr.to_string()).map_err(|e| format!("cannot write {}: {e}", addr_file.display()))?;
     brain.start_background();
     let folders = cfg.watcher.folders.iter().map(PathBuf::from).collect();
-    let watcher = agentsuite_watcher::Watcher::start(brain.clone(), &home, agentsuite_watcher::Options { folders, ..Default::default() });
+    let watcher = atoma_watcher::Watcher::start(brain.clone(), &home, atoma_watcher::Options { folders, ..Default::default() });
     let watcher = Arc::new(watcher.map_err(|e| e.to_string())?);
 
     let mcp_cfg = StreamableHttpServerConfig::default();
@@ -290,8 +313,25 @@ async fn run(home: PathBuf, bind: Option<String>, started: Instant) -> Result<()
         sync_repo: cfg.sync.repo.clone(),
         watcher: watcher.clone(),
         webhooks,
+        remote: remote_status,
     };
-    let app = router(app, token, mcp_cfg, idle);
+    let app = Arc::new(app);
+    let guard = auth::Guard::new(addr.port(), token, &home, brain.clone());
+    if let Some(Ok((tcp, tls))) = remote {
+        let port = tcp.local_addr().map_err(|e| e.to_string())?.port();
+        let mut rcfg = StreamableHttpServerConfig::default().with_allowed_hosts(tls.names.clone());
+        rcfg.cancellation_token = stop.child_token();
+        let r = remote_router(app.clone(), Arc::new(guard.remote(port, &tls.names)), rcfg, idle);
+        let listener = remote::TlsListener::new(tcp, tls.acceptor).map_err(|e| e.to_string())?;
+        tracing::info!("remote: https://{}:{port}/mcp for agent tokens and API keys (certificate {})", tls.names.first().map_or("?", String::as_str), tls.fingerprint);
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            if let Err(e) = axum::serve(listener, r).with_graceful_shutdown(stop.cancelled_owned()).await {
+                tracing::error!("remote listener failed: {e}");
+            }
+        });
+    }
+    let app = router(app, Arc::new(guard), mcp_cfg, idle);
     tracing::info!("startup: ready in {:.1} ms (http://{addr}/mcp)", started.elapsed().as_secs_f64() * 1000.0);
 
     // What is written once `stopping` ended the webhook listener, for `queue_late_events`.
@@ -338,7 +378,7 @@ async fn run(home: PathBuf, bind: Option<String>, started: Instant) -> Result<()
 /// shutdown began): the last calls, the sessions closed on the way out. The rows are sent on the
 /// next start. An event the listener took just before it stopped may be queued twice, which
 /// at-least-once delivery allows (receivers dedupe on the event id).
-fn queue_late_events(brain: &Brain, mut rx: tokio::sync::broadcast::Receiver<agentsuite_brain::LiveEvent>) {
+fn queue_late_events(brain: &Brain, mut rx: tokio::sync::broadcast::Receiver<atoma_brain::LiveEvent>) {
     use tokio::sync::broadcast::error::TryRecvError;
     loop {
         match rx.try_recv() {
@@ -353,10 +393,10 @@ fn queue_late_events(brain: &Brain, mut rx: tokio::sync::broadcast::Receiver<age
     }
 }
 
-/// `agentsuited <args>` as the user would type it for `home`: with `--home` unless that is the
+/// `atomad <args>` as the user would type it for `home`: with `--home` unless that is the
 /// default one, so a fix line never acts on another brain.
-pub(crate) fn agentsuited(home: &Path, args: &str) -> String {
-    let mut cmd = String::from("agentsuited");
+pub(crate) fn atomad(home: &Path, args: &str) -> String {
+    let mut cmd = String::from("atomad");
     if home != paths::home() {
         cmd += &format!(" --home \"{}\"", home.display());
     }
@@ -368,9 +408,9 @@ pub(crate) fn agentsuited(home: &Path, args: &str) -> String {
 
 /// Takes `<home>/daemon.lock`, held until the returned file is dropped or the process exits.
 /// `None` when another process (the running daemon, an import) holds it.
-pub(crate) fn lock_home(home: &Path) -> agentsuite_core::Result<Option<File>> {
+pub(crate) fn lock_home(home: &Path) -> atoma_core::Result<Option<File>> {
     let path = paths::lock(home);
-    let fix = "pass --home DIR (or set AGENTSUITE_HOME) to a folder you can write";
+    let fix = "pass --home DIR (or set ATOMA_HOME) to a folder you can write";
     std::fs::create_dir_all(home).map_err(transfer::io_err("create", home, fix))?;
     let file = OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(transfer::io_err("open", &path, fix))?;
     match file.try_lock() {
@@ -386,15 +426,15 @@ fn read_addr(home: &Path) -> Option<String> {
     Some(addr.trim().to_string()).filter(|a| !a.is_empty())
 }
 
-/// `agentsuited stop`: asks this home's daemon to shut down (`POST /shutdown` with the token)
+/// `atomad stop`: asks this home's daemon to shut down (`POST /shutdown` with the token)
 /// and waits until it has released the home lock.
-async fn stop(home: &Path) -> agentsuite_core::Result<String> {
+async fn stop(home: &Path) -> atoma_core::Result<String> {
     if lock_home(home)?.is_some() {
-        return Ok(format!("agentsuited is not running for {}", home.display()));
+        return Ok(format!("atomad is not running for {}", home.display()));
     }
-    let again = agentsuited(home, "stop");
+    let again = atomad(home, "stop");
     let addr = read_addr(home)
-        .ok_or_else(|| Error::internal("agentsuited is still starting (no daemon.addr yet)").fix(format!("{again} in a few seconds")))?;
+        .ok_or_else(|| Error::internal("atomad is still starting (no daemon.addr yet)").fix(format!("{again} in a few seconds")))?;
     let token = std::fs::read_to_string(paths::token(home))?;
     let port = addr.rsplit(':').next().unwrap_or_default();
     let req = format!(
@@ -403,47 +443,47 @@ async fn stop(home: &Path) -> agentsuite_core::Result<String> {
     );
     let resp = http(&addr, &req, Duration::from_secs(5))
         .await
-        .map_err(|e| Error::internal(format!("cannot reach agentsuited at {addr}: {e}")).fix(format!("{again} again")))?;
+        .map_err(|e| Error::internal(format!("cannot reach atomad at {addr}: {e}")).fix(format!("{again} again")))?;
     if !resp.starts_with("HTTP/1.1 200") {
         let body = resp.split_once("\r\n\r\n").map_or(resp.as_str(), |(_, b)| b);
-        return Err(Error::internal(format!("agentsuited at {addr} refused to stop: {}", body.trim())));
+        return Err(Error::internal(format!("atomad at {addr} refused to stop: {}", body.trim())));
     }
     let until = Instant::now() + Duration::from_secs(10);
     while lock_home(home)?.is_none() {
         if Instant::now() > until {
-            return Err(Error::internal(format!("agentsuited at {addr} did not stop within 10 s"))
+            return Err(Error::internal(format!("atomad at {addr} did not stop within 10 s"))
                 .fix(format!("end the process whose pid http://{addr}/health shows (Task Manager or kill)")));
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    Ok(format!("agentsuited stopped ({addr})"))
+    Ok(format!("atomad stopped ({addr})"))
 }
 
-/// `agentsuited import`: [`transfer::import`] under the home lock. The manifest is read first,
+/// `atomad import`: [`transfer::import`] under the home lock. The manifest is read first,
 /// so a mistyped folder is named before the human stops the daemon for it.
-fn import(home: &Path, dir: &Path, yes: bool) -> agentsuite_core::Result<String> {
+fn import(home: &Path, dir: &Path, yes: bool) -> atoma_core::Result<String> {
     transfer::Manifest::read(dir)?;
     let Some(lock) = lock_home(home)? else {
-        let again = agentsuited(home, &format!("import {}{}", dir.display(), if yes { " --yes" } else { "" }));
-        return Err(Error::new(ErrorCode::Conflict, "agentsuited is running for this home, and import replaces its brain.db")
-            .fix(format!("{}, then {again}", agentsuited(home, "stop"))));
+        let again = atomad(home, &format!("import {}{}", dir.display(), if yes { " --yes" } else { "" }));
+        return Err(Error::new(ErrorCode::Conflict, "atomad is running for this home, and import replaces its brain.db")
+            .fix(format!("{}, then {again}", atomad(home, "stop"))));
     };
     transfer::import(home, dir, yes, &lock)
 }
 
-/// `agentsuited restore`: [`transfer::restore`] under the home lock.
-fn restore(home: &Path, name: &str, yes: bool) -> agentsuite_core::Result<String> {
+/// `atomad restore`: [`transfer::restore`] under the home lock.
+fn restore(home: &Path, name: &str, yes: bool) -> atoma_core::Result<String> {
     let Some(lock) = lock_home(home)? else {
-        let again = agentsuited(home, &format!("restore {name}{}", if yes { " --yes" } else { "" }));
-        return Err(Error::new(ErrorCode::Conflict, "agentsuited is running for this home, and restore replaces its brain.db")
-            .fix(format!("{}, then {again}", agentsuited(home, "stop"))));
+        let again = atomad(home, &format!("restore {name}{}", if yes { " --yes" } else { "" }));
+        return Err(Error::new(ErrorCode::Conflict, "atomad is running for this home, and restore replaces its brain.db")
+            .fix(format!("{}, then {again}", atomad(home, "stop"))));
     };
     transfer::restore(home, name, yes, &lock)
 }
 
-/// `agentsuited mirror --rebuild`: every note written again from the brain, by the running
+/// `atomad mirror --rebuild`: every note written again from the brain, by the running
 /// daemon (its watcher owns `notes/`) or, when none runs, here under the home lock.
-async fn mirror_rebuild(home: &Path) -> agentsuite_core::Result<String> {
+async fn mirror_rebuild(home: &Path) -> atoma_core::Result<String> {
     let done = |v: Value| {
         format!(
             "wrote {} of {} notes to {} in {} ms ({} stale notes moved to .trash)",
@@ -457,10 +497,10 @@ async fn mirror_rebuild(home: &Path) -> agentsuite_core::Result<String> {
     if let Some(_lock) = lock_home(home)? {
         let cfg = config::Config::load(home).map_err(Error::internal)?;
         let brain = Brain::open(home, cfg.brain())?;
-        return agentsuite_watcher::rebuild(&brain, home).map(done);
+        return atoma_watcher::rebuild(&brain, home).map(done);
     }
-    let again = agentsuited(home, "mirror --rebuild");
-    let addr = read_addr(home).ok_or_else(|| Error::internal("agentsuited is still starting (no daemon.addr yet)").fix(format!("{again} in a few seconds")))?;
+    let again = atomad(home, "mirror --rebuild");
+    let addr = read_addr(home).ok_or_else(|| Error::internal("atomad is still starting (no daemon.addr yet)").fix(format!("{again} in a few seconds")))?;
     let token = std::fs::read_to_string(paths::token(home))?;
     let port = addr.rsplit(':').next().unwrap_or_default();
     let req = format!(
@@ -469,10 +509,10 @@ async fn mirror_rebuild(home: &Path) -> agentsuite_core::Result<String> {
     );
     let resp = http(&addr, &req, Duration::from_secs(600))
         .await
-        .map_err(|e| Error::internal(format!("cannot reach agentsuited at {addr}: {e}")).fix(format!("{again} again")))?;
+        .map_err(|e| Error::internal(format!("cannot reach atomad at {addr}: {e}")).fix(format!("{again} again")))?;
     let (head, body) = resp.split_once("\r\n\r\n").unwrap_or((resp.as_str(), ""));
     if !head.starts_with("HTTP/1.1 200") {
-        return Err(Error::internal(format!("agentsuited at {addr} could not rebuild the notes: {}", body.trim())));
+        return Err(Error::internal(format!("atomad at {addr} could not rebuild the notes: {}", body.trim())));
     }
     Ok(done(serde_json::from_str(body.trim())?))
 }
@@ -510,10 +550,10 @@ async fn http(addr: &str, req: &str, limit: Duration) -> std::io::Result<String>
     tokio::time::timeout(limit, exchange).await.unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()))
 }
 
-/// Whether the program holding `addr` is an agentsuited (its `/health` answers within 1 s).
-async fn is_agentsuited(addr: &str) -> bool {
+/// Whether the program holding `addr` is an atomad (its `/health` answers within 1 s).
+async fn is_atomad(addr: &str) -> bool {
     let req = format!("GET /health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
-    http(addr, &req, Duration::from_secs(1)).await.is_ok_and(|r| r.contains(r#""service":"agentsuited""#))
+    http(addr, &req, Duration::from_secs(1)).await.is_ok_and(|r| r.contains(r#""service":"atomad""#))
 }
 
 async fn shutdown_signal() {
@@ -549,47 +589,56 @@ pub(crate) struct App {
     /// `[sync] repo` from config.toml at start.
     pub sync_repo: String,
     /// File watcher and Markdown mirror (`POST /api/mirror/rebuild`).
-    pub watcher: Arc<agentsuite_watcher::Watcher>,
+    pub watcher: Arc<atoma_watcher::Watcher>,
     /// Wakes the webhook sender (a delivery the human retried is due now).
     pub webhooks: Arc<Notify>,
+    /// Remote mode as it started: `{enabled, addr, names, fingerprint, …}` or `{enabled, error}`.
+    pub remote: Value,
 }
 
-fn router(app: App, token: String, cfg: StreamableHttpServerConfig, idle: Duration) -> Router {
+fn mcp_service(brain: Brain, cfg: StreamableHttpServerConfig, idle: Duration) -> StreamableHttpService<AtomaServer, LocalSessionManager> {
     let mut sessions = LocalSessionManager::default();
     sessions.session_config.keep_alive = Some(idle);
-    let mcp = StreamableHttpService::new(
-        {
-            let brain = app.brain.clone();
-            move || Ok(AgentSuiteServer::new(brain.clone()))
-        },
-        Arc::new(sessions),
-        cfg,
-    );
-    let guard = Arc::new(auth::Guard::new(app.addr.port(), token, &app.home, app.brain.clone()));
+    StreamableHttpService::new(move || Ok(AtomaServer::new(brain.clone())), Arc::new(sessions), cfg)
+}
+
+fn router(app: Arc<App>, guard: Arc<auth::Guard>, cfg: StreamableHttpServerConfig, idle: Duration) -> Router {
     Router::new()
-        .route_service("/mcp", mcp)
+        .route_service("/mcp", mcp_service(app.brain.clone(), cfg, idle))
         .route("/shutdown", post(shutdown))
         .merge(api::routes())
         .merge(auth::routes())
-        .merge(agentsuite_api::routes(app.brain.clone(), app.stopping.clone()))
+        .merge(atoma_api::routes(app.brain.clone(), app.stopping.clone()))
         .route_layer(middleware::from_fn_with_state(guard, auth::check))
         .route("/health", get(health))
-        .merge(agentsuite_api::public())
-        .with_state(Arc::new(app))
+        .merge(atoma_api::public())
+        .with_state(app)
 }
 
-/// What `agentsuited stop` calls; shutdown then runs as on Ctrl+C.
+/// The remote listener's routes: `/mcp` and `/v1` behind the remote guard, a `/health` that
+/// tells only what answers, and the API docs. Never `/api` or `/shutdown`.
+fn remote_router(app: Arc<App>, guard: Arc<auth::Guard>, cfg: StreamableHttpServerConfig, idle: Duration) -> Router {
+    Router::new()
+        .route_service("/mcp", mcp_service(app.brain.clone(), cfg, idle))
+        .merge(atoma_api::routes(app.brain.clone(), app.stopping.clone()))
+        .route_layer(middleware::from_fn_with_state(guard, auth::check))
+        .route("/health", get(|| async { Json(serde_json::json!({"service": "atomad", "version": env!("CARGO_PKG_VERSION"), "remote": true})) }))
+        .merge(atoma_api::public())
+        .with_state(app)
+}
+
+/// What `atomad stop` calls; shutdown then runs as on Ctrl+C.
 async fn shutdown(State(app): State<Arc<App>>) -> String {
     tracing::info!("shutdown requested over HTTP");
     app.asked.notify_one();
-    format!("agentsuited (pid {}) is shutting down\n", std::process::id())
+    format!("atomad (pid {}) is shutting down\n", std::process::id())
 }
 
 /// Liveness for the shim and humans: embedder state and counts, never brain content. No auth.
 async fn health(State(app): State<Arc<App>>) -> Json<Value> {
     let brain = app.brain.clone();
     let mut v = tokio::task::spawn_blocking(move || brain.status()).await.unwrap_or_default();
-    v["service"] = "agentsuited".into();
+    v["service"] = "atomad".into();
     v["addr"] = app.addr.to_string().into();
     v["pid"] = std::process::id().into();
     Json(v)

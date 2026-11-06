@@ -14,6 +14,7 @@ members = [
   "crates/plugins",
   "crates/webhooks",
   "crates/cli",
+  "crates/connectors",
   "tests",
 ]
 # The desktop app (Tauri) has its own lockfile and target dir.
@@ -25,16 +26,17 @@ edition = "2024"
 rust-version = "1.90"
 
 [workspace.dependencies]
-agentsuite-core = { path = "crates/core" }
-agentsuite-store = { path = "crates/store" }
-agentsuite-brain = { path = "crates/brain" }
-agentsuite-perms = { path = "crates/perms" }
-agentsuite-api = { path = "crates/api" }
-agentsuite-mcp-server = { path = "crates/mcp" }
-agentsuite-watcher = { path = "crates/watcher" }
-agentsuite-envs = { path = "crates/envs" }
-agentsuite-plugins = { path = "crates/plugins" }
-agentsuite-webhooks = { path = "crates/webhooks" }
+atoma-core = { path = "crates/core" }
+atoma-store = { path = "crates/store" }
+atoma-brain = { path = "crates/brain" }
+atoma-perms = { path = "crates/perms" }
+atoma-api = { path = "crates/api" }
+atoma-mcp-server = { path = "crates/mcp" }
+atoma-watcher = { path = "crates/watcher" }
+atoma-envs = { path = "crates/envs" }
+atoma-plugins = { path = "crates/plugins" }
+atoma-webhooks = { path = "crates/webhooks" }
+atoma-connectors = { path = "crates/connectors" }
 
 anyhow = "1"
 axum = "0.8.9"

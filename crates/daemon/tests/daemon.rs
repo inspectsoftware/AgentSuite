@@ -1,4 +1,4 @@
-//! agentsuited as a real process: startup files, /health, the /mcp guards and a real MCP client.
+//! atomad as a real process: startup files, /health, the /mcp guards and a real MCP client.
 
 use std::fs;
 use std::path::Path;
@@ -23,7 +23,7 @@ impl Drop for Proc {
     }
 }
 
-/// A running agentsuited in a temp home (the process dies before the home is deleted).
+/// A running atomad in a temp home (the process dies before the home is deleted).
 struct Daemon {
     proc: Proc,
     home: TempDir,
@@ -33,10 +33,10 @@ struct Daemon {
 
 fn spawn(home: &Path, args: &[&str], log: &str) -> Proc {
     let out = fs::File::create(home.join(log)).unwrap();
-    Command::new(env!("CARGO_BIN_EXE_agentsuited"))
+    Command::new(env!("CARGO_BIN_EXE_atomad"))
         .args(args)
-        .env("AGENTSUITE_HOME", home)
-        .env_remove("AGENTSUITE_LOG")
+        .env("ATOMA_HOME", home)
+        .env_remove("ATOMA_LOG")
         .env_remove("RUST_LOG")
         .stdin(Stdio::null())
         .stdout(out.try_clone().unwrap())
@@ -61,7 +61,7 @@ fn start() -> Daemon {
     let addr_file = home.path().join("daemon.addr");
     wait_for("daemon.addr", || {
         if let Ok(Some(status)) = child.0.try_wait() {
-            panic!("agentsuited exited ({status}): {}", fs::read_to_string(home.path().join("daemon.log")).unwrap());
+            panic!("atomad exited ({status}): {}", fs::read_to_string(home.path().join("daemon.log")).unwrap());
         }
         fs::read_to_string(&addr_file).is_ok_and(|a| !a.is_empty())
     });
@@ -92,7 +92,7 @@ async fn startup_files_health_and_mcp_guards() {
     wait_for("the startup log line", || fs::read_to_string(&log).unwrap().contains("startup: ready in"));
 
     let health: Value = reqwest::get(format!("http://{}/health", d.addr)).await.unwrap().json().await.unwrap();
-    assert_eq!(health["service"], "agentsuited");
+    assert_eq!(health["service"], "atomad");
     assert_eq!(health["addr"], d.addr.as_str());
     assert_eq!(health["pid"], d.proc.0.id());
     assert_eq!(health["model"], "hash");
@@ -115,7 +115,7 @@ async fn startup_files_health_and_mcp_guards() {
     assert_eq!(ok.status(), 200);
     assert!(ok.headers().contains_key("mcp-session-id"));
 
-    // /shutdown (agentsuited stop) sits behind the same guard.
+    // /shutdown (atomad stop) sits behind the same guard.
     let shutdown = format!("http://{}/shutdown", d.addr);
     let http = reqwest::Client::new();
     let no_token = http.post(&shutdown).send().await.unwrap();
@@ -142,10 +142,10 @@ async fn real_mcp_client_round_trip() {
     let d = start();
     let config = StreamableHttpClientTransportConfig::with_uri(format!("http://{}/mcp", d.addr)).auth_header(d.token.clone());
     let client = ().serve(StreamableHttpClientTransport::from_config(config)).await.unwrap();
-    assert_eq!(client.peer_info().unwrap().server_info.as_ref().unwrap().name, "agentsuite");
+    assert_eq!(client.peer_info().unwrap().server_info.as_ref().unwrap().name, "atoma");
 
     let briefing = call(&client, "session_start", json!({"agent_name": "claude-code", "model": "test"})).await;
-    assert!(text(&briefing).contains("# AgentSuite briefing"));
+    assert!(text(&briefing).contains("# Atoma briefing"));
     let saved = call(&client, "brain_remember", json!({"text": "The staging database is backed up nightly at 02:00"})).await;
     let id = serde_json::from_str::<Value>(text(&saved)).unwrap()["id"].as_str().unwrap().to_string();
     let found = call(&client, "brain_search", json!({"query": "staging backups"})).await;
@@ -195,7 +195,7 @@ fn second_daemon_on_same_addr_exits_zero_and_bad_config_fails() {
     });
     let out = fs::read_to_string(other.path().join("second.log")).unwrap();
     assert!(status.unwrap().success(), "{out}");
-    assert!(out.contains(&format!("agentsuited is already running on {}", d.addr)), "{out}");
+    assert!(out.contains(&format!("atomad is already running on {}", d.addr)), "{out}");
 
     let bad = tempfile::tempdir().unwrap();
     fs::write(bad.path().join("config.toml"), "[server\nbind = 1\n").unwrap();

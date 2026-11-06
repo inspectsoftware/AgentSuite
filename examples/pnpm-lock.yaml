@@ -8,6 +8,6 @@ importers:
 
   .:
     dependencies:
-      '@agentsuite/sdk':
+      '@atoma/sdk':
         specifier: link:../sdks/typescript
         version: link:../sdks/typescript

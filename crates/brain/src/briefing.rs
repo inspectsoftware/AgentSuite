@@ -1,7 +1,7 @@
 //! Read-only Markdown views: the session briefing, resources and prompts.
 
-use agentsuite_core::{Error, ItemId, Result, local_short, truncate, untrusted};
-use agentsuite_store::{db_err, rusqlite};
+use atoma_core::{Error, ItemId, Result, local_short, truncate, untrusted};
+use atoma_store::{db_err, rusqlite};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
@@ -21,7 +21,7 @@ const HOW_TO: &str = "\n## How to use
 ";
 
 impl Brain {
-    /// The compact Markdown briefing `session_start` returns (also `agentsuite://briefing`).
+    /// The compact Markdown briefing `session_start` returns (also `atoma://briefing`).
     pub fn briefing(&self, ctx: &Ctx) -> Result<String> {
         self.brief(ctx).map(|(text, _)| text)
     }
@@ -34,12 +34,12 @@ impl Brain {
         };
         let head = match ctx.session_id {
             Some(s) => format!(
-                "# AgentSuite briefing\nSession s{s} · agent {} · scopes {}\nEnvironments: {}.\n",
+                "# Atoma briefing\nSession s{s} · agent {} · scopes {}\nEnvironments: {}.\n",
                 ctx.agent_id.as_deref().unwrap_or("?"),
                 ctx.scopes.join(" "),
                 self.env_runtime()
             ),
-            None => format!("# AgentSuite briefing\nNo session yet: {}\n", crate::session::START_EXAMPLE),
+            None => format!("# Atoma briefing\nNo session yet: {}\n", crate::session::START_EXAMPLE),
         };
         // What follows is brain content: a key made for files alone must not read it here.
         if ctx.session_id.is_some() && !ctx.scopes.iter().any(|s| s == "brain:read") {
@@ -90,8 +90,8 @@ impl Brain {
         Ok((out, told))
     }
 
-    /// Reads `agentsuite://briefing`, `agentsuite://profile`, `agentsuite://project/{id}` or
-    /// `agentsuite://entity/{id}` (id or name), gated and audited like a read tool: a credential
+    /// Reads `atoma://briefing`, `atoma://profile`, `atoma://project/{id}` or
+    /// `atoma://entity/{id}` (id or name), gated and audited like a read tool: a credential
     /// needs its open session and `brain:read`.
     pub fn resource(&self, ctx: &mut Ctx, uri: &str) -> Result<String> {
         self.view(ctx, "resources/read", uri, |b, ctx| b.render_resource(ctx, uri))
@@ -106,9 +106,9 @@ impl Brain {
     fn render_resource(&self, ctx: &Ctx, uri: &str) -> Result<String> {
         let unknown = || {
             Error::not_found(format!("unknown resource '{uri}'"))
-                .fix("agentsuite://briefing, agentsuite://profile, agentsuite://project/{id}, agentsuite://entity/{id}")
+                .fix("atoma://briefing, atoma://profile, atoma://project/{id}, atoma://entity/{id}")
         };
-        let rest = uri.strip_prefix("agentsuite://").ok_or_else(unknown)?;
+        let rest = uri.strip_prefix("atoma://").ok_or_else(unknown)?;
         match rest {
             "briefing" => self.briefing(ctx),
             "profile" => self.0.store.read(|c| {
@@ -148,7 +148,7 @@ impl Brain {
             }
             "daily-review" => self.0.store.read(|c| {
                 let today = chrono::Utc::now().date_naive();
-                let since = agentsuite_core::fmt_ts(today.and_hms_opt(0, 0, 0).expect("midnight").and_utc());
+                let since = atoma_core::fmt_ts(today.and_hms_opt(0, 0, 0).expect("midnight").and_utc());
                 let mut out = format!("Daily review for {today}.\n");
                 let mut st = c
                     .prepare("SELECT ts, agent_id, summary FROM events WHERE ts >= ?1 AND type NOT IN ('tool.called', 'note') ORDER BY id DESC LIMIT 40")

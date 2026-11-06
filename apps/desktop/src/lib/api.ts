@@ -75,11 +75,30 @@ export interface Status {
 	sessions_total: number;
 	flagged: number;
 	sync: { repo: string; last_sync_at: string | null } | null;
+	/** Remote mode as the daemon started it. */
+	remote?: RemoteStatus;
+}
+
+export interface RemoteStatus {
+	enabled: boolean;
+	addr?: string;
+	names?: string[];
+	fingerprint?: string;
+	cert_file?: string;
+	self_signed?: boolean;
+	urls?: string[];
+	error?: string;
+}
+
+/** `GET /api/connectors`. */
+export interface Connectors {
+	connectors: { name: string; scope: string; ready: boolean; detail: string; actions: string[]; agents: string[] }[];
+	profiles: { browser: string; profile: string; dir: string }[];
 }
 
 export type Id = string | number;
 
-/** An item named by id: `{"id":"e7","name":"AgentSuite"}`. */
+/** An item named by id: `{"id":"e7","name":"Atoma"}`. */
 export interface Ref {
 	id: string;
 	name: string | null;
@@ -214,6 +233,8 @@ export interface Approval {
 	decided_at: string | null;
 	decided_by: string | null;
 	note?: string | null;
+	/** When an approved terminal command ran (each approval runs it once). */
+	used_at?: string | null;
 	/**
 	 * What deciding would do, as the daemon sees it now: a delete's items (`found`, `forgotten`),
 	 * a scope's meaning and the agent's current scopes; null for other kinds.

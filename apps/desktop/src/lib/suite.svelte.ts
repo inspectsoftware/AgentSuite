@@ -338,7 +338,7 @@ class Suite {
 
 	/**
 	 * Sync through the daemon. When the repo's brain must be imported, or both sides changed,
-	 * asks, then runs `agentsuited sync` in the terminal (which stops and restarts the daemon).
+	 * asks, then runs `atomad sync` in the terminal (which stops and restarts the daemon).
 	 */
 	async sync(prefer?: 'local'): Promise<void> {
 		this.syncing = true;

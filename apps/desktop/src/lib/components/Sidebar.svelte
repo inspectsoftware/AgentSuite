@@ -15,7 +15,7 @@
 			<circle cx="14" cy="18.5" r="2.4" fill="#F0A35E"></circle>
 			<path class="links" d="M10 11L18 11M10 11L14 18.5M18 11L14 18.5" stroke-width="1.2"></path>
 		</svg>
-		<span>AgentSuite</span>
+		<span>Atoma</span>
 	</div>
 
 	{#each VIEWS as v (v.id)}

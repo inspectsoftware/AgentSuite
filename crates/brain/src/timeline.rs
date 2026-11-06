@@ -1,7 +1,7 @@
 //! `timeline_query`: the append-only event log, newest first.
 
-use agentsuite_core::{Error, ItemId, Result};
-use agentsuite_store::{db_err, rusqlite};
+use atoma_core::{Error, ItemId, Result};
+use atoma_store::{db_err, rusqlite};
 use rusqlite::types::Value as Sql;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -92,7 +92,7 @@ pub(crate) fn run(b: &Brain, r: Timeline) -> Result<(Reply, String)> {
         cond(" AND ts < ?", Sql::Text(util::ts_arg("until", s, EXAMPLE)?));
     }
     if let Some(a) = &r.agent {
-        cond(" AND agent_id = ?", Sql::Text(agentsuite_core::slug(a)));
+        cond(" AND agent_id = ?", Sql::Text(atoma_core::slug(a)));
     }
     if let Some(e) = &r.entity {
         let (id, _) = b.0.store.read(|c| util::resolve_entity(c, e))?;

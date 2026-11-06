@@ -1,6 +1,6 @@
 //! The public REST API `/v1`: resource routes that are thin adapters over `Brain::call` (same
 //! scopes, provenance, rate limits, audit and events as MCP), sessions named by the
-//! `AgentSuite-Session` header (or implicit per credential), RFC 9457 problem details whose `fix`
+//! `Atoma-Session` header (or implicit per credential), RFC 9457 problem details whose `fix`
 //! is the REST request to make, Server-Sent Events, and the OpenAPI 3.1 description with an
 //! offline docs page. One route table ([`OPS`]) drives the router, the OpenAPI document and the
 //! translation of the brain's `fix:` calls into REST requests.
@@ -13,7 +13,7 @@ mod sessions;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use agentsuite_brain::{Brain, Ctx, Error, ErrorCode, Principal, Reply, Result, ToolDoc};
+use atoma_brain::{Brain, Ctx, Error, ErrorCode, Principal, Reply, Result, ToolDoc};
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -29,7 +29,7 @@ use tokio::sync::watch;
 use crate::sessions::Sessions;
 
 /// The header that names a `/v1` session (`s12`); responses that used one carry it too.
-pub const SESSION_HEADER: &str = "agentsuite-session";
+pub const SESSION_HEADER: &str = "atoma-session";
 
 /// Largest request body on `PUT /v1/files/...`: a whole workspace file (10 MB, the file cap).
 const FILE_BODY_MAX: usize = 10 * 1024 * 1024;
@@ -357,7 +357,7 @@ pub(crate) static OPS: &[Op] = &[
         tool: "webhooks",
         tag: "webhooks",
         summary: "Register a webhook for this API key: events POSTed to a URL, signed; the secret is shown once",
-        example: r#"POST /v1/webhooks {"url":"https://example.com/agentsuite","events":["task.created"]}"#,
+        example: r#"POST /v1/webhooks {"url":"https://example.com/atoma","events":["task.created"]}"#,
         body: Body::Args,
         omit: &["id", "limit", "cursor"],
         needs: &["url", "events"],
@@ -458,10 +458,30 @@ pub(crate) static OPS: &[Op] = &[
         ..OP
     },
     Op {
+        path: "/v1/connectors",
+        tool: "connector",
+        tag: "connectors",
+        summary: "The connectors (calendar, browser, clipboard, terminal, git), the scopes you hold and whether each is ready here",
+        example: "GET /v1/connectors",
+        // Using one is POST /v1/connectors/{name}.
+        omit: &["name", "action", "query", "since", "until", "text", "cmd", "cwd", "timeout_secs", "repo", "rev", "path", "offset", "limit"],
+        ..OP
+    },
+    Op {
+        method: "POST",
+        path: "/v1/connectors/{name}",
+        tool: "connector",
+        tag: "connectors",
+        summary: "Use a connector: calendar events, browser bookmarks or history, the clipboard, a terminal command (approved by the human each time) or a git repo",
+        example: r#"POST /v1/connectors/calendar {"action":"events","until":"2026-11-13"}"#,
+        body: Body::Args,
+        ..OP
+    },
+    Op {
         path: "/v1/help",
         tool: "suite_help",
         tag: "meta",
-        summary: "Overview of AgentSuite and its tools (Markdown)",
+        summary: "Overview of Atoma and its tools (Markdown)",
         example: "GET /v1/help",
         ..OP
     },
@@ -649,7 +669,7 @@ fn missed(op: &Op, reply: &Reply) -> Option<Error> {
 /// Who is asking, and which session they name.
 pub(crate) struct Request {
     pub principal: Principal,
-    /// The `AgentSuite-Session` header.
+    /// The `Atoma-Session` header.
     pub session: Option<String>,
     /// `User-Agent`, stored on the sessions it opens.
     pub client: Option<String>,
@@ -679,7 +699,7 @@ impl Api {
 /// The tool docs by name, built once.
 pub(crate) fn tool_doc(name: &str) -> Option<&'static ToolDoc> {
     static TOOLS: OnceLock<Vec<ToolDoc>> = OnceLock::new();
-    TOOLS.get_or_init(agentsuite_brain::tools).iter().find(|t| t.name == name)
+    TOOLS.get_or_init(atoma_brain::tools).iter().find(|t| t.name == name)
 }
 
 /// The JSON Schema `type` of argument `arg` of `tool` (`"string"` when unknown).
@@ -837,7 +857,7 @@ fn status(code: ErrorCode) -> StatusCode {
     }
 }
 
-/// An RFC 9457 problem: `{type: "urn:agentsuite:problem:<code>", title, status, detail, fix}`.
+/// An RFC 9457 problem: `{type: "urn:atoma:problem:<code>", title, status, detail, fix}`.
 /// The brain's `fix` names MCP calls; they become the REST requests that do the same, and a fix
 /// that is only an example becomes the route's [`template`].
 pub(crate) fn problem(e: Error, op: Option<&Op>, sid: Option<i64>) -> Response {
@@ -853,11 +873,11 @@ fn problem_with(status: StatusCode, e: Error, op: Option<&Op>, sid: Option<i64>)
     };
     let fix = match e.fix {
         Some(f) => fix::rest(&f, sid),
-        None if e.code == ErrorCode::Internal => "retry; if it keeps failing, see logs/agentsuited.log".into(),
+        None if e.code == ErrorCode::Internal => "retry; if it keeps failing, see logs/atomad.log".into(),
         None => "GET /v1/openapi.json describes every route; /docs has examples".into(),
     };
     let body = json!({
-        "type": format!("urn:agentsuite:problem:{code}"),
+        "type": format!("urn:atoma:problem:{code}"),
         "title": status.canonical_reason(),
         "status": status.as_u16(),
         "detail": e.message,

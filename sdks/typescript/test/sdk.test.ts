@@ -5,15 +5,15 @@ import { createHmac } from "node:crypto";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { AgentSuite, AgentSuiteError, verifySignature, type SuiteEvent } from "../src/index.js";
+import { Atoma, AtomaError, verifySignature, type SuiteEvent } from "../src/index.js";
 import { startDaemon, type TempDaemon } from "./daemon.js";
 
 let d: TempDaemon;
-let suite: AgentSuite;
+let suite: Atoma;
 
 beforeAll(async () => {
   d = await startDaemon();
-  suite = new AgentSuite({ token: d.key, baseUrl: d.url });
+  suite = new Atoma({ token: d.key, baseUrl: d.url });
 });
 
 afterAll(async () => {
@@ -49,8 +49,8 @@ test("files: write, read, no lost update, append, search", async () => {
   const w = await suite.files.write("demo", "notes/plan.md", "# Plan\nship the SDK\n");
   expect(w.version).toBe(1);
   const again = await suite.files.write("demo", "notes/plan.md", "x").catch((e) => e);
-  expect(again).toBeInstanceOf(AgentSuiteError);
-  expect((again as AgentSuiteError).code).toBe("conflict");
+  expect(again).toBeInstanceOf(AtomaError);
+  expect((again as AtomaError).code).toBe("conflict");
   const { text, etag } = await suite.files.readText("demo", "notes/plan.md");
   expect(text).toBe("# Plan\nship the SDK\n");
   await suite.files.write("demo", "notes/plan.md", "# Plan\nship the SDK and the CLI\n", { ifMatch: etag });
@@ -96,8 +96,8 @@ test("webhooks: signed deliveries, history, delete", async () => {
     for (let i = 0; i < 100 && got.length === 0; i++) await sleep(50);
     expect(got).toHaveLength(1);
     const { headers, body } = got[0]!;
-    expect(await verifySignature(hook.secret!, body, headers["x-agentsuite-signature"] as string)).toBe(true);
-    expect(await verifySignature("whsec_wrong", body, headers["x-agentsuite-signature"] as string)).toBe(false);
+    expect(await verifySignature(hook.secret!, body, headers["x-atoma-signature"] as string)).toBe(true);
+    expect(await verifySignature("whsec_wrong", body, headers["x-atoma-signature"] as string)).toBe(false);
     const ev = JSON.parse(body) as SuiteEvent;
     expect([ev.type, ev.item, ev.hook]).toEqual(["task.created", t.id, hook.id]);
     let deliveries = await suite.webhooks.deliveries(hook.id!);
@@ -114,17 +114,17 @@ test("webhooks: signed deliveries, history, delete", async () => {
 });
 
 test("errors teach: code, detail and the request that fixes it", async () => {
-  const e = (await suite.get("m99999").catch((x) => x)) as AgentSuiteError;
-  expect(e).toBeInstanceOf(AgentSuiteError);
+  const e = (await suite.get("m99999").catch((x) => x)) as AtomaError;
+  expect(e).toBeInstanceOf(AtomaError);
   expect(e.status).toBe(404);
   expect(e.code).toBe("not_found");
-  const bad = (await suite.webhooks.create({ url: "http://example.com/hook", events: ["task.created"] }).catch((x) => x)) as AgentSuiteError;
+  const bad = (await suite.webhooks.create({ url: "http://example.com/hook", events: ["task.created"] }).catch((x) => x)) as AtomaError;
   expect(bad.code).toBe("invalid_input");
   expect(bad.fix).toMatch(/^POST \/v1\/webhooks/);
 });
 
 test("the owner's token opens a session as the named agent", async () => {
-  const own = new AgentSuite({ token: d.owner, baseUrl: d.url, agent: "sdk-script", model: "test-model" });
+  const own = new Atoma({ token: d.owner, baseUrl: d.url, agent: "sdk-script", model: "test-model" });
   const m = await own.remember("Owner scripts get a session of their own");
   expect(own.session).toMatch(/^s\d+$/);
   expect((await own.get(m.id!)).created_by).toBe("sdk-script");

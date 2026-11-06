@@ -1,0 +1,125 @@
+name: Installers
+
+# Every change gets installers for every OS, each installed and smoke-tested on its own runner
+# (scripts/smoke-installed.mjs: the installed daemon starts, the CLI writes and finds a memory,
+# the shim answers). Pushes to main and pull requests keep them as the run's artifacts, named
+# with the commit; a version tag (v0.2.0) attaches them to its GitHub release.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# A newer push to the same pull request replaces the older run; main and tags build every commit.
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  installer:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest supported Ubuntu: an AppImage runs on systems at least as new as its builder.
+        os: [windows-latest, macos-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            apps/desktop/src-tauri
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 9
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - if: runner.os == 'Windows'
+        run: choco install innosetup -y --no-progress
+
+      - name: Build
+        if: runner.os == 'Windows'
+        run: powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
+      - name: Build
+        if: runner.os != 'Windows'
+        run: bash scripts/build-installer.sh
+
+      # Install what was built, the way a user would, and check what it installed.
+      - name: Install and smoke-test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist\Atoma-Setup-*.exe).FullName
+          Start-Process -Wait -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/TASKS=""'
+          $app = "$env:LOCALAPPDATA\Programs\Atoma"
+          node scripts/smoke-installed.mjs "$app\atomad.exe" "$app\atoma-mcp.exe" "$app\cli\atoma.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Start-Process -Wait -FilePath "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          # The uninstaller finishes from a copy of itself in %TEMP%: give it a moment.
+          for ($i = 0; $i -lt 60 -and (Test-Path "$app\atomad.exe"); $i++) { Start-Sleep -Milliseconds 500 }
+          if (Test-Path "$app\atomad.exe") { throw "the uninstaller left $app\atomad.exe" }
+      - name: Install and smoke-test (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach "$(ls dist/*.dmg)" -nobrowse -readonly -mountpoint /tmp/atoma-dmg
+          app=/tmp/atoma-dmg/Atoma.app/Contents
+          node scripts/smoke-installed.mjs "$app/MacOS/atomad" "$app/MacOS/atoma-mcp" "$app/Resources/cli/atoma"
+          hdiutil detach /tmp/atoma-dmg
+      - name: Install and smoke-test (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          deb=$(ls dist/*.deb)
+          pkg=$(dpkg-deb -f "$deb" Package)
+          sudo apt-get install -y "./$deb"
+          # Wherever the package put them (the paths are the bundler's, read from the package).
+          files=$(dpkg -L "$pkg")
+          daemon=$(grep '/atomad$' <<<"$files" | head -n1)
+          shim=$(grep '/atoma-mcp$' <<<"$files" | head -n1)
+          cli=$(grep '/cli/atoma$' <<<"$files" | head -n1)
+          node scripts/smoke-installed.mjs "$daemon" "$shim" "$cli"
+          sudo apt-get remove -y "$pkg"
+          test ! -e "$daemon" || { echo "removing $pkg left $daemon"; exit 1; }
+          # The AppImage, unpacked (no FUSE on the runner), carries the same three binaries.
+          appimage=$(ls "$PWD"/dist/*.AppImage)
+          chmod +x "$appimage"
+          (cd /tmp && "$appimage" --appimage-extract >/dev/null)
+          find_in() { find /tmp/squashfs-root -path "$1" -type f | head -n1; }
+          node scripts/smoke-installed.mjs "$(find_in '*/atomad')" "$(find_in '*/atoma-mcp')" "$(find_in '*/cli/atoma')"
+
+      # Branch and pull-request builds carry the commit in their names; tags keep the version alone.
+      - name: Name by commit
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        shell: bash
+        run: |
+          short=${GITHUB_SHA::7}
+          for f in dist/*; do
+            base=${f%.*}; ext=${f##*.}
+            mv "$f" "$base-$short.$ext"
+          done
+          ls dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: atoma-${{ runner.os }}-${{ github.run_number }}
+          path: dist/*
+          if-no-files-found: error
+
+      - if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # The three jobs race to create the release; whichever loses finds it made.
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Atoma ${GITHUB_REF_NAME#v}" --notes "See CHANGELOG.md." || true
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber

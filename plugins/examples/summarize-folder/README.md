@@ -22,6 +22,6 @@ PATH). The source is [`app.py`](app.py).
 
 ## Test
 
-`cargo test -p agentsuite-plugins --test examples summarize_folder_python` writes a few files into
+`cargo test -p atoma-plugins --test examples summarize_folder_python` writes a few files into
 a temp workspace, installs the plugin, and checks the summary (it also checks that without the
 `files:<project>` scope the read is refused, proving the plugin acts as the agent).

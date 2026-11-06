@@ -6,7 +6,7 @@
 {#if suite.online === false}
 	<div class="banner" role="alert">
 		<div class="text">
-			<strong>AgentSuite is not running</strong>
+			<strong>Atoma is not running</strong>
 			<span>Agents cannot reach the brain, and this view needs the daemon.</span>
 			{#if suite.startProblem}
 				<span class="problem">{suite.startProblem.message}{suite.startProblem.fix ? `. Fix: ${suite.startProblem.fix}` : ''}</span>

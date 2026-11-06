@@ -11,8 +11,8 @@ use std::fs;
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
-use agentsuite_core::{Error, ErrorCode, ItemId, Result, fmt_ts, now, paths, slug, truncate, untrusted};
-use agentsuite_store::{Store, db_err, rusqlite};
+use atoma_core::{Error, ErrorCode, ItemId, Result, fmt_ts, now, paths, slug, truncate, untrusted};
+use atoma_store::{Store, db_err, rusqlite};
 use base64::prelude::{BASE64_STANDARD, Engine};
 use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
@@ -49,7 +49,7 @@ const VERSIONS_KEPT: i64 = 10;
 // ponytail: a walk per files_search/glob listing, capped; the watcher keeps big trees current.
 const WALK_MAX: usize = 10_000;
 /// Suffix of the temp file a write renames into place; never listed or indexed.
-pub(crate) const TMP: &str = ".agentsuite-tmp";
+pub(crate) const TMP: &str = ".atoma-tmp";
 /// Most files, and bytes, one indexing transaction takes: a big pass lets other writers in
 /// between.
 const CHUNK_FILES: usize = 64;
@@ -812,7 +812,7 @@ pub(crate) fn index_all(store: &Store, project: &str, root: &Path, snaps: impl I
     Ok(done)
 }
 
-/// A file of a project workspace as a device transfer (`agentsuited export`/`import`) carries it.
+/// A file of a project workspace as a device transfer (`atomad export`/`import`) carries it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceFile {
     /// The workspace folder: the project's slug.
@@ -1192,7 +1192,7 @@ impl Brain {
                 mode: Some(if current.is_some() { Mode::Overwrite } else { Mode::Create }),
                 if_match: current.as_deref().map(sha256_hex),
             };
-            let mut ctx = Ctx { agent_id: Some(agentsuite_core::HUMAN.into()), ..Ctx::default() };
+            let mut ctx = Ctx { agent_id: Some(atoma_core::HUMAN.into()), ..Ctx::default() };
             ctx.allow_large_writes();
             match write(self, &ctx, w, ws)?.0 {
                 Reply::Json(v) => Ok(v),

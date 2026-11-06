@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "active": true,
+    "externalBin": ["binaries/atomad", "binaries/atoma-mcp"],
+    "resources": { "binaries/cli/atoma": "cli/atoma" },
+    "category": "Productivity",
+    "shortDescription": "The shared brain for your AIs",
+    "longDescription": "Atoma is a local, persistent shared brain for every AI on this computer: memories, projects, files, tasks, environments and plugins, over MCP and a REST API, with a desktop app that shows and edits everything inside.",
+    "macOS": { "minimumSystemVersion": "11.0" },
+    "linux": { "deb": { "section": "utils" } }
+  }
+}

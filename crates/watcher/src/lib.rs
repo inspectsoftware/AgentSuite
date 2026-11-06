@@ -4,8 +4,8 @@
 //! itself (`mirror.rs`), kept current from the brain's live events. One thread does all of it,
 //! so the mirror's writes and the human's edits to the same notes never race.
 //!
-//! - Workspaces: files changed outside AgentSuite are re-indexed and recorded (`file.changed`
-//!   by `human`, a `files_changed` inbox item); AgentSuite's own writes match the index and
+//! - Workspaces: files changed outside Atoma are re-indexed and recorded (`file.changed`
+//!   by `human`, a `files_changed` inbox item); Atoma's own writes match the index and
 //!   drop out.
 //! - Notes: edits come back as human edits; see `mirror.rs`.
 //! - Other folders: new files become a `download` inbox item, changes a `files_changed` one.
@@ -21,8 +21,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use agentsuite_brain::{Brain, Error, LiveEvent, Result};
-use agentsuite_core::paths;
+use atoma_brain::{Brain, Error, LiveEvent, Result};
+use atoma_core::paths;
 use notify::event::{EventKind, ModifyKind, RenameMode};
 use notify::{RecursiveMode, Watcher as _};
 use serde_json::{Value, json};
@@ -70,13 +70,13 @@ impl Watcher {
         let stopping = Arc::new(AtomicBool::new(false));
         let stop = stopping.clone();
         let thread = std::thread::Builder::new()
-            .name("agentsuite-watcher".into())
+            .name("atoma-watcher".into())
             .spawn(move || Loop::new(brain, &home, opts, events, stop).run(rx))
             .map_err(|e| Error::internal(format!("cannot start the watcher thread: {e}")))?;
         Ok(Watcher { tx, thread: Mutex::new(Some(thread)), stopping })
     }
 
-    /// Writes every note again from the brain (`agentsuited mirror --rebuild` while the daemon
+    /// Writes every note again from the brain (`atomad mirror --rebuild` while the daemon
     /// runs): `{notes, written, moved_away, removed, ms}`.
     pub fn rebuild(&self) -> Result<Value> {
         let (tx, rx) = mpsc::channel();
@@ -101,7 +101,7 @@ impl Drop for Watcher {
     }
 }
 
-/// Writes every note from the brain, for `agentsuited mirror --rebuild` while no daemon runs
+/// Writes every note from the brain, for `atomad mirror --rebuild` while no daemon runs
 /// (the caller holds the home lock).
 pub fn rebuild(brain: &Brain, home: &Path) -> Result<Value> {
     Mirror::new(brain.clone(), home).rebuild()
@@ -361,11 +361,11 @@ mod tests {
     #[test]
     fn noise_is_ignored() {
         let p = |s: &str| s.split('/').map(String::from).collect::<Vec<_>>();
-        assert!(ignored(Kind::Notes, &p(".obsidian/workspace.json")) && ignored(Kind::Notes, &p("memories/.x (m1).md.agentsuite-tmp")));
-        assert!(ignored(Kind::Notes, &p(".agentsuite-mirror.json")) && ignored(Kind::Notes, &p(".trash/x.md")));
+        assert!(ignored(Kind::Notes, &p(".obsidian/workspace.json")) && ignored(Kind::Notes, &p("memories/.x (m1).md.atoma-tmp")));
+        assert!(ignored(Kind::Notes, &p(".atoma-mirror.json")) && ignored(Kind::Notes, &p(".trash/x.md")));
         assert!(!ignored(Kind::Notes, &p("memories/x (m1).md")));
         assert!(ignored(Kind::Workspaces, &p("webapp/.git/index")) && ignored(Kind::Workspaces, &p("webapp/node_modules/x/y.js")));
-        assert!(ignored(Kind::Workspaces, &p("webapp/.plan.md.agentsuite-tmp")) && !ignored(Kind::Workspaces, &p("webapp/.gitignore")));
+        assert!(ignored(Kind::Workspaces, &p("webapp/.plan.md.atoma-tmp")) && !ignored(Kind::Workspaces, &p("webapp/.gitignore")));
         for f in ["foo.zip.crdownload", "foo.part", "~$report.docx", "desktop.ini", ".DS_Store", "x.TMP"] {
             assert!(ignored(Kind::Folder, &p(f)), "{f}");
         }

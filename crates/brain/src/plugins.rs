@@ -1,13 +1,13 @@
 //! `plugins_create`, `plugins_list` and the `plugin_<name>` tools. The brain parses the
 //! arguments, checks the session, scope and write limit and records each call like any tool;
 //! building, approving, loading and running plugins is the [`PluginHost`]'s
-//! (`agentsuite-plugins`), which the daemon registers with [`Brain::set_plugin_host`]. Without
+//! (`atoma-plugins`), which the daemon registers with [`Brain::set_plugin_host`]. Without
 //! one (in-process tests) the tools say so.
 
 use std::sync::Arc;
 
-use agentsuite_core::{Error, ErrorCode, ItemId, Result};
-use agentsuite_perms::approvals::{self, Filed};
+use atoma_core::{Error, ErrorCode, ItemId, Result};
+use atoma_perms::approvals::{self, Filed};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -90,7 +90,7 @@ impl Ctx {
     }
 }
 
-/// What runs plugins (`agentsuite-plugins`). Every method is called inside `Brain::call` after
+/// What runs plugins (`atoma-plugins`). Every method is called inside `Brain::call` after
 /// its checks (session, scope, write limit), except [`PluginHost::decided`], which the human's
 /// approval decision calls, and [`PluginHost::tools`], which tool lists call.
 pub trait PluginHost: Send + Sync + 'static {
@@ -121,7 +121,7 @@ impl Brain {
 
     pub(crate) fn plugin_host(&self) -> Result<&Arc<dyn PluginHost>> {
         self.0.plugins.get().ok_or_else(|| {
-            Error::internal("plugins are not available here: the daemon (agentsuited) runs them").fix("call this tool on a running agentsuited")
+            Error::internal("plugins are not available here: the daemon (atomad) runs them").fix("call this tool on a running atomad")
         })
     }
 
@@ -153,10 +153,10 @@ impl Brain {
     }
 
     /// Withdraws pending plugin approval `a<id>` that a newer version made moot, so the human's
-    /// queue drops it: `expired` with `note`, recorded as `approval.decided` by `agentsuite`.
+    /// queue drops it: `expired` with `note`, recorded as `approval.decided` by `atoma`.
     /// False when it was no longer pending (the human decided it meanwhile).
     pub fn withdraw_plugin_approval(&self, id: i64, note: &str) -> Result<bool> {
-        let who = Who { agent: "agentsuite".into(), session: None };
+        let who = Who { agent: "atoma".into(), session: None };
         self.write(|tx| {
             if !approvals::withdraw(tx, id, &who.agent, note)? {
                 return Ok(false);
@@ -210,7 +210,7 @@ impl Brain {
 
     /// Records `plugin.loaded` (sent live like every event; MCP sessions then send
     /// `notifications/tools/list_changed`) as `agent`: the human whose approval loaded it, or
-    /// `agentsuite` when the daemon reloads one.
+    /// `atoma` when the daemon reloads one.
     pub fn record_plugin_loaded(&self, agent: &str, approval: Option<i64>, summary: &str, data: &Value) -> Result<()> {
         let who = Who { agent: agent.to_string(), session: None };
         self.write(|tx| util::event(tx, &who, "plugin.loaded", approval.map(ItemId::Approval), None, summary, Some(data)).map(drop))
@@ -270,7 +270,7 @@ pub(crate) const HELP_CREATE: &str = r##"Writes a new tool for every agent of th
 - `source` (required, ≤ 64 KB): the whole file. Rust may not use include!, include_str!, include_bytes!, env!, option_env! or #[path].
 - `manifest` (required): `capabilities` (the host imports it uses; [] for none) and `http_allow` (domains for http-fetch).
 
-## The interface (wit/agentsuite-plugin.wit, package agentsuite:plugin@0.1.0)
+## The interface (wit/atoma-plugin.wit, package atoma:plugin@0.1.0)
 Exports: `describe() -> tool-spec {name, description, input-schema, capabilities}` and `call(input: string) -> result<string, string>`. `name` must equal the plugin's name; `description` ≤ 400 chars ending with an example (`Example: plugin_word_count({"text":"a b"})`); `input-schema` a JSON Schema object (the call's arguments are checked against it); `capabilities` the manifest's. `call` gets the arguments as JSON and returns JSON (or text); its error is a message for the agent.
 Capabilities (imports): `brain-search.search(query, limit) -> result<string,string>` (brain_search's JSON, as the calling agent) · `brain-remember.remember(title, text, tags) -> result<string,string>` (memory id; saved untrusted, tagged plugin-<name>) · `files-read.list-files(dir) -> result<list<string>,string>`, `files-read.read(path) -> result<list<u8>,string>` (the calling agent's project workspace, its files:<project> scope) · `files-write.write(path, data) -> result<_,string>`, `files-write.read(path)` (the plugin's own folder only) · `http-fetch.fetch(url) -> result<response{status, content-type, body}, string>` (HTTPS GET of http_allow hosts; never this computer or a private network) · `log.log(message)` (plugin.log; the last lines come back when a call fails).
 
@@ -290,7 +290,7 @@ impl Guest for P {
 }
 export!(P);
 ```
-Imports: `agentsuite::plugin::log::log("...")`, `agentsuite::plugin::http_fetch::fetch(url)`.
+Imports: `atoma::plugin::log::log("...")`, `atoma::plugin::http_fetch::fetch(url)`.
 
 ## Python (app.py)
 ```python
@@ -313,7 +313,7 @@ Imports: `from wit_world.imports import log, files_read` then `log.log("...")`, 
 
 ## JavaScript (plugin.js)
 ```js
-import { log } from 'agentsuite:plugin/log@0.1.0';
+import { log } from 'atoma:plugin/log@0.1.0';
 export function describe() {
   return { name: 'word-count', description: 'Counts words. Example: plugin_word_count({"text":"a b"})',
     inputSchema: JSON.stringify({ type: 'object', properties: { text: { type: 'string' } } }), capabilities: ['log'] };
@@ -335,7 +335,7 @@ A thrown string (or Error) becomes the call's error; host errors throw too.
 
 ## Common errors
 - `needs scope plugins:create`: an approval waits for the human; retry once it is granted.
-- `imports agentsuite:plugin/http-fetch, which the manifest does not declare`: add it to capabilities (and http_allow).
+- `imports atoma:plugin/http-fetch, which the manifest does not declare`: add it to capabilities (and http_allow).
 - `describe() says name 'x'`: return the plugin's own name, and a description with an example.
 - `no toolchain for python`: the daemon builds in Docker/Podman when one runs, else with componentize-py, jco or cargo + the wasm32-wasip2 target on PATH; the error names what to install.
 "##;

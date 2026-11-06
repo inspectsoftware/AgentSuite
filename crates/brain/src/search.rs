@@ -8,8 +8,8 @@
 
 use std::collections::HashMap;
 
-use agentsuite_core::{EntityKind, Error, MemoryKind, Result, parse_ts, untrusted};
-use agentsuite_store::{db_err, rusqlite};
+use atoma_core::{EntityKind, Error, MemoryKind, Result, parse_ts, untrusted};
+use atoma_store::{db_err, rusqlite};
 use rusqlite::Connection;
 use rusqlite::types::Value as Sql;
 use schemars::JsonSchema;
@@ -137,7 +137,7 @@ pub(crate) fn rank(b: &Brain, r: &Search) -> Result<Ranked> {
     let any_kind = mem_kinds.is_empty() && ent_kinds.is_empty();
     let tags = util::clean_tags(r.tags.as_deref().unwrap_or_default(), EXAMPLE)?;
     let since = r.since.as_deref().map(|s| util::ts_arg("since", s, EXAMPLE)).transpose()?;
-    let agent = r.agent.as_deref().map(agentsuite_core::slug);
+    let agent = r.agent.as_deref().map(atoma_core::slug);
     let want_mem = any_kind || !mem_kinds.is_empty();
     let want_ent = r.include_entities.unwrap_or(true) && tags.is_empty() && (any_kind || !ent_kinds.is_empty());
     b.0.embed.wait_if_loading(std::time::Duration::from_millis(1500));

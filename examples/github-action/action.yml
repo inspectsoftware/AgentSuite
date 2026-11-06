@@ -1,8 +1,8 @@
-name: Record release notes in AgentSuite
-description: Saves a published release's notes as a memory in an AgentSuite brain, filed under a project.
+name: Record release notes in Atoma
+description: Saves a published release's notes as a memory in an Atoma brain, filed under a project.
 inputs:
   token:
-    description: An AgentSuite API key with brain:write (store it as a secret).
+    description: An Atoma API key with brain:write (store it as a secret).
     required: true
   url:
     description: The daemon. It listens on 127.0.0.1, so run the job on a self-hosted runner on that computer.

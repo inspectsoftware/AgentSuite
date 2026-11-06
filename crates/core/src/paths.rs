@@ -1,18 +1,18 @@
-//! Where the brain lives on disk. `AGENTSUITE_HOME` overrides everything (tests, portable installs).
+//! Where the brain lives on disk. `ATOMA_HOME` overrides everything (tests, portable installs).
 
 use std::path::{Path, PathBuf};
 
-/// `%APPDATA%\AgentSuite` on Windows, `~/.agentsuite` elsewhere, or `$AGENTSUITE_HOME`.
+/// `%APPDATA%\Atoma` on Windows, `~/.atoma` elsewhere, or `$ATOMA_HOME`.
 pub fn home() -> PathBuf {
-    if let Some(h) = std::env::var_os("AGENTSUITE_HOME").filter(|h| !h.is_empty()) {
+    if let Some(h) = std::env::var_os("ATOMA_HOME").filter(|h| !h.is_empty()) {
         return PathBuf::from(h);
     }
     if cfg!(windows)
         && let Some(d) = dirs::config_dir()
     {
-        return d.join("AgentSuite");
+        return d.join("Atoma");
     }
-    dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".agentsuite")
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".atoma")
 }
 
 pub fn config(home: &Path) -> PathBuf {
@@ -38,12 +38,12 @@ pub fn daemon_addr(home: &Path) -> PathBuf {
 }
 
 /// Locked (OS file lock) by the running daemon for its lifetime, so one daemon serves a home;
-/// `agentsuited import` takes it too, so it never swaps `brain.db` under a running daemon.
+/// `atomad import` takes it too, so it never swaps `brain.db` under a running daemon.
 pub fn lock(home: &Path) -> PathBuf {
     home.join("daemon.lock")
 }
 
-/// Local clone of the brain data repo that `agentsuited sync` commits exports to.
+/// Local clone of the brain data repo that `atomad sync` commits exports to.
 pub fn sync(home: &Path) -> PathBuf {
     home.join("sync")
 }
@@ -74,4 +74,14 @@ pub fn workspaces(home: &Path) -> PathBuf {
 /// The Markdown mirror of memories and entities (an Obsidian vault): `notes/`.
 pub fn notes(home: &Path) -> PathBuf {
     home.join("notes")
+}
+
+/// Remote mode's self-signed certificate and key (`cert.pem`, `key.pem`): `tls/`.
+pub fn tls(home: &Path) -> PathBuf {
+    home.join("tls")
+}
+
+/// The human's own home folder (where a terminal command runs by default).
+pub fn user_home() -> Option<PathBuf> {
+    dirs::home_dir()
 }

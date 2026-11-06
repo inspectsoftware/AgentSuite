@@ -1,4 +1,4 @@
-//! The viewer API (`/api`) on a real agentsuited: the guard on every route, each route's answer
+//! The viewer API (`/api`) on a real atomad: the guard on every route, each route's answer
 //! and a bad input, live events over SSE after real MCP calls, sync that only pushes, and the
 //! `restore` subcommand.
 
@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use agentsuite_brain::{Brain, Config};
+use atoma_brain::{Brain, Config};
 use reqwest::{Method, StatusCode};
 use rmcp::model::CallToolRequestParams;
 use rmcp::service::RunningService;
@@ -18,7 +18,7 @@ use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-/// A running agentsuited, killed on drop.
+/// A running atomad, killed on drop.
 struct Daemon {
     child: Child,
     addr: String,
@@ -42,9 +42,9 @@ fn home(extra_config: &str) -> TempDir {
 fn start(home: &Path, env: &[(&str, OsString)]) -> Daemon {
     let _ = fs::remove_file(home.join("daemon.addr"));
     let log = fs::File::create(home.join("daemon.log")).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_agentsuited"))
-        .env("AGENTSUITE_HOME", home)
-        .env_remove("AGENTSUITE_LOG")
+    let mut child = Command::new(env!("CARGO_BIN_EXE_atomad"))
+        .env("ATOMA_HOME", home)
+        .env_remove("ATOMA_LOG")
         .env_remove("RUST_LOG")
         .envs(env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())
@@ -60,7 +60,7 @@ fn start(home: &Path, env: &[(&str, OsString)]) -> Daemon {
             break a;
         }
         if let Ok(Some(s)) = child.try_wait() {
-            panic!("agentsuited exited ({s}): {}", fs::read_to_string(home.join("daemon.log")).unwrap());
+            panic!("atomad exited ({s}): {}", fs::read_to_string(home.join("daemon.log")).unwrap());
         }
         assert!(Instant::now() < until, "no daemon.addr");
         std::thread::sleep(Duration::from_millis(20));
@@ -293,7 +293,7 @@ async fn routes_answer_and_teach() {
 
     assert_eq!(d.ok(Method::GET, "/api/log", None).await["lines"], json!([]));
     fs::create_dir_all(home.path().join("logs")).unwrap();
-    fs::write(home.path().join("logs").join("agentsuited.log"), "a\nb\nc\n").unwrap();
+    fs::write(home.path().join("logs").join("atomad.log"), "a\nb\nc\n").unwrap();
     assert_eq!(d.ok(Method::GET, "/api/log?lines=2", None).await["lines"], json!(["b", "c"]));
     d.refused(Method::GET, "/api/log?lines=x", None).await;
 
@@ -370,7 +370,7 @@ async fn phase4_routes_answer_and_teach() {
     assert!(j["state"] == "failed" && j["error"].as_str().unwrap().contains("the human stopped it"), "{j}");
     assert_eq!(d.refused(Method::POST, "/api/jobs/j2/stop", None).await.0, StatusCode::CONFLICT);
     let log = d.ok(Method::GET, "/api/jobs/j2/log", None).await;
-    assert!(log["text"].as_str().unwrap().contains("hello from j2") && log["path"] == ".agentsuite/logs/j2.log", "{log}");
+    assert!(log["text"].as_str().unwrap().contains("hello from j2") && log["path"] == ".atoma/logs/j2.log", "{log}");
     d.refused(Method::GET, "/api/jobs/x2", None).await;
     assert_eq!(d.refused(Method::GET, "/api/jobs/j99", None).await.0, StatusCode::NOT_FOUND);
     let calls = d.ok(Method::GET, "/api/timeline?tool=env_exec", None).await;
@@ -445,6 +445,20 @@ async fn phase3_routes_answer_and_teach() {
     assert_eq!(d.ok(Method::GET, "/api/inbox", None).await["items"], json!([]));
     let (code, error) = d.refused(Method::POST, "/api/inbox/i1/dismiss", None).await;
     assert!(code == StatusCode::BAD_REQUEST && error.contains("what you decided"), "{error}");
+    // An empty POST decides without a note, whatever its Content-Type (PowerShell's
+    // Invoke-RestMethod sends a form type), as the agents' fix lines tell the human to do.
+    let args = json!({"path": "y.md", "text": "y", "project": "other"});
+    let Value::Object(args) = args else { unreachable!() };
+    assert_eq!(client.call_tool(CallToolRequestParams::new("files_write").with_arguments(args)).await.unwrap().is_error, Some(true));
+    let r = reqwest::Client::new()
+        .post(d.url("/api/approvals/a2/deny"))
+        .bearer_auth(&d.token)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.json::<Value>().await.unwrap()["status"], "denied");
     let s = d.ok(Method::POST, "/api/agents/codex/scopes", Some(json!({"grant": ["files:webapp"]}))).await;
     assert_eq!(s["scopes"], json!(["brain:read", "brain:write", "files:api", "files:webapp"]));
     d.refused(Method::POST, "/api/agents/codex/scopes", Some(json!({"grant": ["root"]}))).await;
@@ -525,7 +539,7 @@ async fn live_events_stream_over_sse_and_end_on_shutdown() {
     let human = events.iter().find(|e| e["type"] == "event" && e["agent"] == "human").unwrap();
     assert_eq!((&human["event"], &human["item"]), (&json!("memory.created"), &json!("m1")));
 
-    // agentsuited stop is not held up by the open stream.
+    // atomad stop is not held up by the open stream.
     let resp = reqwest::Client::new().post(d.url("/shutdown")).bearer_auth(&d.token).send().await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let until = Instant::now() + Duration::from_secs(10);
@@ -594,11 +608,11 @@ fn remote() -> Option<(TempDir, String, GitEnv)> {
     Some((dir, url, env))
 }
 
-fn agentsuited(home: &Path, args: &[&str], env: &[(&str, OsString)]) -> (Option<i32>, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_agentsuited"))
+fn atomad(home: &Path, args: &[&str], env: &[(&str, OsString)]) -> (Option<i32>, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_atomad"))
         .args(args)
-        .env("AGENTSUITE_HOME", home)
-        .env_remove("AGENTSUITE_LOG")
+        .env("ATOMA_HOME", home)
+        .env_remove("ATOMA_LOG")
         .env_remove("RUST_LOG")
         .envs(env.iter().map(|(k, v)| (k, v)))
         .output()
@@ -631,14 +645,14 @@ async fn sync_from_the_api_only_pushes() {
 
     // Device B takes the brain, changes it and pushes; A would have to import.
     let b = home("");
-    let (code, out) = agentsuited(b.path(), &["sync", "--repo", &url], &env);
+    let (code, out) = atomad(b.path(), &["sync", "--repo", &url], &env);
     assert_eq!(code, Some(0), "{out}");
     brain(b.path()).human_create_memory(serde_json::from_value(json!({"text": "Written on device B"})).unwrap()).unwrap();
-    let (code, out) = agentsuited(b.path(), &["sync"], &env);
+    let (code, out) = atomad(b.path(), &["sync"], &env);
     assert!(code == Some(0) && out.contains("pushed"), "{out}");
     let (status, v) = d.req(Method::POST, "/api/sync", None).await;
     assert_eq!(status, StatusCode::CONFLICT, "{v}");
-    assert!(v["fix"].as_str().unwrap().starts_with("stop the daemon, then agentsuited"), "{v}");
+    assert!(v["fix"].as_str().unwrap().starts_with("stop the daemon, then atomad"), "{v}");
 }
 
 fn toml_string(s: &str) -> String {
@@ -654,20 +668,20 @@ fn restore_subcommand_swaps_in_a_snapshot() {
     b.human_create_memory(serde_json::from_value(json!({"text": "after the snapshot"})).unwrap()).unwrap();
     drop(b);
 
-    let (code, out) = agentsuited(home.path(), &["restore", &name], &[]);
+    let (code, out) = atomad(home.path(), &["restore", &name], &[]);
     assert!(code == Some(1) && out.contains("--yes"), "{out}");
     for bad in ["../brain.db", "..\\brain.db", "sub/x.db", "nope.db", "brain.txt"] {
-        let (code, out) = agentsuited(home.path(), &["restore", bad, "--yes"], &[]);
+        let (code, out) = atomad(home.path(), &["restore", bad, "--yes"], &[]);
         assert!(code == Some(1) && out.contains("fix: "), "{bad}: {out}");
     }
-    assert_eq!(agentsuited(home.path(), &["restore"], &[]).0, Some(2));
+    assert_eq!(atomad(home.path(), &["restore"], &[]).0, Some(2));
 
     let d = start(home.path(), &[]);
-    let (code, out) = agentsuited(home.path(), &["restore", &name, "--yes"], &[]);
-    assert!(code == Some(1) && out.contains("agentsuited is running"), "{out}");
+    let (code, out) = atomad(home.path(), &["restore", &name, "--yes"], &[]);
+    assert!(code == Some(1) && out.contains("atomad is running"), "{out}");
     drop(d);
 
-    let (code, out) = agentsuited(home.path(), &["restore", &name, "--yes"], &[]);
+    let (code, out) = atomad(home.path(), &["restore", &name, "--yes"], &[]);
     assert!(code == Some(0) && out.contains(&format!("restored {name}")) && out.contains("previous brain is saved as"), "{out}");
     let b = brain(home.path());
     let texts: Vec<String> = b.memories(Default::default()).unwrap()["items"].as_array().unwrap().iter().map(|m| m["snippet"].as_str().unwrap().to_string()).collect();

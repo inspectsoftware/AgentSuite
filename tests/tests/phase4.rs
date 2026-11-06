@@ -1,5 +1,5 @@
 //! PHASE4's done checks on one real daemon (temp home), with a model that speaks raw JSON-RPC
-//! through the `agentsuite-mcp` shim (no MCP library): it creates a Python env, runs code and
+//! through the `atoma-mcp` shim (no MCP library): it creates a Python env, runs code and
 //! reads the full log with files_read; a network env waits for the human; it writes each
 //! example plugin through plugins_create, the human approves over `/api`, and the same
 //! connected session gets `notifications/tools/list_changed`, lists `plugin_<name>` and calls
@@ -14,7 +14,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use agentsuite_tests::{DaemonGuard, bins};
+use atoma_tests::{DaemonGuard, bins};
 use reqwest::Method;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -34,15 +34,15 @@ impl Raw {
     async fn start(home: &Path) -> Raw {
         let b = bins(false);
         let mut child = tokio::process::Command::new(&b.shim)
-            .env("AGENTSUITE_HOME", home)
-            .env("AGENTSUITE_DAEMON_BIN", &b.daemon)
-            .env_remove("AGENTSUITE_TOKEN")
+            .env("ATOMA_HOME", home)
+            .env("ATOMA_DAEMON_BIN", &b.daemon)
+            .env_remove("ATOMA_TOKEN")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()
-            .expect("spawn agentsuite-mcp");
+            .expect("spawn atoma-mcp");
         let (tx, out) = mpsc::unbounded_channel();
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
         tokio::spawn(async move {
@@ -166,8 +166,8 @@ async fn approve(d: &DaemonGuard, id: &str) -> Value {
 }
 
 fn unwrap_untrusted(s: &str) -> String {
-    let open = agentsuite_core::untrusted::OPEN;
-    let close = agentsuite_core::untrusted::CLOSE;
+    let open = atoma_core::untrusted::OPEN;
+    let close = atoma_core::untrusted::CLOSE;
     let inner = s.strip_prefix(open).and_then(|s| s.strip_suffix(close)).unwrap_or_else(|| panic!("not wrapped as untrusted: {s}"));
     inner.trim().replace('\r', "")
 }
@@ -274,18 +274,18 @@ async fn delivery(d: &DaemonGuard, path: &str, key: &str, ready: impl Fn(&Value)
 }
 
 fn check_signature(g: &Got, secret: &str) {
-    let want = format!("sha256={}", agentsuite_webhooks::sign(secret.as_bytes(), g.body.as_bytes()));
-    assert_eq!(g.header("X-AgentSuite-Signature"), want, "signature over the exact body");
+    let want = format!("sha256={}", atoma_webhooks::sign(secret.as_bytes(), g.body.as_bytes()));
+    assert_eq!(g.header("X-Atoma-Signature"), want, "signature over the exact body");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn phase4_done_checks_on_a_real_daemon() {
     let started = Instant::now();
-    let home = agentsuite_tests::temp_home("hash");
-    let cfg = std::fs::read_to_string(agentsuite_core::paths::config(home.path())).unwrap();
+    let home = atoma_tests::temp_home("hash");
+    let cfg = std::fs::read_to_string(atoma_core::paths::config(home.path())).unwrap();
     let tools = repo().join(".tools").to_string_lossy().replace('\\', "/");
     let extra = format!("[envs]\nruntime = \"venv\"\ntimeout_secs = 60\n[plugins]\nbuild = \"local\"\ntoolchains = \"{tools}\"\n");
-    std::fs::write(agentsuite_core::paths::config(home.path()), format!("{cfg}{extra}")).unwrap();
+    std::fs::write(atoma_core::paths::config(home.path()), format!("{cfg}{extra}")).unwrap();
     let d = DaemonGuard::start_in(&bins(false).daemon, home.path());
 
     // Webhooks first, so the daemon's 1-minute retry falls while the plugins build.
@@ -304,7 +304,7 @@ async fn phase4_done_checks_on_a_real_daemon() {
     {
         let g = &got.lock().unwrap()[0];
         check_signature(g, &secret);
-        assert_eq!((g.header("X-AgentSuite-Event"), g.header("X-AgentSuite-Hook")), ("task.created", hook_id.as_str()));
+        assert_eq!((g.header("X-Atoma-Event"), g.header("X-Atoma-Hook")), ("task.created", hook_id.as_str()));
         let body: Value = serde_json::from_str(&g.body).unwrap();
         assert_eq!((body["type"].as_str(), body["hook"].as_str()), (Some("task.created"), Some(hook_id.as_str())), "{body}");
         assert!(body.to_string().contains(task["id"].as_str().unwrap()), "{body}");
@@ -420,9 +420,9 @@ async fn phase4_done_checks_on_a_real_daemon() {
         let out = std::process::Command::new("node")
             .arg(repo().join("plugins/examples/install.mjs"))
             .arg("word-count")
-            .env("AGENTSUITE_HOME", home.path())
-            .env_remove("AGENTSUITE_URL")
-            .env_remove("AGENTSUITE_TOKEN")
+            .env("ATOMA_HOME", home.path())
+            .env_remove("ATOMA_URL")
+            .env_remove("ATOMA_TOKEN")
             .output();
         match out {
             Ok(o) => {
@@ -438,7 +438,7 @@ async fn phase4_done_checks_on_a_real_daemon() {
     {
         let g = got.lock().unwrap();
         check_signature(&g[1], &secret);
-        assert_eq!(g[0].header("X-AgentSuite-Delivery"), g[1].header("X-AgentSuite-Delivery"), "a retry is the same delivery");
+        assert_eq!(g[0].header("X-Atoma-Delivery"), g[1].header("X-Atoma-Delivery"), "a retry is the same delivery");
         assert_eq!(g[0].body, g[1].body, "a retry sends the same body");
     }
     let done = delivery(&d, &deliveries, &key, |v| v["state"] == "delivered").await;

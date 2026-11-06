@@ -14,7 +14,7 @@ const fail = (msg, fix) => {
 const token = input("token");
 const url = input("url", "http://127.0.0.1:7878").replace(/\/+$/, "");
 const project = input("project");
-if (!token) fail("no token", "pass with: token: ${{ secrets.AGENTSUITE_TOKEN }} (an API key with brain:write)");
+if (!token) fail("no token", "pass with: token: ${{ secrets.ATOMA_TOKEN }} (an API key with brain:write)");
 const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH ?? fail("GITHUB_EVENT_PATH is not set", "run it on a release event"), "utf8"));
 const release = event.release ?? fail("this event has no release", "trigger the workflow on: release: types: [published]");
 const repo = process.env.GITHUB_REPOSITORY ?? event.repository?.full_name ?? "unknown/repo";
@@ -24,7 +24,7 @@ async function call(method, path, body) {
     method,
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),
-  }).catch((e) => fail(`cannot reach AgentSuite at ${url}: ${e.cause?.message ?? e.message}`, "run the job on the computer running agentsuited (runs-on: self-hosted)"));
+  }).catch((e) => fail(`cannot reach Atoma at ${url}: ${e.cause?.message ?? e.message}`, "run the job on the computer running atomad (runs-on: self-hosted)"));
   const reply = await resp.json().catch(() => ({}));
   if (!resp.ok) fail(reply.detail ?? `HTTP ${resp.status}`, reply.fix);
   return reply;

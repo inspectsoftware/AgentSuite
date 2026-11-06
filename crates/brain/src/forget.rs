@@ -1,9 +1,9 @@
 //! `brain_forget`: soft delete (restorable until purged) with a budget per agent and hour;
 //! beyond it, a `delete` approval for the human.
 
-use agentsuite_core::{Error, ErrorCode, HUMAN, ItemId, Result, now};
-use agentsuite_perms::approvals::{self, Filed};
-use agentsuite_store::{db_err, rusqlite};
+use atoma_core::{Error, ErrorCode, HUMAN, ItemId, Result, now};
+use atoma_perms::approvals::{self, Filed};
+use atoma_store::{db_err, rusqlite};
 use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -106,7 +106,7 @@ pub(crate) fn run(b: &Brain, ctx: &Ctx, r: Forget) -> Result<(Reply, String)> {
 /// Items `agent` forgot in the last hour. The budget counts per agent, from the timeline, so a
 /// new session (or a daemon restart) does not reset it.
 fn forgotten_lately(c: &Connection, agent: &str) -> Result<u32> {
-    let since = agentsuite_core::fmt_ts(chrono::Utc::now() - chrono::Duration::hours(1));
+    let since = atoma_core::fmt_ts(chrono::Utc::now() - chrono::Duration::hours(1));
     c.prepare_cached(
         "SELECT count(*) FROM events WHERE agent_id = ?1 AND ts > ?2 AND type IN ('memory.forgotten', 'entity.forgotten', 'link.forgotten')",
     )

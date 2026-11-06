@@ -1,13 +1,13 @@
 //! MCP adapter: an rmcp [`ServerHandler`] that turns MCP requests into `Brain` calls.
 //!
-//! Tools, resources and prompts are data from `agentsuite_brain` (not `#[tool]` macros) so later
-//! phases can add tools at runtime. One [`AgentSuiteServer`] lives per MCP session; dropping it
+//! Tools, resources and prompts are data from `atoma_brain` (not `#[tool]` macros) so later
+//! phases can add tools at runtime. One [`AtomaServer`] lives per MCP session; dropping it
 //! (client DELETE, idle expiry, stdio EOF) auto-ends the brain session it opened.
 
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use agentsuite_brain::{Brain, Ctx, Error, ErrorCode, Principal, Result};
+use atoma_brain::{Brain, Ctx, Error, ErrorCode, Principal, Result};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, GetPromptRequestParams, GetPromptResponse,
     GetPromptResult, Implementation, InitializeRequestParams, InitializeResult, ListPromptsResult,
@@ -20,14 +20,14 @@ use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde_json::Value;
 
 /// The MCP server for one MCP session: the shared brain plus this connection's [`Ctx`].
-pub struct AgentSuiteServer {
+pub struct AtomaServer {
     brain: Brain,
     ctx: Arc<Mutex<Ctx>>,
     /// Sends `notifications/tools/list_changed` to this session's client when a plugin loads.
     notifier: Mutex<Option<tokio::task::AbortHandle>>,
 }
 
-impl AgentSuiteServer {
+impl AtomaServer {
     pub fn new(brain: Brain) -> Self {
         Self { brain, ctx: Arc::default(), notifier: Mutex::default() }
     }
@@ -39,7 +39,7 @@ impl AgentSuiteServer {
         let task = tokio::spawn(async move {
             loop {
                 match events.recv().await {
-                    Ok(agentsuite_brain::LiveEvent::Event { event, .. }) if event == "plugin.loaded" => {
+                    Ok(atoma_brain::LiveEvent::Event { event, .. }) if event == "plugin.loaded" => {
                         if peer.notify_tool_list_changed().await.is_err() {
                             return;
                         }
@@ -85,7 +85,7 @@ fn protocol_error(e: Error) -> ErrorData {
     }
 }
 
-impl Drop for AgentSuiteServer {
+impl Drop for AtomaServer {
     fn drop(&mut self) {
         if let Some(t) = self.notifier.lock().unwrap_or_else(PoisonError::into_inner).take() {
             t.abort();
@@ -104,13 +104,13 @@ impl Drop for AgentSuiteServer {
     }
 }
 
-impl ServerHandler for AgentSuiteServer {
+impl ServerHandler for AtomaServer {
     fn get_info(&self) -> ServerConfig {
         let caps =
             ServerCapabilities::builder().enable_prompts().enable_resources().enable_tools().enable_tool_list_changed().build();
         ServerConfig::new(caps)
-            .with_server_info(Implementation::new("agentsuite", env!("CARGO_PKG_VERSION")).with_title("AgentSuite"))
-            .with_instructions(agentsuite_brain::INSTRUCTIONS)
+            .with_server_info(Implementation::new("atoma", env!("CARGO_PKG_VERSION")).with_title("Atoma"))
+            .with_instructions(atoma_brain::INSTRUCTIONS)
     }
 
     /// 2026-07-28 drops MCP sessions, and a brain session lives in the per-connection `Ctx`, so
@@ -137,7 +137,7 @@ impl ServerHandler for AgentSuiteServer {
         _cx: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         // Plugins come and go: their tools follow the brain's own (notified on plugin.loaded).
-        let tools = agentsuite_brain::mcp_tools()
+        let tools = atoma_brain::mcp_tools()
             .into_iter()
             .chain(self.brain.plugin_tools())
             .map(|d| {
@@ -175,7 +175,7 @@ impl ServerHandler for AgentSuiteServer {
         _req: Option<PaginatedRequestParams>,
         _cx: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
-        let list = agentsuite_brain::resources()
+        let list = atoma_brain::resources()
             .into_iter()
             .map(|d| Resource::new(d.uri, d.name).with_description(d.description).with_mime_type(d.mime_type))
             .collect();
@@ -187,7 +187,7 @@ impl ServerHandler for AgentSuiteServer {
         _req: Option<PaginatedRequestParams>,
         _cx: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, ErrorData> {
-        let list = agentsuite_brain::resource_templates()
+        let list = atoma_brain::resource_templates()
             .into_iter()
             .map(|d| ResourceTemplate::new(d.uri, d.name).with_description(d.description).with_mime_type(d.mime_type))
             .collect();
@@ -223,7 +223,7 @@ impl ServerHandler for AgentSuiteServer {
         _req: Option<PaginatedRequestParams>,
         _cx: RequestContext<RoleServer>,
     ) -> Result<ListPromptsResult, ErrorData> {
-        let list = agentsuite_brain::prompts()
+        let list = atoma_brain::prompts()
             .into_iter()
             .map(|d| {
                 let args = d.args.iter().map(|&(n, desc, req)| PromptArgument::new(n).with_description(desc).with_required(req));

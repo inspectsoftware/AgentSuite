@@ -3,12 +3,12 @@
 
 use std::path::Path;
 
-use agentsuite_brain::{Brain, Config, Ctx};
-use agentsuite_tests::{Client, DaemonGuard, bins, call_tool, ok, ok_json, write_config};
+use atoma_brain::{Brain, Config, Ctx};
+use atoma_tests::{Client, DaemonGuard, bins, call_tool, ok, ok_json, write_config};
 use rmcp::model::{GetPromptRequestParams, ReadResourceRequestParams, ResourceContents};
 use serde_json::{Value, json};
 
-const TOOLS: [&str; 22] = [
+const TOOLS: [&str; 23] = [
     "session_start",
     "session_end",
     "brain_search",
@@ -30,6 +30,7 @@ const TOOLS: [&str; 22] = [
     "env_create",
     "env_exec",
     "env_list",
+    "connector",
     "suite_help",
 ];
 const PROJECTS: [(&str, &str); 6] = [
@@ -115,7 +116,7 @@ fn seed(home: &Path) {
         .write(|tx| {
             tx.execute("INSERT INTO permissions VALUES ('conformance', 'files:billing-service', 'human', 't')", [])
                 .map(drop)
-                .map_err(agentsuite_store::db_err)
+                .map_err(atoma_store::db_err)
         })
         .unwrap();
     for (path, text) in [
@@ -163,7 +164,7 @@ async fn tools_schemas_and_descriptions() {
     let (_home, _d, c, _) = seeded().await;
     let tools = c.list_all_tools().await.unwrap();
     assert_eq!(tools.iter().map(|t| t.name.as_ref()).collect::<Vec<_>>(), TOOLS);
-    let docs = agentsuite_brain::tools();
+    let docs = atoma_brain::tools();
     for (t, doc) in tools.iter().zip(&docs) {
         let name = t.name.as_ref();
         let schema = Value::Object((*t.input_schema).clone());
@@ -221,6 +222,7 @@ async fn typical_responses_fit_the_budget() {
         ("tasks_claim", json!({"id": "k1"})),
         ("brain_get", json!({"id": "k1"})),
         ("session_note", json!({"text": "Checking that typical replies stay under 2 KB"})),
+        ("connector", json!({})),
         ("session_end", json!({"summary": "Checked response sizes", "learned": ["Typical replies stay under 2 KB"], "next": ["Keep it that way"]})),
     ];
     let mut over = Vec::new();
@@ -238,14 +240,14 @@ async fn typical_responses_fit_the_budget() {
 async fn resources_and_prompts() {
     let (_home, _d, c, _) = seeded().await;
     let uris: Vec<String> = c.list_all_resources().await.unwrap().iter().map(|r| r.uri.clone()).collect();
-    assert_eq!(uris, ["agentsuite://briefing", "agentsuite://profile"]);
+    assert_eq!(uris, ["atoma://briefing", "atoma://profile"]);
     let templates: Vec<String> = c.list_all_resource_templates().await.unwrap().iter().map(|r| r.uri_template.clone()).collect();
-    assert_eq!(templates, ["agentsuite://project/{id}", "agentsuite://entity/{id}"]);
+    assert_eq!(templates, ["atoma://project/{id}", "atoma://entity/{id}"]);
     for (uri, want) in [
-        ("agentsuite://briefing", "# AgentSuite briefing"),
-        ("agentsuite://profile", "Alex, a backend engineer"),
-        ("agentsuite://project/billing-service", "# billing-service (project e2)"),
-        ("agentsuite://entity/Dana%20Kim", "# Dana Kim (person"),
+        ("atoma://briefing", "# Atoma briefing"),
+        ("atoma://profile", "Alex, a backend engineer"),
+        ("atoma://project/billing-service", "# billing-service (project e2)"),
+        ("atoma://entity/Dana%20Kim", "# Dana Kim (person"),
     ] {
         let r = c.read_resource(ReadResourceRequestParams::new(uri)).await.unwrap_or_else(|e| panic!("{uri}: {e}"));
         let ResourceContents::TextResourceContents { text, mime_type, .. } = &r.contents[0] else { panic!("{uri}: not text") };

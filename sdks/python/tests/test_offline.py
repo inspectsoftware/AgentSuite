@@ -10,11 +10,11 @@ import json
 import httpx
 import pytest
 
-from agentsuite import AgentSuite, AgentSuiteError, AsyncAgentSuite, Event, _events
+from atoma import Atoma, AtomaError, AsyncAtoma, Event, _events
 
 
 class Daemon:
-    """Answers like agentsuited across a restart: sessions it forgot are 404 ``is not open on /v1``."""
+    """Answers like atomad across a restart: sessions it forgot are 404 ``is not open on /v1``."""
 
     def __init__(self) -> None:
         self.open: set[str] = set()
@@ -30,10 +30,10 @@ class Daemon:
             self.open.add(sid)
             return httpx.Response(200, json={"session": sid, "briefing": "…"})
         if req.url.path == "/v1/call/suite_help":
-            return httpx.Response(200, text="# AgentSuite\n", headers={"content-type": "text/markdown; charset=utf-8"})
-        sid = req.headers.get("AgentSuite-Session")
+            return httpx.Response(200, text="# Atoma\n", headers={"content-type": "text/markdown; charset=utf-8"})
+        sid = req.headers.get("Atoma-Session")
         if sid not in self.open:
-            problem = {"type": "urn:agentsuite:problem:not_found", "detail": f"session '{sid}' is not open on /v1 for this credential", "fix": "POST /v1/sessions"}
+            problem = {"type": "urn:atoma:problem:not_found", "detail": f"session '{sid}' is not open on /v1 for this credential", "fix": "POST /v1/sessions"}
             return httpx.Response(404, json=problem)
         if req.url.path == "/v1/events":
             return httpx.Response(200, text='data: {"id":"t1","ts":"…","type":"task.created","agent":"bot","summary":"k1"}\n\n', headers={"content-type": "text/event-stream"})
@@ -42,7 +42,7 @@ class Daemon:
 
 def test_a_closed_session_is_opened_again_once():
     d = Daemon()
-    with AgentSuite("owner-token", "http://daemon", agent="bot", http=httpx.Client(transport=httpx.MockTransport(d))) as s:
+    with Atoma("owner-token", "http://daemon", agent="bot", http=httpx.Client(transport=httpx.MockTransport(d))) as s:
         s.remember("before")
         d.open.clear()  # the daemon restarted
         assert s.remember("after")["id"] == "m1"
@@ -50,8 +50,8 @@ def test_a_closed_session_is_opened_again_once():
         d.open.clear()
         assert next(s.events(types=["task.created"])).id == "t1"
         assert (s.session, d.opened) == ("s3", 3)
-    with AgentSuite("owner-token", "http://daemon", agent="bot", session="s9", http=httpx.Client(transport=httpx.MockTransport(d))) as pinned:
-        with pytest.raises(AgentSuiteError) as e:
+    with Atoma("owner-token", "http://daemon", agent="bot", session="s9", http=httpx.Client(transport=httpx.MockTransport(d))) as pinned:
+        with pytest.raises(AtomaError) as e:
             pinned.remember("x")
         assert e.value.code == "not_found" and d.opened == 3
 
@@ -60,11 +60,11 @@ def test_async_reopens_too():
     d = Daemon()
 
     async def main():
-        async with AsyncAgentSuite("owner-token", "http://daemon", agent="bot", http=httpx.AsyncClient(transport=httpx.MockTransport(d))) as s:
+        async with AsyncAtoma("owner-token", "http://daemon", agent="bot", http=httpx.AsyncClient(transport=httpx.MockTransport(d))) as s:
             await s.remember("before")
             d.open.clear()
             assert (await s.remember("after"))["id"] == "m1"
-            assert await s.call("suite_help") == "# AgentSuite\n"
+            assert await s.call("suite_help") == "# Atoma\n"
 
     asyncio.run(main())
     assert d.opened == 2
@@ -72,12 +72,12 @@ def test_async_reopens_too():
 
 def test_text_replies_and_an_unreachable_daemon():
     d = Daemon()
-    with AgentSuite("as_key_test", "http://daemon", http=httpx.Client(transport=httpx.MockTransport(d))) as s:
-        assert s.call("suite_help") == "# AgentSuite\n"
+    with Atoma("as_key_test", "http://daemon", http=httpx.Client(transport=httpx.MockTransport(d))) as s:
+        assert s.call("suite_help") == "# Atoma\n"
         d.down = True
-        with pytest.raises(AgentSuiteError) as e:
+        with pytest.raises(AtomaError) as e:
             s.search("x")
-        assert e.value.code == "unreachable" and "cannot reach agentsuited at http://daemon" in e.value.detail
+        assert e.value.code == "unreachable" and "cannot reach atomad at http://daemon" in e.value.detail
         assert e.value.fix.startswith("start it")
 
 

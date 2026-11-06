@@ -1,14 +1,14 @@
-//! What the watcher and the Markdown mirror (`agentsuite-watcher`) need from the brain: the
+//! What the watcher and the Markdown mirror (`atoma-watcher`) need from the brain: the
 //! data a note shows, the mirror's bookkeeping (`mirror_state`), inbox items, and workspace
-//! files changed outside AgentSuite. The watcher owns the file system side; what the human
+//! files changed outside Atoma. The watcher owns the file system side; what the human
 //! changes in a note comes back through the human operations (`human_*`).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
-use agentsuite_core::{Error, ErrorCode, ItemId, Result, now, paths, slug};
-use agentsuite_store::{db_err, rusqlite};
+use atoma_core::{Error, ErrorCode, ItemId, Result, now, paths, slug};
+use atoma_store::{db_err, rusqlite};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 
@@ -224,13 +224,13 @@ impl Brain {
         })
     }
 
-    /// Settles paths of `workspace` (a project slug) that changed outside AgentSuite (relative,
+    /// Settles paths of `workspace` (a project slug) that changed outside Atoma (relative,
     /// `/`-separated, `""` for the whole workspace; folders are walked, vanished paths drop
     /// everything indexed below them): text is re-indexed for `files_search` (read outside the
     /// writer lock, committed in small transactions), and when anything really changed, one
     /// `file.changed` event (agent `human`) counts the files and a `files_changed` inbox item
     /// lists them (see [`record_changes`]). Files whose size and mtime match the index
-    /// (AgentSuite's own writes) are not even read. Returns the inbox id.
+    /// (Atoma's own writes) are not even read. Returns the inbox id.
     pub fn workspace_changed(&self, workspace: &str, rels: &[String]) -> Result<Option<i64>> {
         let root = paths::workspaces(&self.0.home).join(workspace);
         // A file right in workspaces/ belongs to no project.

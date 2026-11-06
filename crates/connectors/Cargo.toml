@@ -1,0 +1,25 @@
+[package]
+name = "atoma-connectors"
+description = "Atoma connectors: scoped bridges from the brain to this computer's calendars, browsers, clipboard, terminal and git repositories"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+atoma-core.workspace = true
+# The 1 KB head + 3 KB tail view of command output, as env_exec shows it.
+atoma-envs.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+# RRULE expansion with IANA time zones (chrono-tz) for recurring calendar events.
+rrule = "0.14"
+# The TZID names (Europe/Berlin) ICS files use; the same version rrule pulls in.
+chrono-tz = "0.10"
+# The OS clipboard (Windows, macOS, X11/Wayland), text only.
+arboard = { version = "3.7", default-features = false }

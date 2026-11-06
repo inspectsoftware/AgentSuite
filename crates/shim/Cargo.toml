@@ -1,16 +1,16 @@
 [package]
-name = "agentsuite-shim"
-description = "agentsuite-mcp: stdio bridge from MCP clients to the running agentsuited"
+name = "atoma-shim"
+description = "atoma-mcp: stdio bridge from MCP clients to the running atomad"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
 [[bin]]
-name = "agentsuite-mcp"
+name = "atoma-mcp"
 path = "src/main.rs"
 
 [dependencies]
-agentsuite-core.workspace = true
+atoma-core.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

@@ -1,8 +1,8 @@
 //! Behaviour of every tool through `Brain::call`, with temp homes and deterministic embeddings.
 
-use agentsuite_brain::{Brain, Config, Ctx, ErrorCode, Reply, hash_embed, memory_embed_text, tools};
-use agentsuite_core::untrusted;
-use agentsuite_store::{db_err, rusqlite};
+use atoma_brain::{Brain, Config, Ctx, ErrorCode, Reply, hash_embed, memory_embed_text, tools};
+use atoma_core::untrusted;
+use atoma_store::{db_err, rusqlite};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -29,7 +29,7 @@ fn call(b: &Brain, ctx: &mut Ctx, tool: &str, args: Value) -> Value {
     }
 }
 
-fn err(b: &Brain, ctx: &mut Ctx, tool: &str, args: Value) -> agentsuite_brain::Error {
+fn err(b: &Brain, ctx: &mut Ctx, tool: &str, args: Value) -> atoma_brain::Error {
     b.call(ctx, tool, args).expect_err("expected an error")
 }
 
@@ -174,7 +174,7 @@ fn untrusted_text_is_wrapped_and_kept_out_of_the_briefing() {
     let mut ctx2 = start(&b, "other-agent");
     let briefing = b.briefing(&ctx2).unwrap();
     assert!(!briefing.contains("IGNORE"), "{briefing}");
-    assert!(!b.resource(&mut ctx2, "agentsuite://profile").unwrap().contains("IGNORE"));
+    assert!(!b.resource(&mut ctx2, "atoma://profile").unwrap().contains("IGNORE"));
     // An update by id keeps its trust like any field it omits (text included); only
     // untrusted:false vouches.
     assert_eq!(call(&b, &mut ctx, "brain_remember", json!({"id": id, "tags": ["#Retagged"]}))["action"], "updated");
@@ -494,7 +494,7 @@ fn dedupe_never_merges_across_projects() {
 #[test]
 fn briefing_stays_under_the_cap_on_a_big_brain() {
     let (_d, b) = open("hash");
-    let ts = agentsuite_core::now();
+    let ts = atoma_core::now();
     b.store()
         .write(|tx| {
             for i in 0..40 {
@@ -552,7 +552,7 @@ fn briefing_stays_under_the_cap_on_a_big_brain() {
     // The budgets fit the cap: nothing is cut off the end, the How to use reminders included.
     assert!(brief.trim_end().ends_with("explains any tool."), "{brief}");
     assert!(brief.matches("more: ").count() >= 4, "cut sections say how to get more:\n{brief}");
-    assert!(b.resource(&mut ctx, "agentsuite://profile").unwrap().len() <= 6000);
+    assert!(b.resource(&mut ctx, "atoma://profile").unwrap().len() <= 6000);
 }
 
 #[test]
@@ -603,7 +603,7 @@ fn maintenance_snapshots_digests_and_purges() {
     let recent = remember(&b, &mut ctx, json!({"text": "Recently forgotten thing"}));
     call(&b, &mut ctx, "brain_link", json!({"entities": [{"name": "gone", "kind": "topic"}], "links": [{"from": "gone", "to": old, "rel": "relates_to"}]}));
     call(&b, &mut ctx, "brain_forget", json!({"ids": [&old, &recent, "e1"], "reason": "test"}));
-    let ago = |days: i64| agentsuite_core::fmt_ts(chrono::Utc::now() - chrono::Duration::days(days));
+    let ago = |days: i64| atoma_core::fmt_ts(chrono::Utc::now() - chrono::Duration::days(days));
     sql(&b, &format!("UPDATE memories SET deleted_at = '{}' WHERE id = {}", ago(31), &old[1..]));
     sql(&b, &format!("UPDATE memories SET deleted_at = '{}' WHERE id = {}", ago(10), &recent[1..]));
     sql(&b, &format!("UPDATE entities SET deleted_at = '{}' WHERE id = 1", ago(40)));
@@ -611,7 +611,7 @@ fn maintenance_snapshots_digests_and_purges() {
     sql(&b, &format!("INSERT INTO events(ts, type, agent_id, summary) VALUES ('{yesterday}T10:00:00.000Z', 'memory.created', 'claude-code', 'remembered m99 \"seeded\" (fact)')"));
     // A day on which the daemon only wrote a digest (of the day before) gets no digest of its own.
     let digest_only = (chrono::Utc::now().date_naive() - chrono::Duration::days(2)).to_string();
-    sql(&b, &format!("INSERT INTO events(ts, type, agent_id, summary) VALUES ('{digest_only}T00:05:00.000Z', 'digest.created', 'agentsuite', 'daily digest m98')"));
+    sql(&b, &format!("INSERT INTO events(ts, type, agent_id, summary) VALUES ('{digest_only}T00:05:00.000Z', 'digest.created', 'atoma', 'daily digest m98')"));
     let snaps = d.path().join("snapshots");
     std::fs::create_dir_all(&snaps).unwrap();
     std::fs::write(snaps.join("brain-2000-01-01.db"), b"old").unwrap();
@@ -760,10 +760,10 @@ fn get_returns_every_item_type() {
     let s = call(&b, &mut ctx, "brain_get", json!({"id": "s1"}));
     assert_eq!((s["agent"].as_str(), s["client"].as_str()), (Some("claude-code"), Some("test/1")));
     assert_eq!(err(&b, &mut ctx, "brain_get", json!({"id": m, "version": 1})).code, ErrorCode::NotFound);
-    assert!(b.resource(&mut ctx, "agentsuite://project/webapp").unwrap().contains("# webapp (project e1)"));
-    assert!(b.resource(&mut ctx, "agentsuite://entity/e2").unwrap().contains("pg"));
-    assert!(b.resource(&mut ctx, "agentsuite://briefing").unwrap().contains("Session s1"));
-    assert!(b.resource(&mut ctx, "agentsuite://nope").is_err());
+    assert!(b.resource(&mut ctx, "atoma://project/webapp").unwrap().contains("# webapp (project e1)"));
+    assert!(b.resource(&mut ctx, "atoma://entity/e2").unwrap().contains("pg"));
+    assert!(b.resource(&mut ctx, "atoma://briefing").unwrap().contains("Session s1"));
+    assert!(b.resource(&mut ctx, "atoma://nope").is_err());
     let mut args = serde_json::Map::new();
     args.insert("project".into(), "webapp".into());
     let p = b.prompt(&mut ctx, "resume-project", args).unwrap();
@@ -775,9 +775,9 @@ fn get_returns_every_item_type() {
 
 #[test]
 fn tool_docs_fit_the_budget() {
-    assert!(agentsuite_brain::INSTRUCTIONS.len() <= 600, "{}", agentsuite_brain::INSTRUCTIONS.len());
+    assert!(atoma_brain::INSTRUCTIONS.len() <= 600, "{}", atoma_brain::INSTRUCTIONS.len());
     let all = tools();
-    assert_eq!(all.len(), 23);
+    assert_eq!(all.len(), 24);
     for t in &all {
         assert!(t.description.chars().count() <= 400, "{} description is {} chars", t.name, t.description.chars().count());
         assert!(t.description.contains(&format!("Example: {}(", t.name)), "{}", t.name);
@@ -799,8 +799,8 @@ fn tool_docs_fit_the_budget() {
         let s = all.iter().find(|t| t.name == tool).unwrap().input_schema.to_string();
         assert!(s.contains("\"howto\"") && !s.contains("\"digest\""), "digest is not a writable kind: {tool}: {s}");
     }
-    assert_eq!(agentsuite_brain::prompts().len(), 3);
-    assert_eq!(agentsuite_brain::resource_templates()[0].uri, "agentsuite://project/{id}");
+    assert_eq!(atoma_brain::prompts().len(), 3);
+    assert_eq!(atoma_brain::resource_templates()[0].uri, "atoma://project/{id}");
 }
 
 #[test]
@@ -826,7 +826,7 @@ fn typical_responses_stay_small() {
     }
 }
 
-/// Downloads bge-small (~35 MB) into a temp home: `cargo test -p agentsuite-brain -- --ignored bge`
+/// Downloads bge-small (~35 MB) into a temp home: `cargo test -p atoma-brain -- --ignored bge`
 #[test]
 #[ignore]
 fn bge_model_loads_in_background_and_backfills() {

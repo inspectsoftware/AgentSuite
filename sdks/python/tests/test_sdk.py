@@ -12,12 +12,12 @@ import time
 
 import pytest
 
-from agentsuite import AgentSuite, AgentSuiteError, AsyncAgentSuite, Event, verify_signature
+from atoma import Atoma, AtomaError, AsyncAtoma, Event, verify_signature
 
 
 @pytest.fixture
 def suite(daemon):
-    with AgentSuite(daemon.key, daemon.url) as s:
+    with Atoma(daemon.key, daemon.url) as s:
         yield s
 
 
@@ -43,7 +43,7 @@ def test_tasks(suite):
 
 def test_files(suite):
     assert suite.files.write("demo", "notes/plan.md", "# Plan\nship the SDK\n")["version"] == 1
-    with pytest.raises(AgentSuiteError) as e:
+    with pytest.raises(AtomaError) as e:
         suite.files.write("demo", "notes/plan.md", "x")
     assert e.value.code == "conflict" and e.value.fix
     text, etag = suite.files.read_text("demo", "notes/plan.md")
@@ -59,7 +59,7 @@ def test_events(suite, daemon):
     got: list[Event] = []
 
     def follow():
-        with AgentSuite(daemon.key, daemon.url) as s:
+        with Atoma(daemon.key, daemon.url) as s:
             for ev in s.events(types=["task.created"]):
                 got.append(ev)
                 return
@@ -95,8 +95,8 @@ def test_webhooks(suite):
                 break
             time.sleep(0.05)
         headers, body = got[0]
-        assert verify_signature(hook["secret"], body, headers["x-agentsuite-signature"])
-        assert not verify_signature("whsec_wrong", body, headers["x-agentsuite-signature"])
+        assert verify_signature(hook["secret"], body, headers["x-atoma-signature"])
+        assert not verify_signature("whsec_wrong", body, headers["x-atoma-signature"])
         ev = Event.from_json(body)
         assert (ev.type, ev.item, ev.hook) == ("task.created", task["id"], hook["id"])
         for _ in range(50):
@@ -112,16 +112,16 @@ def test_webhooks(suite):
 
 
 def test_errors_teach(suite):
-    with pytest.raises(AgentSuiteError) as e:
+    with pytest.raises(AtomaError) as e:
         suite.get("m99999")
     assert (e.value.status, e.value.code) == (404, "not_found")
-    with pytest.raises(AgentSuiteError) as e:
+    with pytest.raises(AtomaError) as e:
         suite.webhooks.create("http://example.com/hook", ["task.created"])
     assert e.value.code == "invalid_input" and e.value.fix.startswith("POST /v1/webhooks")
 
 
 def test_owner_token_opens_its_own_session(daemon):
-    with AgentSuite(daemon.owner, daemon.url, agent="py-script", model="test-model") as own:
+    with Atoma(daemon.owner, daemon.url, agent="py-script", model="test-model") as own:
         m = own.remember("Owner scripts get a session of their own")
         assert own.session and own.session.startswith("s")
         assert own.get(m["id"])["created_by"] == "py-script"
@@ -140,7 +140,7 @@ def test_generated_api(suite):
 
 def test_async_client(daemon):
     async def main():
-        async with AsyncAgentSuite(daemon.key, daemon.url) as s:
+        async with AsyncAtoma(daemon.key, daemon.url) as s:
             m = await s.remember("Async clients remember too")
             assert (await s.get(m["id"]))["text"] == "Async clients remember too"
             t = await s.tasks.create("Async task")

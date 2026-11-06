@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount, tick, untrack } from 'svelte';
-	import { api, call, qs, toProblem, type Credential, type Delivery, type Secret, type Snapshot, type Webhook } from '../api';
+	import { api, call, qs, toProblem, type Connectors, type Credential, type Delivery, type Secret, type Snapshot, type Webhook } from '../api';
 	import { parseValue, readArray, readKey, setArray, setKey, tomlValue } from '../config';
 	import Dialog from '../components/Dialog.svelte';
 	import Icon from '../components/Icon.svelte';
@@ -41,6 +41,24 @@
 	let folderInput = $state('');
 	let folderProblem = $state<string | null>(null);
 
+	let connectors = $state<Connectors | null>(null);
+	let calendars = $state<string[]>([]);
+	let savedCalendars = $state<string[]>([]);
+	let repos = $state<string[]>([]);
+	let savedRepos = $state<string[]>([]);
+	let calInput = $state('');
+	let repoInput2 = $state('');
+	let connProblem = $state<string | null>(null);
+	const connDirty = $derived(JSON.stringify([calendars, repos]) !== JSON.stringify([savedCalendars, savedRepos]));
+
+	const REMOTE_BIND = '0.0.0.0:7879';
+	let savedRemote = $state({ on: false, bind: REMOTE_BIND, names: '' });
+	let remoteForm = $state({ on: false, bind: REMOTE_BIND, names: '' });
+	const remoteDirty = $derived(remoteForm.on !== savedRemote.on || remoteForm.bind.trim() !== savedRemote.bind || remoteForm.names.trim() !== savedRemote.names);
+	const remote = $derived(suite.status?.remote ?? null);
+	/** The OS the app runs on, for wording (Start with Windows / macOS / Linux). */
+	const os = navigator.userAgent.includes('Windows') ? 'Windows' : navigator.userAgent.includes('Mac') ? 'macOS' : 'Linux';
+
 	let agents = $state<Agent[] | null>(null);
 	let available = $state<string[]>([]);
 	let creds = $state<Credential[]>([]);
@@ -79,7 +97,7 @@
 	const apiKeys = $derived(creds.filter((c) => c.kind === 'api_key' && c.status === 'active'));
 	const MODELS = ['bge-small-en-v1.5', 'hash', 'none'];
 	/** One daemon operation at a time: a restore must not race a restart. */
-	const locked = $derived(suite.starting || suite.stopping || term.running || busy === 'engine' || busy === 'folders');
+	const locked = $derived(suite.starting || suite.stopping || term.running || ['engine', 'folders', 'connectors', 'remote'].includes(busy ?? ''));
 
 	async function checkApps() {
 		[desktop, code, autostart] = await Promise.all([
@@ -104,6 +122,16 @@
 			engine = { ...saved };
 			savedFolders = readArray(r.text, 'watcher', 'folders') ?? [];
 			folders = [...savedFolders];
+			savedCalendars = readArray(r.text, 'connectors', 'calendars') ?? [];
+			calendars = [...savedCalendars];
+			savedRepos = readArray(r.text, 'connectors', 'git_repos') ?? [];
+			repos = [...savedRepos];
+			savedRemote = {
+				on: readKey(r.text, 'remote', 'enabled') === 'true',
+				bind: String(parseValue(readKey(r.text, 'remote', 'bind')) ?? REMOTE_BIND),
+				names: (readArray(r.text, 'remote', 'hostnames') ?? []).join(', ')
+			};
+			remoteForm = { ...savedRemote };
 			// A URL being typed survives a reload (the daemon restarting, a sync).
 			if (!typed) repoInput = String(parseValue(readKey(r.text, 'sync', 'repo')) ?? '');
 		} catch {
@@ -130,12 +158,20 @@
 		}
 	}
 
+	async function loadConnectors() {
+		try {
+			connectors = await api<Connectors>('GET', '/api/connectors');
+		} catch {
+			connectors = null;
+		}
+	}
+
 	onMount(() => {
 		checkApps();
 	});
 
 	$effect(() => {
-		if (suite.online) untrack(() => (loadConfig(), loadSnapshots(), loadAccess(), loadHooks(), loadSecrets()));
+		if (suite.online) untrack(() => (loadConfig(), loadSnapshots(), loadAccess(), loadHooks(), loadSecrets(), loadConnectors()));
 	});
 
 	// The palette opened a section: scroll to it.
@@ -345,6 +381,40 @@
 		}
 	}
 
+	function addCalendar(raw: string) {
+		const v = raw.trim();
+		const url = /^(https?|webcal):\/\/\S+$/i.test(v);
+		const file = /^([a-zA-Z]:[\\/]|\/)/.test(v);
+		if (!url && !file) {
+			connProblem = 'Paste an https:// or webcal:// calendar address, or the full path of an .ics file.';
+			return;
+		}
+		connProblem = null;
+		if (!calendars.includes(v)) calendars = [...calendars, v];
+		calInput = '';
+	}
+
+	async function addRepo(path: string) {
+		connProblem = null;
+		try {
+			const p = await call<string>('check_folder', { path });
+			if (!repos.some((r) => r.toLowerCase() === p.toLowerCase())) repos = [...repos, p];
+			repoInput2 = '';
+		} catch (e) {
+			const p = toProblem(e);
+			connProblem = p.fix ? `${p.message}. ${p.fix}` : p.message;
+		}
+	}
+
+	async function browseRepo() {
+		try {
+			const p = await call<string | null>('pick_folder');
+			if (p) await addRepo(p);
+		} catch (e) {
+			suite.fail(e);
+		}
+	}
+
 	async function run(key: string, cmd: string) {
 		busy = key;
 		try {
@@ -408,12 +478,12 @@
 	}
 
 	/** Writes what changed into config.toml (read fresh, so other edits survive), then restarts the daemon. */
-	async function saveConfig(what: 'engine' | 'folders', change: (text: string) => string) {
+	async function saveConfig(what: 'engine' | 'folders' | 'connectors' | 'remote', change: (text: string) => string) {
 		const n = suite.sessions.length;
 		if (n) {
 			const a = await suite.confirm({
 				title: 'Restart the daemon?',
-				body: `${plural(n, 'agent is', 'agents are')} connected. They lose AgentSuite until their apps restart.`,
+				body: `${plural(n, 'agent is', 'agents are')} connected. They lose Atoma until their apps restart.`,
 				confirm: 'Save and restart'
 			});
 			if (!a) return;
@@ -441,6 +511,28 @@
 
 	const saveFolders = () => saveConfig('folders', (text) => setArray(text, 'watcher', 'folders', folders));
 
+	const saveConnectors = async () => {
+		await saveConfig('connectors', (text) => setArray(setArray(text, 'connectors', 'calendars', calendars), 'connectors', 'git_repos', repos));
+		loadConnectors();
+	};
+
+	async function saveRemote() {
+		if (remoteForm.on && !savedRemote.on) {
+			const a = await suite.confirm({
+				title: 'Let other computers connect?',
+				body: `Atoma will also listen on ${remoteForm.bind.trim() || REMOTE_BIND}, over TLS only. Programs elsewhere need an agent token or API key from Agents and keys, and get exactly its scopes; daemon.token and this app's own API never leave this computer. Your firewall may ask you to allow atomad.`,
+				confirm: 'Turn on'
+			});
+			if (!a) return;
+		}
+		const names = remoteForm.names.split(/[\s,]+/).filter(Boolean);
+		await saveConfig('remote', (text) => {
+			text = setKey(text, 'remote', 'enabled', remoteForm.on ? 'true' : 'false');
+			text = setKey(text, 'remote', 'bind', tomlValue(remoteForm.bind.trim() || REMOTE_BIND));
+			return setArray(text, 'remote', 'hostnames', names);
+		});
+	}
+
 	async function restore(s: Snapshot) {
 		const a = await suite.confirm({
 			title: `Restore the snapshot of ${stamp(s.created_at)}?`,
@@ -456,7 +548,7 @@
 		try {
 			await call('autostart_set', { enabled });
 			autostart = enabled;
-			suite.toast(enabled ? 'The daemon now starts when you sign in to Windows.' : 'The daemon no longer starts with Windows.');
+			suite.toast(enabled ? `The daemon now starts when you sign in to ${os}.` : `The daemon no longer starts with ${os}.`);
 		} catch (e) {
 			autostart = !enabled;
 			suite.fail(e);
@@ -475,7 +567,7 @@
 	const THEMES: [Theme, string][] = [
 		['dark', 'Dark'],
 		['light', 'Light'],
-		['system', 'Match Windows']
+		['system', `Match ${os}`]
 	];
 </script>
 
@@ -510,7 +602,7 @@
 				<div class="who">
 					<span class="name">Claude Code</span>
 					<span class="sub2" class:mono={code?.installed}>
-						{#if !code}Checking…{:else if !code.installed}Claude Code (claude) is not on PATH{:else}claude mcp add --scope user agentsuite{/if}
+						{#if !code}Checking…{:else if !code.installed}Claude Code (claude) is not on PATH{:else}claude mcp add --scope user atoma{/if}
 					</span>
 				</div>
 				{#if code?.connected}
@@ -541,7 +633,7 @@
 			<h2 id="h-sync">Sync and backup</h2>
 			<label class="field"
 				>Brain data repo
-				<input class="input mono" type="url" bind:value={repoInput} placeholder="https://github.com/YOU/AgentSuite-brain" spellcheck="false" />
+				<input class="input mono" type="url" bind:value={repoInput} placeholder="https://github.com/YOU/Atoma-brain" spellcheck="false" />
 			</label>
 			<div class="muted line">
 				{#if suite.status?.sync?.last_sync_at}
@@ -615,7 +707,7 @@
 			</button>
 			<label class="check">
 				<input type="checkbox" checked={autostart ?? false} disabled={autostart === null} onchange={(e) => setAutostart(e.currentTarget.checked)} />
-				Start the daemon when Windows starts
+				Start the daemon when I sign in to {os}
 			</label>
 		</section>
 
@@ -661,6 +753,112 @@
 			{#if folderProblem}<div class="err">{folderProblem}</div>{/if}
 			<button type="button" class="btn primary start" disabled={!on || !foldersDirty || locked} onclick={saveFolders}>
 				{#if busy === 'folders'}<span class="spin"></span>{/if}Save and restart daemon
+			</button>
+		</section>
+
+		<section aria-labelledby="h-connectors" class="panel sec">
+			<h2 id="h-connectors">Connectors</h2>
+			<div class="muted line">
+				Agents reach this computer through connectors. Each is a scope you grant per agent (in Agents and keys, or when you approve its request), and every terminal command
+				asks you first, each time. What they read reaches agents marked as untrusted.
+			</div>
+			{#if connectors}
+				<ul class="folders">
+					{#each connectors.connectors as c (c.name)}
+						<li class="snap">
+							<span class="cname">{c.name}</span>
+							<span class="small ellipsis" class:muted={c.ready} class:new={!c.ready} title={c.detail}>{c.ready ? c.detail : `not set up: ${c.detail}`}</span>
+							<span class="small muted ellipsis" title={c.agents.join(', ')}>{c.agents.length ? c.agents.join(', ') : 'no agent'}</span>
+						</li>
+					{/each}
+				</ul>
+			{:else}
+				<div class="muted line">{on ? 'Loading connectors…' : 'Start the daemon to set up connectors.'}</div>
+			{/if}
+			<h3 class="label-caps">Calendars (ICS files and feeds)</h3>
+			<ul class="folders">
+				{#each calendars as c (c)}
+					<li class="snap">
+						<span class="mono ellipsis sname" title={c}>{c}</span>
+						{#if !savedCalendars.includes(c)}<span class="small new">not saved</span>{/if}
+						<button type="button" class="btn sm outline" aria-label="Remove calendar {c}" onclick={() => (calendars = calendars.filter((x) => x !== c))}>Remove</button>
+					</li>
+				{:else}
+					<li class="muted line">No calendars. A calendar app's "secret address in iCal format" or an exported .ics file works.</li>
+				{/each}
+			</ul>
+			<form
+				class="addrow"
+				onsubmit={(e) => {
+					e.preventDefault();
+					if (calInput.trim()) addCalendar(calInput);
+				}}
+			>
+				<label class="sr-only" for="cal-add">Calendar address or .ics file</label>
+				<input id="cal-add" class="input mono" bind:value={calInput} placeholder="https://calendar.example.com/basic.ics" spellcheck="false" disabled={configText === null} />
+				<button type="submit" class="btn md outline" disabled={!calInput.trim() || configText === null}>Add</button>
+			</form>
+			<h3 class="label-caps">Git repositories (read-only)</h3>
+			<ul class="folders">
+				{#each repos as r (r)}
+					<li class="snap">
+						<span class="mono ellipsis sname" title={r}>{r}</span>
+						{#if !savedRepos.includes(r)}<span class="small new">not saved</span>{/if}
+						<button type="button" class="btn sm outline" aria-label="Remove repository {r}" onclick={() => (repos = repos.filter((x) => x !== r))}>Remove</button>
+					</li>
+				{:else}
+					<li class="muted line">No repositories. Agents see status, log, diffs and commits of the ones you add.</li>
+				{/each}
+			</ul>
+			<form
+				class="addrow"
+				onsubmit={(e) => {
+					e.preventDefault();
+					if (repoInput2.trim()) addRepo(repoInput2);
+				}}
+			>
+				<label class="sr-only" for="repo-add">Repository folder</label>
+				<input id="repo-add" class="input mono" bind:value={repoInput2} placeholder="C:\code\webapp" spellcheck="false" disabled={configText === null} />
+				<button type="submit" class="btn md outline" disabled={!repoInput2.trim() || configText === null}>Add</button>
+				<button type="button" class="btn md outline" disabled={configText === null} onclick={browseRepo}><Icon name="folder" size={14} />Browse…</button>
+			</form>
+			{#if connProblem}<div class="err">{connProblem}</div>{/if}
+			{#if connectors?.profiles.length}
+				<div class="muted line small">Browser profiles found (read from copies, never changed): {connectors.profiles.map((p) => `${p.browser} (${p.profile})`).join(', ')}.</div>
+			{/if}
+			<button type="button" class="btn primary start" disabled={!on || !connDirty || locked} onclick={saveConnectors}>
+				{#if busy === 'connectors'}<span class="spin"></span>{/if}Save and restart daemon
+			</button>
+		</section>
+
+		<section aria-labelledby="h-remote" class="panel sec">
+			<h2 id="h-remote">Remote access</h2>
+			<div class="muted line">
+				Lets programs on other computers use this brain over TLS, with an agent token or API key from Agents and keys (and only its scopes). daemon.token and this app's API
+				stay on this computer.
+			</div>
+			<label class="check">
+				<input type="checkbox" bind:checked={remoteForm.on} disabled={configText === null} />
+				Let other computers connect
+			</label>
+			<label class="field">Listen on <input class="input mono" bind:value={remoteForm.bind} placeholder={REMOTE_BIND} spellcheck="false" disabled={configText === null || !remoteForm.on} /></label>
+			<label class="field"
+				>Names (optional) <input class="input mono" bind:value={remoteForm.names} placeholder="this computer's name and addresses" spellcheck="false" disabled={configText === null || !remoteForm.on} /></label
+			>
+			{#if remote?.enabled && remote.error}
+				<div class="err">Remote access is off: {remote.error}</div>
+			{:else if remote?.enabled && remote.urls}
+				<div class="line small">Clients connect to <span class="mono">{remote.urls[0]}</span>{remote.urls.length > 1 ? ` (or ${remote.urls.slice(1, 3).join(', ')})` : ''}.</div>
+				<div class="line small">
+					{remote.self_signed ? 'Self-signed certificate' : 'Certificate'}: <span class="mono">{remote.cert_file}</span>. Fingerprint (SHA-256), for clients to pin:
+				</div>
+				<div class="addrow">
+					<span class="mono small ellipsis" title={remote.fingerprint}>{remote.fingerprint}</span>
+					<button type="button" class="btn sm outline" onclick={() => copy(remote.fingerprint ?? '', 'fingerprint')}>Copy</button>
+				</div>
+			{/if}
+			<button type="button" class="btn primary start" disabled={!on || !remoteDirty || locked} onclick={saveRemote}>
+				{#if busy === 'remote'}<span class="spin"></span>{/if}Save and restart daemon
 			</button>
 		</section>
 
@@ -734,7 +932,7 @@
 				<button type="button" class="btn sm outline" disabled={!on || !apiKeys.length} onclick={() => startHook(apiKeys[0].agent)}><Icon name="plus" size={14} />Webhook</button>
 			</div>
 			<div class="muted line">
-				Each API key's hooks get the brain's events at a URL, signed (X-AgentSuite-Signature: sha256=HMAC of the body) with a secret only the key's program holds; programs also
+				Each API key's hooks get the brain's events at a URL, signed (X-Atoma-Signature: sha256=HMAC of the body) with a secret only the key's program holds; programs also
 				register them with POST /v1/webhooks. A failed delivery is tried again after 1, 3, 9, 27, 81 and 243 minutes and 6 hours, then given up; Retry sends it once more now.
 			</div>
 			{#if hooks === null}
@@ -819,7 +1017,7 @@
 		<section aria-labelledby="h-secrets" class="panel sec">
 			<h2 id="h-secrets">Secrets</h2>
 			<div class="muted line">
-				Values environments ask for (env_create "secrets"), kept in this computer's OS keychain{secrets?.service ? ` (service ${secrets.service})` : ''}. AgentSuite never shows
+				Values environments ask for (env_create "secrets"), kept in this computer's OS keychain{secrets?.service ? ` (service ${secrets.service})` : ''}. Atoma never shows
 				them; an env gets one only after you approve its request, as an environment variable redacted from job output, logs and replies.
 			</div>
 			<ul class="folders">
@@ -899,7 +1097,7 @@
 
 <Dialog open={created !== null} title="Copy it now: it is shown only once" onclose={() => (created = null)}>
 	{#if created}
-		<p class="muted line">{created.note ?? `The ${created.kind === 'api_key' ? 'API key' : 'agent token'} ${created.name} for ${created.agent}. AgentSuite keeps only its hash.`}</p>
+		<p class="muted line">{created.note ?? `The ${created.kind === 'api_key' ? 'API key' : 'agent token'} ${created.name} for ${created.agent}. Atoma keeps only its hash.`}</p>
 		<div class="secret mono" aria-label="Secret">{created.secret}</div>
 	{/if}
 	{#snippet actions()}
@@ -925,7 +1123,7 @@
 					{#each apiKeys as k (k.id)}<option value={k.agent}>{k.name} ({k.agent})</option>{/each}
 				</select>
 			</label>
-			<label class="field">URL (https, or http to this computer or a private network) <input class="input mono" type="url" bind:value={hookForm.url} required placeholder="https://example.com/agentsuite" spellcheck="false" /></label>
+			<label class="field">URL (https, or http to this computer or a private network) <input class="input mono" type="url" bind:value={hookForm.url} required placeholder="https://example.com/atoma" spellcheck="false" /></label>
 			<label class="field">Events (comma-separated; * for every event) <input class="input mono" bind:value={hookForm.events} required spellcheck="false" /></label>
 			<div class="quick" role="group" aria-label="Common events">
 				{#each QUICK_EVENTS as ev (ev)}
@@ -954,7 +1152,7 @@
 
 <Dialog open={hookMade !== null} title="Copy the secret now: it is shown only once" onclose={() => (hookMade = null)}>
 	{#if hookMade}
-		<p class="muted line">Webhook {hookMade.id} for {hookMade.url}. Its program checks each POST: X-AgentSuite-Signature is sha256= and the hex HMAC-SHA256 of the raw body, keyed with this secret.</p>
+		<p class="muted line">Webhook {hookMade.id} for {hookMade.url}. Its program checks each POST: X-Atoma-Signature is sha256= and the hex HMAC-SHA256 of the raw body, keyed with this secret.</p>
 		<div class="secret mono" aria-label="Webhook secret">{hookMade.secret}</div>
 	{/if}
 	{#snippet actions()}
@@ -972,7 +1170,7 @@
 			saveSecret();
 		}}
 	>
-		<p class="muted line">Stored in the OS keychain, not in the brain; it is not shown again, here or anywhere in AgentSuite.</p>
+		<p class="muted line">Stored in the OS keychain, not in the brain; it is not shown again, here or anywhere in Atoma.</p>
 		<label class="field"
 			>Value
 			<!-- svelte-ignore a11y_autofocus -->
@@ -1153,6 +1351,18 @@
 	.sname {
 		flex: 1;
 		font-size: 12px;
+	}
+
+	.cname {
+		width: 72px;
+		flex: none;
+		font-weight: 600;
+		font-size: 13px;
+	}
+
+	.snap .ellipsis + .ellipsis {
+		flex: 1;
+		text-align: right;
 	}
 
 	.small {

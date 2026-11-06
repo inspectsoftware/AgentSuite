@@ -1,4 +1,4 @@
-//! AgentSuite plugins: tools AIs write in Rust, Python or JavaScript, built into WebAssembly
+//! Atoma plugins: tools AIs write in Rust, Python or JavaScript, built into WebAssembly
 //! components ([`builder`]: containers when Docker or Podman answers, else local toolchains),
 //! checked (a component, the world's exports, imports within the declared capabilities, a sound
 //! `describe()`), held `pending` until the human approves them, then loaded with no restart as
@@ -22,8 +22,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 use std::time::{Duration, Instant};
 
-use agentsuite_brain::{Brain, Caller, Ctx, Error, ErrorCode, Language, Manifest, PluginCreate, PluginHost, PluginList, Result, ToolDoc};
-use agentsuite_core::{now, truncate, untrusted};
+use atoma_brain::{Brain, Caller, Ctx, Error, ErrorCode, Language, Manifest, PluginCreate, PluginHost, PluginList, Result, ToolDoc};
+use atoma_core::{now, truncate, untrusted};
 pub use builder::Mode;
 pub use fetch::is_public;
 pub use runtime::{FUEL, MEMORY_MAX, WALL};
@@ -65,7 +65,7 @@ impl Default for Config {
     }
 }
 
-/// A host capability: one `interface` of `wit/agentsuite-plugin.wit`.
+/// A host capability: one `interface` of `wit/atoma-plugin.wit`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Cap {
     BrainSearch,
@@ -208,7 +208,7 @@ impl Plugins {
                 v.state = State::Failed;
                 v.errors = vec!["the daemon stopped during the build: call plugins_create again".into()];
             }
-            self.refresh(brain, &mut rec, "agentsuite");
+            self.refresh(brain, &mut rec, "atoma");
             if let Some(v) = rec.versions.iter_mut().find(|v| v.state == State::Active) {
                 match self.load(&name, v) {
                     Ok(l) => drop(self.active_mut().insert(l.doc.name.to_string(), l)),
@@ -352,7 +352,7 @@ impl Plugins {
     fn pre(&self, component: &wasmtime::component::Component, sandbox: &host::Sandbox) -> std::result::Result<PluginPre<Host>, String> {
         let linker = self.rt.linker(sandbox).map_err(|e| format!("{e:#}"))?;
         let pre = linker.instantiate_pre(component).map_err(|e| format!("it cannot be linked: {e:#}"))?;
-        PluginPre::new(pre).map_err(|e| format!("it does not export describe() and call() as wit/agentsuite-plugin.wit says: {e:#}"))
+        PluginPre::new(pre).map_err(|e| format!("it does not export describe() and call() as wit/atoma-plugin.wit says: {e:#}"))
     }
 
     fn sandbox(&self, name: &str, caps: &[Cap], m: &Manifest) -> Arc<host::Sandbox> {
@@ -463,7 +463,7 @@ impl Plugins {
                 WAIT.as_secs()
             ),
             State::Pending => format!(
-                "approval a{} waits for the human (AgentSuite app, Approvals); {tool} appears in your tool list once it is approved. plugins_list({{\"name\":\"{name}\"}}) shows its state",
+                "approval a{} waits for the human (Atoma app, Approvals); {tool} appears in your tool list once it is approved. plugins_list({{\"name\":\"{name}\"}}) shows its state",
                 v.approval.unwrap_or_default()
             ),
             State::Active => format!("active: call {tool}"),
@@ -579,7 +579,7 @@ impl PluginHost for Plugins {
         let (version, again) = 'version: {
             let _g = self.lock();
             let mut rec = self.read(&req.name)?.unwrap_or_else(|| Record { name: req.name.clone(), ..Record::default() });
-            self.refresh(brain, &mut rec, "agentsuite");
+            self.refresh(brain, &mut rec, "atoma");
             if let Some(v) = rec.versions.iter().find(|v| v.state == State::Building) {
                 if v.sha256 == sha {
                     break 'version (v.version, true);
@@ -679,7 +679,7 @@ impl PluginHost for Plugins {
             if rec.versions.is_empty() {
                 continue;
             }
-            self.refresh(brain, &mut rec, "agentsuite");
+            self.refresh(brain, &mut rec, "atoma");
             self.write(&rec)?;
             rows.push(self.row(&rec, req.name.is_some()));
         }
@@ -733,7 +733,7 @@ impl PluginHost for Plugins {
         };
         if rec.versions[i].state == State::Pending {
             if approved {
-                self.activate(brain, &mut rec, i, id, agentsuite_core::HUMAN);
+                self.activate(brain, &mut rec, i, id, atoma_core::HUMAN);
             } else {
                 rec.versions[i].state = State::Disabled;
                 rec.versions[i].note = Some(denied_note(id, a["note"].as_str()));
@@ -871,10 +871,10 @@ fn check_imports(engine: &wasmtime::Engine, c: &wasmtime::component::Component, 
     Ok(())
 }
 
-/// Whether import `name` is allowed: a declared `agentsuite:plugin/<cap>` or an inert WASI
+/// Whether import `name` is allowed: a declared `atoma:plugin/<cap>` or an inert WASI
 /// interface the host links. The error teaches what to do.
 fn classify_import(name: &str, caps: &[Cap]) -> std::result::Result<(), String> {
-    if let Some(rest) = name.strip_prefix("agentsuite:plugin/") {
+    if let Some(rest) = name.strip_prefix("atoma:plugin/") {
         let iface = rest.split('@').next().unwrap_or(rest);
         match Cap::parse(iface) {
             Some(cap) if caps.contains(&cap) => Ok(()),
@@ -882,7 +882,7 @@ fn classify_import(name: &str, caps: &[Cap]) -> std::result::Result<(), String> 
                 "the component imports {name}, which the manifest does not declare: add \"{}\" to manifest.capabilities (the human approves it), or stop using it",
                 cap.name()
             )),
-            None => Err(format!("the component imports {name}, which AgentSuite does not provide")),
+            None => Err(format!("the component imports {name}, which Atoma does not provide")),
         }
     } else if WASI_LINKED.iter().any(|p| name.starts_with(p)) {
         Ok(())
@@ -964,13 +964,13 @@ mod tests {
     #[test]
     fn imports_outside_the_declared_capabilities_are_rejected() {
         // Declared and linked WASI pass.
-        classify_import("agentsuite:plugin/log@0.1.0", &[Cap::Log]).unwrap();
+        classify_import("atoma:plugin/log@0.1.0", &[Cap::Log]).unwrap();
         classify_import("wasi:io/streams@0.2.0", &[]).unwrap();
         // An undeclared capability is named, with what to do.
-        let e = classify_import("agentsuite:plugin/http-fetch@0.1.0", &[Cap::Log]).unwrap_err();
+        let e = classify_import("atoma:plugin/http-fetch@0.1.0", &[Cap::Log]).unwrap_err();
         assert!(e.contains("http-fetch") && e.contains("manifest.capabilities"), "{e}");
         // A host interface that is not a capability, and WASI the host does not link, are refused.
-        assert!(classify_import("agentsuite:plugin/exec@0.1.0", &Cap::ALL).unwrap_err().contains("does not provide"));
+        assert!(classify_import("atoma:plugin/exec@0.1.0", &Cap::ALL).unwrap_err().contains("does not provide"));
         let w = classify_import("wasi:sockets/tcp@0.2.0", &[]);
         assert!(w.is_ok(), "sockets are linked but inert");
         let other = classify_import("wasi:http/outgoing-handler@0.2.0", &[]).unwrap_err();
@@ -990,7 +990,7 @@ mod tests {
 
     #[test]
     fn the_rust_template_passes_the_rust_check() {
-        let help = agentsuite_brain::tools().into_iter().find(|t| t.name == "plugins_create").unwrap().help;
+        let help = atoma_brain::tools().into_iter().find(|t| t.name == "plugins_create").unwrap().help;
         let block = help.split("```rust\n").nth(1).and_then(|b| b.split("```").next()).expect("a ```rust block in plugins_create's help");
         builder::check_rust(block).unwrap_or_else(|e| panic!("the template fails its own check: {e}"));
         assert!(block.contains("export!(P)"), "{block}");

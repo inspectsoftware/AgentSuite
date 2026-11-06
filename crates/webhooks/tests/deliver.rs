@@ -7,8 +7,8 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use agentsuite_brain::{Brain, Config, Ctx, ErrorCode, NewCredential, Reply};
-use agentsuite_webhooks::{Options, sign, start};
+use atoma_brain::{Brain, Config, Ctx, ErrorCode, NewCredential, Reply};
+use atoma_webhooks::{Options, sign, start};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use serde_json::{Value, json};
@@ -104,11 +104,11 @@ fn signed_retried_and_recorded() {
         let ev: Value = serde_json::from_str(body).unwrap();
         assert_eq!((ev["type"].as_str(), ev["hook"].as_str()), (Some("memory.created"), Some(id.as_str())), "{ev}");
         assert!(ev["id"].as_str().unwrap().starts_with('t') && ev["item"].as_str().unwrap().starts_with('m'), "{ev}");
-        assert_eq!(h["x-agentsuite-signature"], format!("sha256={}", sign(secret.as_bytes(), body.as_bytes())));
-        assert_eq!(h["x-agentsuite-event"], "memory.created");
-        assert_eq!(h["x-agentsuite-hook"], id.as_str());
+        assert_eq!(h["x-atoma-signature"], format!("sha256={}", sign(secret.as_bytes(), body.as_bytes())));
+        assert_eq!(h["x-atoma-event"], "memory.created");
+        assert_eq!(h["x-atoma-hook"], id.as_str());
         assert_eq!(h["content-type"], "application/json");
-        assert!(got.iter().all(|(g, b)| b == body && g["x-agentsuite-delivery"] == h["x-agentsuite-delivery"]), "retries send the same delivery");
+        assert!(got.iter().all(|(g, b)| b == body && g["x-atoma-delivery"] == h["x-atoma-delivery"]), "retries send the same delivery");
 
         let hist = || call(&b, &mut session(&b, "cli", false), "webhooks", json!({"action": "deliveries", "id": id}));
         let mut page = hist();
@@ -224,7 +224,7 @@ fn keys_own_their_hooks_and_agent_tokens_cannot_make_any() {
 fn never_the_daemon_itself() {
     on_runtime(async |home| {
         let b = brain(home);
-        std::fs::write(agentsuite_core_addr(home), "127.0.0.1:7999").unwrap();
+        std::fs::write(atoma_core_addr(home), "127.0.0.1:7999").unwrap();
         let mut ctx = session(&b, "cli", false);
         for url in ["http://127.0.0.1:7999/v1/memories", "http://localhost:7999/x", "http://[::1]:7999/"] {
             let e = b.call(&mut ctx, "webhooks", json!({"action": "create", "url": url, "events": ["*"]})).unwrap_err();
@@ -250,7 +250,7 @@ fn never_the_daemon_itself() {
     });
 }
 
-fn agentsuite_core_addr(home: &std::path::Path) -> std::path::PathBuf {
+fn atoma_core_addr(home: &std::path::Path) -> std::path::PathBuf {
     home.join("daemon.addr")
 }
 
@@ -264,7 +264,7 @@ fn the_human_registers_a_hook_for_a_key_and_retries_a_failed_delivery() {
         let wake = start(b.clone(), opts(1), stop);
         let key: NewCredential = serde_json::from_value(json!({"kind": "api_key", "name": "ci", "scopes": ["brain:read"]})).unwrap();
         b.human_create_credential(key).unwrap();
-        let new = |key: &str| agentsuite_brain::NewWebhook { key: key.into(), url: format!("http://{addr}/hook"), events: vec!["task.created".into()], project: None };
+        let new = |key: &str| atoma_brain::NewWebhook { key: key.into(), url: format!("http://{addr}/hook"), events: vec!["task.created".into()], project: None };
         let e = b.human_create_webhook(new("codex")).unwrap_err();
         assert!(e.message.contains("not an API key") && e.fix.as_deref().unwrap().contains("/api/credentials"), "{e}");
         let hook = b.human_create_webhook(new("key-ci")).unwrap();

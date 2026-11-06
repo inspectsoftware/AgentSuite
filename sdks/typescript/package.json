@@ -1,7 +1,7 @@
 {
-  "name": "@agentsuite/sdk",
+  "name": "@atoma/sdk",
   "version": "0.1.0",
-  "description": "AgentSuite's REST API /v1 for TypeScript and JavaScript: remember, search, tasks, files, webhooks and live events",
+  "description": "Atoma's REST API /v1 for TypeScript and JavaScript: remember, search, tasks, files, webhooks and live events",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",

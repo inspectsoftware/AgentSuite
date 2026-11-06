@@ -1,6 +1,6 @@
 [package]
-name = "agentsuite-core"
-description = "Domain types, ids, errors and paths shared by every AgentSuite crate"
+name = "atoma-core"
+description = "Domain types, ids, errors and paths shared by every Atoma crate"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

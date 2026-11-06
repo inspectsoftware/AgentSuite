@@ -1,15 +1,16 @@
 [package]
-name = "agentsuite-brain"
-description = "Memory, entities, links, timeline, search and sessions: the AgentSuite service layer"
+name = "atoma-brain"
+description = "Memory, entities, links, timeline, search and sessions: the Atoma service layer"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-agentsuite-core.workspace = true
-agentsuite-envs.workspace = true
-agentsuite-store.workspace = true
-agentsuite-perms.workspace = true
+atoma-connectors.workspace = true
+atoma-core.workspace = true
+atoma-envs.workspace = true
+atoma-store.workspace = true
+atoma-perms.workspace = true
 base64.workspace = true
 chrono.workspace = true
 fastembed.workspace = true
@@ -29,4 +30,4 @@ tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
-agentsuite-perms.workspace = true
+atoma-perms.workspace = true

@@ -2,11 +2,11 @@
 //! workspace files, agents and scopes, approval previews, entity history, the inbox, and the
 //! briefing fixes (no repeats between Core and Project, local times).
 
-use agentsuite_brain::{
+use atoma_brain::{
     ApprovalList, Ask, Brain, Config, Ctx, ErrorCode, FileQuery, FileVersion, GraphQuery, InboxList, LiveEvent, MemoryList, Reply,
     ScopeChange, SessionList, TaskList, TaskPatch, TimelineList,
 };
-use agentsuite_core::local_short;
+use atoma_core::local_short;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -178,7 +178,7 @@ fn a_human_edit_of_a_task_stands_against_agents_for_a_minute() {
     // An agent that read the human's change passes its version.
     call(&b, &mut codex, "tasks_update", json!({"id": "k1", "body": "Waiting for legal", "if_version": 3}));
     b.human_patch_task("k1", patch(json!({"priority": 1}))).unwrap();
-    b.store().write(|c| c.execute("UPDATE tasks SET updated_at = '2020-01-01T00:00:00.000Z'", []).map_err(agentsuite_store::db_err)).unwrap();
+    b.store().write(|c| c.execute("UPDATE tasks SET updated_at = '2020-01-01T00:00:00.000Z'", []).map_err(atoma_store::db_err)).unwrap();
     call(&b, &mut codex, "tasks_update", json!({"id": "k1", "status": "done"}));
 }
 
@@ -379,7 +379,22 @@ fn the_human_grants_and_revokes_scopes_and_sees_what_approvals_would_do() {
     assert_eq!((&c["id"], &c["models"], &c["scopes"], &c["sessions_open"], &c["sessions_total"]), (&json!("codex"), &json!(["m"]), &json!(["brain:read", "files:webapp"]), &json!(1), &json!(1)));
     assert_eq!((&c["memories"], &c["credentials"]), (&json!(0), &json!(0)));
     let all: Vec<&str> = agents["scopes_available"].as_array().unwrap().iter().map(|s| s.as_str().unwrap()).collect();
-    assert_eq!(all, ["brain:read", "brain:write", "env:exec", "env:network", "plugins:create", "files:webapp"]);
+    assert_eq!(
+        all,
+        [
+            "brain:read",
+            "brain:write",
+            "env:exec",
+            "env:network",
+            "plugins:create",
+            "connector:calendar",
+            "connector:browser",
+            "connector:clipboard",
+            "connector:terminal",
+            "connector:git",
+            "files:webapp"
+        ]
+    );
     assert_eq!(b.agent("Codex").unwrap()["id"], "codex");
     assert_eq!(b.agent("nobody").unwrap_err().code, ErrorCode::NotFound);
 
@@ -417,7 +432,7 @@ fn entities_keep_full_history_and_revert() {
     assert_eq!(b.human_revert_entity("m1", 1).unwrap_err().code, ErrorCode::InvalidInput);
     let t = b.timeline(TimelineList { entity: Some("webapp".into()), ..Default::default() }).unwrap();
     assert_eq!(t["events"][0]["summary"], "reverted project e1 \"webapp\" to version 1");
-    b.store().write(|c| c.execute("UPDATE entities SET updated_at = '2020-01-01T00:00:00.000Z'", []).map_err(agentsuite_store::db_err)).unwrap();
+    b.store().write(|c| c.execute("UPDATE entities SET updated_at = '2020-01-01T00:00:00.000Z'", []).map_err(atoma_store::db_err)).unwrap();
     let r = call(&b, &mut ctx, "brain_link", json!({"entities": [{"name": "webapp", "kind": "project", "status": "beta"}]}));
     assert_eq!(r["entities"][0]["action"], "updated", "a minute later the agent's change applies: {r}");
 }

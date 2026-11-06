@@ -7,7 +7,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use agentsuite_brain::{Ctx, Reply};
+use atoma_brain::{Ctx, Reply};
 use common::{missing, plugin, setup};
 use serde_json::{Value, json};
 

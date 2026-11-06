@@ -1,27 +1,31 @@
 [package]
-name = "agentsuite-daemon"
-description = "agentsuited: the AgentSuite daemon"
+name = "atoma-daemon"
+description = "atomad: the Atoma daemon"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
 [[bin]]
-name = "agentsuited"
+name = "atomad"
 path = "src/main.rs"
 
 [dependencies]
-agentsuite-api.workspace = true
-agentsuite-core.workspace = true
-agentsuite-brain.workspace = true
-agentsuite-mcp-server.workspace = true
-agentsuite-perms.workspace = true
-agentsuite-plugins.workspace = true
-agentsuite-store.workspace = true
-agentsuite-watcher.workspace = true
-agentsuite-webhooks.workspace = true
+atoma-api.workspace = true
+atoma-core.workspace = true
+atoma-brain.workspace = true
+atoma-mcp-server.workspace = true
+atoma-perms.workspace = true
+atoma-plugins.workspace = true
+atoma-store.workspace = true
+atoma-watcher.workspace = true
+atoma-webhooks.workspace = true
 axum.workspace = true
 futures.workspace = true
 rand.workspace = true
+# Remote mode: the self-signed certificate made once, and TLS on the remote listener.
+rcgen = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true

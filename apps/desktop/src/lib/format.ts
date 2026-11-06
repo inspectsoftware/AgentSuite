@@ -5,7 +5,7 @@ const PALETTE = 7;
 /** A stable color per agent id (FNV-1a into a fixed palette of theme variables), the same in every view. */
 export function agentColor(agent: string): string {
 	if (agent === 'human') return 'var(--text)';
-	if (agent === 'agentsuite') return 'var(--muted)';
+	if (agent === 'atoma') return 'var(--muted)';
 	let h = 0x811c9dc5;
 	for (let i = 0; i < agent.length; i++) {
 		h ^= agent.charCodeAt(i);
@@ -86,7 +86,7 @@ export function plural(n: number, one: string, many: string): string {
 	return `${count(n)} ${n === 1 ? one : many}`;
 }
 
-/** The last part of a repo URL: `https://github.com/me/AgentSuite-brain.git` → `AgentSuite-brain`. */
+/** The last part of a repo URL: `https://github.com/me/Atoma-brain.git` → `Atoma-brain`. */
 export function repoName(url: string): string {
 	return url.replace(/\/+$/, '').split(/[/:]/).pop()?.replace(/\.git$/, '') || url;
 }

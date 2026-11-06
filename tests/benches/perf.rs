@@ -1,22 +1,22 @@
-//! Phase 1 performance targets (AGENTSUITE.md, Mission §9) at 100k memories:
+//! Phase 1 performance targets (ATOMA.md, Mission §9) at 100k memories:
 //! cold start < 200 ms, brain_search p50 < 50 ms, idle RAM < 80 MB (hash embedder, right after
 //! start and once the Markdown mirror holds all 100k notes; and after the bge model unloads,
 //! when it is available). Informational: search p95, filtered search,
 //! brain_remember, and hybrid search with the real bge model when it is cached or downloads
 //! within 60 s.
 //!
-//! `cargo bench -p agentsuite-tests` prints a table and exits non-zero when a target is missed.
-//! The 100k brain is built once by bulk SQL and cached in `<target>/agentsuite-bench/`; it is
+//! `cargo bench -p atoma-tests` prints a table and exits non-zero when a target is missed.
+//! The 100k brain is built once by bulk SQL and cached in `<target>/atoma-bench/`; it is
 //! rebuilt when the schema version or this generator changes.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use agentsuite_brain::{Brain, Config, Ctx, Reply, entity_embed_text, hash_embed, memory_embed_text};
-use agentsuite_core::{fmt_ts, paths};
-use agentsuite_store::{Store, db_err, rusqlite, vec_blob};
-use agentsuite_tests::{bins, copy_dir, health, rss, spawn_daemon, wait_for_addr, write_config};
+use atoma_brain::{Brain, Config, Ctx, Reply, entity_embed_text, hash_embed, memory_embed_text};
+use atoma_core::{fmt_ts, paths};
+use atoma_store::{Store, db_err, rusqlite, vec_blob};
+use atoma_tests::{bins, copy_dir, health, rss, spawn_daemon, wait_for_addr, write_config};
 use rusqlite::params;
 use serde_json::{Value, json};
 
@@ -346,7 +346,7 @@ fn main() -> ExitCode {
     }
     let release = bins(true);
     let exe = std::env::current_exe().unwrap();
-    let dir = exe.ancestors().nth(3).unwrap().join("agentsuite-bench");
+    let dir = exe.ancestors().nth(3).unwrap().join("atoma-bench");
     std::fs::create_dir_all(&dir).unwrap();
     let base = cached_brain(&dir);
     let mut rows = Vec::new();
@@ -360,7 +360,7 @@ fn main() -> ExitCode {
         let _ = std::fs::remove_file(home.join("daemon.addr"));
         let t = Instant::now();
         let mut child = spawn_daemon(&release.daemon, &home);
-        let addr = wait_for_addr(&home, Duration::from_secs(30), || assert!(child.try_wait().unwrap().is_none(), "agentsuited exited"));
+        let addr = wait_for_addr(&home, Duration::from_secs(30), || assert!(child.try_wait().unwrap().is_none(), "atomad exited"));
         while health(&addr).is_none() {
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -425,7 +425,7 @@ fn main() -> ExitCode {
     rows.extend(bge(&base, &dir, &qs));
     rows.extend(bge_idle_ram(&dir.join("daemon-home"), &dir, &release.daemon));
 
-    println!("\nAgentSuite perf at {N} memories (release)\n");
+    println!("\nAtoma perf at {N} memories (release)\n");
     println!("{:<58} {:>12} {:>10}  ok", "measure", "result", "target");
     let mut failed = false;
     for r in &rows {
@@ -448,13 +448,13 @@ fn main() -> ExitCode {
 
 /// Informational: hybrid search with the real bge-small model. Its query embeddings run against
 /// the bench's hash vectors (same dimensions, so latency is real; relevance is not measured).
-/// Uses a model cached in `AGENTSUITE_BENCH_MODELS`, `<target>/agentsuite-bench/models` or the
-/// user's AgentSuite home, else tries to download it within 60 s.
+/// Uses a model cached in `ATOMA_BENCH_MODELS`, `<target>/atoma-bench/models` or the
+/// user's Atoma home, else tries to download it within 60 s.
 fn bge(base: &Path, dir: &Path, qs: &[String]) -> Vec<Row> {
     let cache = dir.join("models");
     let home = dir.join("bge-home");
     copy_home(base, &home);
-    let found = [std::env::var_os("AGENTSUITE_BENCH_MODELS").map(PathBuf::from), Some(cache.clone()), Some(paths::models(&paths::home()))]
+    let found = [std::env::var_os("ATOMA_BENCH_MODELS").map(PathBuf::from), Some(cache.clone()), Some(paths::models(&paths::home()))]
         .into_iter()
         .flatten()
         .find(|d| std::fs::read_dir(d).is_ok_and(|mut e| e.next().is_some()));
@@ -499,7 +499,7 @@ fn bge(base: &Path, dir: &Path, qs: &[String]) -> Vec<Row> {
 /// start writes them all (seconds until its marker appears are returned too), and a restart
 /// reads them back and keeps what was written for the daemon's life. Taken once settled.
 fn mirrored(home: &Path, daemon: &Path) -> (f64, f64) {
-    let marker = paths::notes(home).join(".agentsuite-mirror.json");
+    let marker = paths::notes(home).join(".atoma-mirror.json");
     let _ = std::fs::remove_file(home.join("daemon.addr"));
     let t = Instant::now();
     let mut child = spawn_daemon(daemon, home);
@@ -577,7 +577,7 @@ fn bge_idle_ram(home: &Path, dir: &Path, daemon: &Path) -> Vec<Row> {
 }
 
 /// Set (to a models dir) in the child that times bare bge-small query embeddings.
-const EMBED_ONLY: &str = "AGENTSUITE_BENCH_EMBED_ONLY";
+const EMBED_ONLY: &str = "ATOMA_BENCH_EMBED_ONLY";
 
 /// Prints the p50 in ms of embedding the bench queries one by one.
 fn embed_only(models: &Path) {

@@ -1,4 +1,4 @@
-//! Named environments for AgentSuite and the jobs that run in them. Docker or Podman (through
+//! Named environments for Atoma and the jobs that run in them. Docker or Podman (through
 //! `bollard`, on the named pipe or Unix socket) give sandboxed containers: no network unless the
 //! env was approved for it, only the project workspace mounted at `/work`, CPU, memory and time
 //! limits, a non-root user, labels so only the suite's own containers are ever touched. Without
@@ -40,7 +40,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { runtime: "auto".into(), cpus: 2.0, memory_mb: 2048, timeout_secs: 300, keyring_service: "agentsuite".into() }
+        Self { runtime: "auto".into(), cpus: 2.0, memory_mb: 2048, timeout_secs: 300, keyring_service: "atoma".into() }
     }
 }
 
@@ -241,7 +241,7 @@ const CREATE_TIMEOUT: Duration = Duration::from_secs(1800);
 /// How long a detected runtime is trusted before it is looked for again (Docker may start or stop).
 const DETECT_TTL: Duration = Duration::from_secs(60);
 
-/// Environments of one AgentSuite home. Cheap to clone.
+/// Environments of one Atoma home. Cheap to clone.
 #[derive(Clone)]
 pub struct Envs(Arc<Inner>);
 
@@ -303,7 +303,7 @@ impl Envs {
         self.0.rt.get_or_init(|| {
             tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
-                .thread_name("agentsuite-envs")
+                .thread_name("atoma-envs")
                 .enable_all()
                 .build()
                 .expect("start the envs runtime")
@@ -430,7 +430,7 @@ impl Envs {
     /// `Ok(Some(note))` when something was left, saying how to remove it.
     pub fn remove(&self, env: &Env) -> std::result::Result<Option<String>, String> {
         if env.runtime.is_container() {
-            let ours = format!("agentsuite/{}:{}", env.name, self.0.home_id);
+            let ours = format!("atoma/{}:{}", env.name, self.0.home_id);
             let Some((_, docker)) = self.detected().container else {
                 return Ok((env.reference == ours).then(|| format!("no Docker or Podman engine answers, so its image {ours} is still there: `docker rmi {ours}` removes it")));
             };
@@ -448,7 +448,7 @@ impl Envs {
         match work {
             Work::Create(spec) => match (&d.container, &d.venv) {
                 (Some((runtime, docker)), _) => {
-                    let image = format!("agentsuite/{}:{}", spec.name, self.0.home_id);
+                    let image = format!("atoma/{}:{}", spec.name, self.0.home_id);
                     let limits = container::Limits::of(&self.0.cfg);
                     // It keeps to CREATE_TIMEOUT itself: dropping it here would leave the setup container running.
                     container::create(docker, *runtime, &spec, &image, labels(&spec.name), limits, stop, tx).await

@@ -7,7 +7,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agentsuite_brain::{Brain, EVENT_TYPES, EntityList, Error, LiveEvent, Principal, Result};
+use atoma_brain::{Brain, EVENT_TYPES, EntityList, Error, LiveEvent, Principal, Result};
 use axum::http::{HeaderMap, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -41,7 +41,7 @@ impl Holder {
         let (h, brain) = (self.clone(), brain.clone());
         tokio::task::spawn_blocking(move || {
             let same = matches!(brain.authenticate(&h.secret), Ok(Some(Principal::Credential { id, .. })) if id == h.id);
-            same && brain.store().read(|c| agentsuite_perms::scopes(c, &h.agent)).is_ok_and(|s| s.iter().any(|s| s == "brain:read"))
+            same && brain.store().read(|c| atoma_perms::scopes(c, &h.agent)).is_ok_and(|s| s.iter().any(|s| s == "brain:read"))
         })
         .await
         .unwrap_or(false)
@@ -158,7 +158,7 @@ fn bearer(h: &HeaderMap) -> Option<String> {
 }
 
 /// `project` (`e7`, or a project's name, any case) as the entity id events carry.
-fn project_id(brain: &agentsuite_brain::Brain, p: &str) -> Result<String> {
+fn project_id(brain: &atoma_brain::Brain, p: &str) -> Result<String> {
     let p = p.trim();
     if p.strip_prefix('e').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
         return Ok(p.to_string());

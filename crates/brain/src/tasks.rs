@@ -4,8 +4,8 @@
 //! blocked with a note), so two agents never overwrite each other's work. A human edit stands
 //! against agents' changes for a minute, and the human's questions are their assignee's alone.
 
-use agentsuite_core::{Error, ErrorCode, HUMAN, ItemId, Result, fmt_ts, now, slug, truncate};
-use agentsuite_store::{db_err, rusqlite};
+use atoma_core::{Error, ErrorCode, HUMAN, ItemId, Result, fmt_ts, now, slug, truncate};
+use atoma_store::{db_err, rusqlite};
 use rusqlite::types::Value as Sql;
 use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;

@@ -1,16 +1,16 @@
 [package]
-name = "agentsuite-cli"
-description = "agentsuite: the AgentSuite command line, on the public REST API /v1"
+name = "atoma-cli"
+description = "atoma: the Atoma command line, on the public REST API /v1"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
 [[bin]]
-name = "agentsuite"
+name = "atoma"
 path = "src/main.rs"
 
 [dependencies]
-agentsuite-core.workspace = true
+atoma-core.workspace = true
 base64.workspace = true
 futures.workspace = true
 reqwest.workspace = true
@@ -19,4 +19,4 @@ tokio.workspace = true
 
 [dev-dependencies]
 # A real daemon in a temp home (DaemonGuard).
-agentsuite-tests = { path = "../../tests" }
+atoma-tests = { path = "../../tests" }

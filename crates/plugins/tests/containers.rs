@@ -1,6 +1,6 @@
 //! The container build path of plugins_create: a plugin built in Docker or Podman, not with a
 //! local toolchain. Skips (printing why) when no engine answers, unless
-//! AGENTSUITE_REQUIRE_CONTAINERS is set (CI's Linux job), where a missing engine is a failure.
+//! ATOMA_REQUIRE_CONTAINERS is set (CI's Linux job), where a missing engine is a failure.
 //! The image is built once per language on the first run (minutes), then cached by the engine.
 
 mod common;
@@ -8,12 +8,12 @@ mod common;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use agentsuite_brain::{Brain, Config as BrainConfig, Ctx, Reply, ScopeChange};
-use agentsuite_plugins::{Config, Plugins};
+use atoma_brain::{Brain, Config as BrainConfig, Ctx, Reply, ScopeChange};
+use atoma_plugins::{Config, Plugins};
 use serde_json::json;
 
 fn require() -> bool {
-    std::env::var_os("AGENTSUITE_REQUIRE_CONTAINERS").is_some()
+    std::env::var_os("ATOMA_REQUIRE_CONTAINERS").is_some()
 }
 
 /// A brain with the plugin host forced to the container build mode.
@@ -29,9 +29,9 @@ fn setup_container() -> (tempfile::TempDir, Brain, Arc<Plugins>, Ctx) {
 
 #[test]
 fn a_plugin_builds_in_a_container_and_runs() {
-    if agentsuite_plugins_container_engine().is_none() {
+    if atoma_plugins_container_engine().is_none() {
         let msg = "no container engine answers (docker or podman)";
-        assert!(!require(), "AGENTSUITE_REQUIRE_CONTAINERS is set but {msg}");
+        assert!(!require(), "ATOMA_REQUIRE_CONTAINERS is set but {msg}");
         return eprintln!("skipped: {msg}");
     }
     let (home, brain, _plugins, mut ctx) = setup_container();
@@ -61,7 +61,7 @@ fn a_plugin_builds_in_a_container_and_runs() {
 }
 
 // The crate's engine probe is private; re-detect the same way (docker/podman `version`).
-fn agentsuite_plugins_container_engine() -> Option<()> {
+fn atoma_plugins_container_engine() -> Option<()> {
     for cli in ["docker", "podman"] {
         let ok = std::process::Command::new(cli)
             .args(["version", "--format", "{{.Server.Version}}"])

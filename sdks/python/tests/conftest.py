@@ -1,4 +1,4 @@
-"""A throwaway agentsuited for the tests: temp home, free loopback port, hash embeddings, no
+"""A throwaway atomad for the tests: temp home, free loopback port, hash embeddings, no
 window; an API key made through the owner's /api/credentials. Killed and deleted afterwards."""
 
 from __future__ import annotations
@@ -28,23 +28,23 @@ class Daemon:
 
 
 def daemon_bin() -> str:
-    """``AGENTSUITE_DAEMON_BIN``, else the workspace's debug (then release) build."""
-    if os.environ.get("AGENTSUITE_DAEMON_BIN"):
-        return os.environ["AGENTSUITE_DAEMON_BIN"]
-    exe = "agentsuited.exe" if sys.platform == "win32" else "agentsuited"
+    """``ATOMA_DAEMON_BIN``, else the workspace's debug (then release) build."""
+    if os.environ.get("ATOMA_DAEMON_BIN"):
+        return os.environ["ATOMA_DAEMON_BIN"]
+    exe = "atomad.exe" if sys.platform == "win32" else "atomad"
     for profile in ("debug", "release"):
         p = ROOT / "target" / profile / exe
         if p.exists():
             return str(p)
-    pytest.fail("no agentsuited binary\nfix: cargo build -p agentsuite-daemon (or set AGENTSUITE_DAEMON_BIN)")
+    pytest.fail("no atomad binary\nfix: cargo build -p atoma-daemon (or set ATOMA_DAEMON_BIN)")
 
 
 @pytest.fixture(scope="session")
 def daemon():
-    home = Path(tempfile.mkdtemp(prefix="agentsuite-py-"))
+    home = Path(tempfile.mkdtemp(prefix="atoma-py-"))
     (home / "config.toml").write_text('[server]\nbind = "127.0.0.1:0"\n[embedding]\nmodel = "hash"\n')
-    env = {k: v for k, v in os.environ.items() if k not in ("AGENTSUITE_LOG", "RUST_LOG")}
-    env["AGENTSUITE_HOME"] = str(home)
+    env = {k: v for k, v in os.environ.items() if k not in ("ATOMA_LOG", "RUST_LOG")}
+    env["ATOMA_HOME"] = str(home)
     log = open(home / "daemon.log", "wb")
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     proc = subprocess.Popen([daemon_bin()], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, creationflags=flags)

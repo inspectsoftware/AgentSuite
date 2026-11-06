@@ -30,8 +30,8 @@ describe('live stream rows', () => {
 		expect(r).toMatchObject({ tool: 'brain_search', agent: 'claude-code', session: 's214', summary: '"sync"', result: '2 results · 22 ms', write: false, failed: false });
 		const remember = call({ tool: 'brain_remember', args: { title: 'Sync is single-writer', text: 'x' }, summary: 'brain_remember m9 created' });
 		expect(toRow(remember, 'k')!.summary).toBe('Sync is single-writer');
-		const start = call({ tool: 'session_start', args: { agent_name: 'a', project: 'AgentSuite', purpose: 'fix sync' }, summary: 's4' });
-		expect(toRow(start, 'k')!.summary).toBe('s4 · AgentSuite · fix sync');
+		const start = call({ tool: 'session_start', args: { agent_name: 'a', project: 'Atoma', purpose: 'fix sync' }, summary: 's4' });
+		expect(toRow(start, 'k')!.summary).toBe('s4 · Atoma · fix sync');
 		expect(toRow(call({ tool: 'brain_link', args: {}, summary: 'brain_link 1 link' }), 'k')!.summary).toBe('1 link');
 		expect(toRow(call({ tool: 'timeline_query', args: { limit: 5, types: ['note'] }, summary: 'timeline_query -> 2 events' }), 'k')!.summary).toBe('limit 5 · types ["note"]');
 		expect(r.args).toBe('{\n  "query": "sync"\n}');
@@ -62,7 +62,7 @@ describe('live stream rows', () => {
 		const ev = (agent: string): LiveEvent => ({ type: 'event', ts: 't', id: 't9', event: 'memory.created', agent, session: null, item: 'm9', summary: 'created m9' });
 		expect(toRow(ev('claude-code'), 'k')).toBeNull();
 		expect(toRow(ev('human'), 'k')).toMatchObject({ tool: 'memory.created', write: true, result: 'm9' });
-		expect(toRow(ev('agentsuite'), 'k')).not.toBeNull();
+		expect(toRow(ev('atoma'), 'k')).not.toBeNull();
 		const session = (state: 'started' | 'ended', end_kind: string | null): LiveEvent => ({ type: 'session', ts: 't', session: 5, agent: 'a', model: null, purpose: null, state, end_kind });
 		expect(toRow(session('started', null), 'k')).toBeNull();
 		expect(toRow(session('ended', 'explicit'), 'k')).toBeNull();
@@ -77,7 +77,7 @@ describe('live stream rows', () => {
 		expect(fromTimeline(t('note'))).toMatchObject({ note: true, tool: 'note' });
 		expect(fromTimeline(t('session.started'))).toMatchObject({ tool: 'session.started' });
 		expect(fromTimeline(t('memory.created'))).toBeNull();
-		expect(fromTimeline(t('digest.created', 'agentsuite'))).toMatchObject({ write: true });
+		expect(fromTimeline(t('digest.created', 'atoma'))).toMatchObject({ write: true });
 	});
 
 	it('filters by agent or writes', () => {
@@ -106,7 +106,7 @@ describe('formatting', () => {
 		const colors = new Set(['claude-code', 'qwen-coder', 'llama-local', 'gpt', 'gemini', 'cursor'].map(agentColor));
 		expect(colors.size).toBeGreaterThan(2);
 		expect(agentColor('human')).toBe('var(--text)');
-		expect(agentColor('agentsuite')).toBe('var(--muted)');
+		expect(agentColor('atoma')).toBe('var(--muted)');
 	});
 
 	it('formats ids, times and sizes', () => {
@@ -159,9 +159,9 @@ describe('terminal', () => {
 		expect(needsStoppedDaemon(['restore', 'brain-2026-10-21.db'])).toBe(true);
 		expect(needsStoppedDaemon(['export', 'D:\\x'])).toBe(false);
 		expect(needsStoppedDaemon(['import', '--yes'])).toBe(false);
-		expect(daemonInTheWay(['agentsuited: https://x has a brain to import, but agentsuited is running for this home'])).toBe(true);
-		expect(daemonInTheWay(['agentsuited: agentsuited is running for this home, and import replaces its brain.db', 'fix: agentsuited stop, then agentsuited import D:/x --yes'])).toBe(true);
-		expect(daemonInTheWay(['agentsuited: cannot read D:/x/brain/manifest.json: not found'])).toBe(false);
+		expect(daemonInTheWay(['atomad: https://x has a brain to import, but atomad is running for this home'])).toBe(true);
+		expect(daemonInTheWay(['atomad: atomad is running for this home, and import replaces its brain.db', 'fix: atomad stop, then atomad import D:/x --yes'])).toBe(true);
+		expect(daemonInTheWay(['atomad: cannot read D:/x/brain/manifest.json: not found'])).toBe(false);
 		expect(daemonInTheWay(['pushed'])).toBe(false);
 	});
 
@@ -179,14 +179,14 @@ describe('terminal', () => {
 
 describe('errors', () => {
 	it('maps every rejection to a problem with a fix', () => {
-		expect(toProblem({ error: 'AgentSuite is not running', fix: 'start the daemon', status: 0, offline: true })).toEqual({
-			message: 'AgentSuite is not running',
+		expect(toProblem({ error: 'Atoma is not running', fix: 'start the daemon', status: 0, offline: true })).toEqual({
+			message: 'Atoma is not running',
 			fix: 'start the daemon',
 			offline: true,
 			status: 0
 		});
 		expect(toProblem({ error: 'bad', fix: null, status: 400, offline: false })).toMatchObject({ fix: null, status: 400 });
-		expect(toProblem('agentsuited: nope\nfix: agentsuited stop')).toEqual({ message: 'agentsuited: nope', fix: 'agentsuited stop', offline: false, status: 0 });
+		expect(toProblem('atomad: nope\nfix: atomad stop')).toEqual({ message: 'atomad: nope', fix: 'atomad stop', offline: false, status: 0 });
 		expect(toProblem(new Error('boom'))).toMatchObject({ message: 'boom', fix: null });
 		const p = toProblem({ error: 'x', fix: 'y', status: 1, offline: false });
 		expect(toProblem(p)).toBe(p);
@@ -201,7 +201,7 @@ describe('errors', () => {
 });
 
 describe('config.toml edits', () => {
-	const text = `# AgentSuite daemon settings\n\n[server]\nbind = "127.0.0.1:7878"\n\n[embedding]\n# comment\nmodel = "bge-small-en-v1.5"  # the model\nidle_unload_secs = 600\n\n[limits]\nwrites_per_minute = 60\n`;
+	const text = `# Atoma daemon settings\n\n[server]\nbind = "127.0.0.1:7878"\n\n[embedding]\n# comment\nmodel = "bge-small-en-v1.5"  # the model\nidle_unload_secs = 600\n\n[limits]\nwrites_per_minute = 60\n`;
 
 	it('reads keys by section', () => {
 		expect(parseValue(readKey(text, 'embedding', 'model'))).toBe('bge-small-en-v1.5');

@@ -67,7 +67,7 @@ def large(w: int, h: int) -> Image.Image:
 
     size = 84 * s
     icon(d, cx - size / 2, cy - size / 2, size)
-    for text, weight, px, y, color in (("AgentSuite", 600, 24, 214, TEXT), ("The shared brain for your AIs", 400, 11.5, 246, MUTED)):
+    for text, weight, px, y, color in (("Atoma", 600, 24, 214, TEXT), ("The shared brain for your AIs", 400, 11.5, 246, MUTED)):
         font = ImageFont.truetype(str(FONT).format(weight), round(px * s))
         d.text((W / 2, y * s), text, font=font, fill=color, anchor="ma")
     return img.resize((w, h), Image.LANCZOS)

@@ -2,16 +2,16 @@
 //! memory becomes a note, the human's edit comes back as a human version, deleting the note
 //! forgets it), new and malformed notes, renames, mass deletes, a deleted notes folder, start
 //! after offline edits and after the brain was replaced; workspace files dropped by hand reach
-//! the index, the timeline and the next briefing's Inbox, AgentSuite's own writes do not, nor
+//! the index, the timeline and the next briefing's Inbox, Atoma's own writes do not, nor
 //! files behind a link out of the workspace; a watched Downloads folder. Every wait polls against a generous deadline.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use agentsuite_brain::{Brain, Config, Ctx, Reply};
-use agentsuite_store::db_err;
-use agentsuite_watcher::{Options, Watcher};
+use atoma_brain::{Brain, Config, Ctx, Reply};
+use atoma_store::db_err;
+use atoma_watcher::{Options, Watcher};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -234,7 +234,7 @@ fn start_reads_offline_edits_unless_the_brain_was_replaced() {
     // wins and the note is written again, nothing is read back.
     let t = text(&path).unwrap();
     fs::write(&path, t.replace("Edited offline.", "Stale text from another brain.")).unwrap();
-    fs::write(note(home, ".agentsuite-mirror.json"), r#"{"event":1,"ts":"1999-01-01T00:00:00.000Z"}"#).unwrap();
+    fs::write(note(home, ".atoma-mirror.json"), r#"{"event":1,"ts":"1999-01-01T00:00:00.000Z"}"#).unwrap();
     let w = watch(&b, home, vec![]);
     wait("the note written from the brain", || text(&path).filter(|t| t.contains("Edited offline.")));
     assert_eq!(b.memory("m1").unwrap()["text"], "Edited offline.");
@@ -243,7 +243,7 @@ fn start_reads_offline_edits_unless_the_brain_was_replaced() {
     drop(w);
     // Without a daemon: the same rewrite from the brain.
     fs::remove_file(&path).unwrap();
-    let r = agentsuite_watcher::rebuild(&b, home).unwrap();
+    let r = atoma_watcher::rebuild(&b, home).unwrap();
     assert_eq!(r["written"], 2);
     assert!(path.exists());
 }
@@ -261,10 +261,10 @@ fn files_dropped_into_a_workspace_reach_the_next_briefing() {
     let ws = home.join("workspaces").join("webapp");
     fs::create_dir_all(ws.join("docs")).unwrap();
     fs::write(ws.join("docs").join("dropped.txt"), "dropped by hand: zebra crossing").unwrap();
-    fs::write(ws.join(".x.agentsuite-tmp"), "temp").unwrap();
+    fs::write(ws.join(".x.atoma-tmp"), "temp").unwrap();
 
     let item = wait("a files_changed inbox item", || inbox(&b, "files_changed").pop());
-    assert_eq!(item.0, "1 file changed in webapp: docs/dropped.txt (new)", "AgentSuite's own write is not news");
+    assert_eq!(item.0, "1 file changed in webapp: docs/dropped.txt (new)", "Atoma's own write is not news");
     assert_eq!(item.1["files"], json!([{"path": "docs/dropped.txt", "change": "new"}]));
     let ev = call(&b, &mut ctx, "timeline_query", json!({"types": ["file.changed"]}));
     assert_eq!((&ev["events"][0]["agent"], &ev["events"][0]["summary"]), (&json!("human"), &json!("1 file changed in webapp")), "names stay in the inbox");

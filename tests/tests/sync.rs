@@ -1,4 +1,4 @@
-//! Moving the brain between devices: `agentsuited export`/`import`, `sync` through a local bare
+//! Moving the brain between devices: `atomad export`/`import`, `sync` through a local bare
 //! git repo with two temp homes as two devices, `stop`, and one daemon per home.
 
 use std::ffi::OsString;
@@ -7,17 +7,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use agentsuite_core::paths;
-use agentsuite_store::{Store, db_err};
-use agentsuite_tests::{DaemonGuard, agentsuited, bins, copy_dir, ok, ok_json, temp_home};
+use atoma_core::paths;
+use atoma_store::{Store, db_err};
+use atoma_tests::{DaemonGuard, atomad, bins, copy_dir, ok, ok_json, temp_home};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const TABLES: [&str; 10] = ["agents", "permissions", "entities", "sessions", "memories", "memory_versions", "links", "tasks", "events", "meta"];
 
-/// Runs `agentsuited ARGS` for `home` with `env`; returns whether it succeeded and its output.
+/// Runs `atomad ARGS` for `home` with `env`; returns whether it succeeded and its output.
 fn run(home: &Path, args: &[&str], env: &[(&str, OsString)]) -> (bool, String) {
-    let out = agentsuited(home, args).envs(env.iter().map(|(k, v)| (k, v))).output().expect("run agentsuited");
+    let out = atomad(home, args).envs(env.iter().map(|(k, v)| (k, v))).output().expect("run atomad");
     (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
 }
 
@@ -48,7 +48,7 @@ fn remote() -> Option<Remote> {
     let cfg = dir.path().join("gitconfig");
     std::fs::write(&cfg, "[core]\n\tautocrlf = true\n[init]\n\tdefaultBranch = main\n").unwrap();
     let env = vec![("GIT_CONFIG_GLOBAL", cfg.into_os_string()), ("GIT_CONFIG_NOSYSTEM", "1".into()), ("GIT_TERMINAL_PROMPT", "0".into())];
-    let bare = dir.path().join("AgentSuite-brain.git");
+    let bare = dir.path().join("Atoma-brain.git");
     let made = Command::new("git").args(["init", "-q", "--bare"]).arg(&bare).envs(env.iter().map(|(k, v)| (k, v))).status().unwrap();
     assert!(made.success());
     Some(Remote { url: bare.to_str().unwrap().to_string(), _dir: dir, env })
@@ -94,7 +94,7 @@ async fn sync_moves_the_brain_between_two_devices() {
     let (pushed, out) = run(a_home.path(), &["sync", "--repo", repo], git);
     assert!(pushed && out.contains("pushed this brain (1 memories"), "{out}");
     let cfg = std::fs::read_to_string(paths::config(a_home.path())).unwrap();
-    assert!(cfg.contains("[sync]") && cfg.contains("AgentSuite-brain.git"), "the repo is remembered:\n{cfg}");
+    assert!(cfg.contains("[sync]") && cfg.contains("Atoma-brain.git"), "the repo is remembered:\n{cfg}");
 
     // Device B, fresh, imports it; its daemon re-embeds and finds A's memory under A's id.
     let b_home = temp_home("hash");
@@ -120,7 +120,7 @@ async fn sync_moves_the_brain_between_two_devices() {
 
     // Importing needs B's daemon stopped; --prefer remote then replaces B after a snapshot.
     let (synced, out) = run(b_home.path(), &["sync", "--prefer", "remote"], git);
-    assert!(!synced && out.contains("agentsuited stop, then agentsuited sync"), "{out}");
+    assert!(!synced && out.contains("atomad stop, then atomad sync"), "{out}");
     cb.cancel().await.unwrap();
     let (stopped, out) = run(b_home.path(), &["stop"], &[]);
     assert!(stopped, "{out}");
@@ -144,7 +144,7 @@ async fn export_is_deterministic_and_import_checks_what_it_replaces() {
     let c = d.http_client("exporter").await;
     ok(&c, "session_start", json!({"agent_name": "exporter", "model": "m"})).await;
     let saved = ok_json(&c, "brain_remember", json!({"text": "Ünïcode survives: “quotes”, a\ttab and \"escapes\"", "tags": ["export"]})).await;
-    ok(&c, "brain_link", json!({"entities": [{"name": "AgentSuite", "kind": "project", "summary": "the shared brain"}]})).await;
+    ok(&c, "brain_link", json!({"entities": [{"name": "Atoma", "kind": "project", "summary": "the shared brain"}]})).await;
     ok(&c, "session_end", json!({"summary": "seeded", "next": ["Check the export"]})).await;
     c.cancel().await.unwrap();
 
@@ -169,7 +169,7 @@ async fn export_is_deterministic_and_import_checks_what_it_replaces() {
     let one = dir("one");
     let one = one.to_str().unwrap();
     let (imported, text) = run(home.path(), &["import", one], &[]);
-    assert!(!imported && text.contains("agentsuited stop, then agentsuited import"), "{text}");
+    assert!(!imported && text.contains("atomad stop, then atomad import"), "{text}");
     let (stopped, text) = run(home.path(), &["stop"], &[]);
     assert!(stopped, "{text}");
     assert!(d.wait_exit(Duration::from_secs(10)).is_some());
@@ -219,12 +219,12 @@ fn stop_releases_the_lock_and_a_home_has_one_daemon() {
     let mut d = DaemonGuard::start_in(&bins(false).daemon, home.path());
     // Same port too, so a broken lock shows as the port probe's message instead of a hang.
     let (exited, text) = run(home.path(), &["--bind", &d.addr], &[]);
-    assert!(exited && text.contains(&format!("agentsuited is already running for this home ({})", d.addr)), "{text}");
+    assert!(exited && text.contains(&format!("atomad is already running for this home ({})", d.addr)), "{text}");
     let lock = File::options().write(true).open(paths::lock(home.path())).unwrap();
     assert!(lock.try_lock().is_err(), "the daemon holds daemon.lock");
 
     let (stopped, text) = run(home.path(), &["stop"], &[]);
-    assert!(stopped && text.contains(&format!("agentsuited stopped ({})", d.addr)), "{text}");
+    assert!(stopped && text.contains(&format!("atomad stopped ({})", d.addr)), "{text}");
     assert!(d.wait_exit(Duration::from_secs(10)).is_some_and(|s| s.success()), "the daemon exits cleanly");
     lock.try_lock().expect("stop returns once the lock is free");
     drop(lock);

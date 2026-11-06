@@ -1,13 +1,13 @@
 [package]
-name = "agentsuite-webhooks"
+name = "atoma-webhooks"
 description = "Delivers the brain's events to registered webhooks: HMAC-SHA256 signed, retried with backoff"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-agentsuite-brain.workspace = true
-agentsuite-core.workspace = true
+atoma-brain.workspace = true
+atoma-core.workspace = true
 chrono.workspace = true
 reqwest.workspace = true
 sha2.workspace = true

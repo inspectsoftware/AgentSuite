@@ -1,4 +1,4 @@
-//! `agentsuited sync`: moves the brain and the workspace files between devices through a
+//! `atomad sync`: moves the brain and the workspace files between devices through a
 //! private git repo holding an export (see `transfer`), using the git CLI. Single-writer
 //! migration, not multi-master: ids are rowids, so two devices writing between syncs would
 //! collide. When both sides changed it stops unless told which one wins. What the daemon writes
@@ -11,13 +11,13 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::str::FromStr;
 
-use agentsuite_core::{Error, ErrorCode, Result, now, paths};
-use agentsuite_store::db_err;
+use atoma_core::{Error, ErrorCode, Result, now, paths};
+use atoma_store::db_err;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::transfer::{self, Manifest, io_err};
-use crate::{agentsuited, config, lock_home};
+use crate::{atomad, config, lock_home};
 
 /// Which side wins when both changed since the last sync.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -65,17 +65,17 @@ enum Step {
 /// daemon stopped. Returns the outcome (`nothing`, `up_to_date`, `pushed` or `imported`) and
 /// what it did.
 pub fn sync(home: &Path, repo: Option<String>, prefer: Option<Prefer>, push_only: bool) -> Result<(&'static str, String)> {
-    let writable = format!("make sure {} is a folder you can write, then {}", home.display(), agentsuited(home, "sync"));
+    let writable = format!("make sure {} is a folder you can write, then {}", home.display(), atomad(home, "sync"));
     std::fs::create_dir_all(home).map_err(io_err("create", home, &writable))?;
     let cfg = config::Config::load(home).map_err(Error::invalid)?;
     let explicit = repo.is_some();
     let Some(repo) = repo.or(Some(cfg.sync.repo).filter(|r| !r.is_empty())) else {
         return Err(Error::invalid("no data repo to sync with").fix(format!(
             "{} (a private repo, empty at first; it is saved in config.toml)",
-            agentsuited(home, "sync --repo https://github.com/YOU/AgentSuite-brain")
+            atomad(home, "sync --repo https://github.com/YOU/Atoma-brain")
         )));
     };
-    let again = agentsuited(home, match prefer {
+    let again = atomad(home, match prefer {
         Some(Prefer::Local) => "sync --prefer local",
         Some(Prefer::Remote) => "sync --prefer remote",
         None => "sync",
@@ -143,7 +143,7 @@ pub fn sync(home: &Path, repo: Option<String>, prefer: Option<Prefer>, push_only
                 )
                 .fix(format!(
                     "end them first (session_end in that agent, or quit its MCP client; {} ends every open session), then {again}",
-                    agentsuited(home, "stop")
+                    atomad(home, "stop")
                 )));
             }
             // Pushing over a brain this device never had: say where it stays.
@@ -163,8 +163,8 @@ pub fn sync(home: &Path, repo: Option<String>, prefer: Option<Prefer>, push_only
             if let Some(c) = replaced.as_deref().map(str::trim) {
                 done += &format!(
                     "\nthe repo's previous brain stays in its history as commit {c}; to get it back: git clone {repo} DIR, git -C DIR checkout {c}, {}, {}",
-                    agentsuited(home, "stop"),
-                    agentsuited(home, "import DIR --yes")
+                    atomad(home, "stop"),
+                    atomad(home, "import DIR --yes")
                 );
             }
             ("pushed", done, local.as_ref(), mark)
@@ -174,15 +174,15 @@ pub fn sync(home: &Path, repo: Option<String>, prefer: Option<Prefer>, push_only
                 ErrorCode::Conflict,
                 format!("{repo} has a brain to import, which replaces this one; that needs the daemon stopped"),
             )
-            .fix(format!("stop the daemon, then {}", agentsuited(home, "sync"))));
+            .fix(format!("stop the daemon, then {}", atomad(home, "sync"))));
         }
         Step::Import => {
             let Some(lock) = lock_home(home)? else {
                 return Err(Error::new(
                     ErrorCode::Conflict,
-                    format!("{repo} has a brain to import, but agentsuited is running for this home"),
+                    format!("{repo} has a brain to import, but atomad is running for this home"),
                 )
-                .fix(format!("{}, then {again} (the next MCP connection starts the daemon again)", agentsuited(home, "stop"))));
+                .fix(format!("{}, then {again} (the next MCP connection starts the daemon again)", atomad(home, "stop"))));
             };
             let done = transfer::import(home, &clone, true, &lock)?;
             ("imported", format!("{done}\nfrom {repo}"), remote.as_ref(), last_event(home)?)
@@ -231,8 +231,8 @@ fn conflict(home: &Path, repo: &str, local: Option<&Manifest>, remote: Option<&M
     )
     .fix(format!(
         "{} (push this brain; the repo's stays in its git history) or {} (replace this brain; it is snapshotted first)",
-        agentsuited(home, "sync --prefer local"),
-        agentsuited(home, "sync --prefer remote")
+        atomad(home, "sync --prefer local"),
+        atomad(home, "sync --prefer remote")
     ))
 }
 
@@ -278,11 +278,11 @@ fn open_sessions(home: &Path) -> Result<Vec<String>> {
 
 /// The fix for a clone in a bad state: it only holds exports, so starting over loses nothing.
 fn restart(home: &Path) -> String {
-    format!("delete {} (it only holds exports), then {}", paths::sync(home).display(), agentsuited(home, "sync"))
+    format!("delete {} (it only holds exports), then {}", paths::sync(home).display(), atomad(home, "sync"))
 }
 
 fn reach(home: &Path, repo: &str) -> String {
-    format!("check that you can reach {repo}: git ls-remote {repo} (for GitHub: gh auth login), then {}", agentsuited(home, "sync"))
+    format!("check that you can reach {repo}: git ls-remote {repo} (for GitHub: gh auth login), then {}", atomad(home, "sync"))
 }
 
 /// Leaves `<home>/sync` a clean clone of `repo` at the repo's latest commit.
@@ -297,7 +297,7 @@ fn update_clone(home: &Path, repo: &str) -> Result<()> {
         if origin != repo {
             return Err(Error::invalid(format!("{} is a clone of {origin}, not {repo}", clone.display())).fix(format!(
                 "{}; to switch to {repo}, set it as [sync] repo in config.toml and delete {}",
-                agentsuited(home, &format!("sync --repo {origin}")),
+                atomad(home, &format!("sync --repo {origin}")),
                 clone.display()
             )));
         }
@@ -333,11 +333,11 @@ fn publish(home: &Path, export: &Path, m: &Manifest, repo: &str) -> Result<()> {
         .map_err(io_err("write", &attributes, &restart))?;
     git_ok(&clone, &["add", "-A"], &restart)?;
     let msg = format!("sync: {} {} ({} memories)", m.host, m.exported_at, m.count("memories"));
-    // No git identity on this device: these are machine commits, so sign them as AgentSuite.
+    // No git identity on this device: these are machine commits, so sign them as Atoma.
     let anonymous: &[&str] = if git(&clone, &["var", "GIT_COMMITTER_IDENT"])?.status.success() {
         &[]
     } else {
-        &["-c", "user.name=AgentSuite", "-c", "user.email=agentsuite@localhost"]
+        &["-c", "user.name=Atoma", "-c", "user.email=atoma@localhost"]
     };
     git_ok(&clone, &[anonymous, &["commit", "-q", "-m", &msg]].concat(), &restart)?;
     git_ok(&clone, &["push", "-q", "-u", "origin", "HEAD"], &reach(home, repo)).map(drop)
@@ -371,7 +371,7 @@ fn git_ok(dir: &Path, args: &[&str], fix: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use agentsuite_store::Store;
+    use atoma_store::Store;
 
     use super::*;
 

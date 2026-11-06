@@ -56,7 +56,7 @@ export const WRITE_TOOLS = new Set(['brain_remember', 'brain_link', 'brain_forge
 const WRITE_EVENTS = /^(memory|entity|link|decision|digest)\./;
 
 /** Writes that are not tool calls: the human's edits and the daemon's own upkeep (digests). */
-const OWN = new Set(['human', 'agentsuite']);
+const OWN = new Set(['human', 'atoma']);
 
 function row(ev: { ts: string; agent: string | null; session: Id | null }, key: string, rest: Partial<Row>): Row {
 	return {

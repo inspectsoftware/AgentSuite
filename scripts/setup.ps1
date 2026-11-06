@@ -1,21 +1,21 @@
 <#
 .SYNOPSIS
-  Sets up AgentSuite on this computer from a clone of the code repo. Safe to run again.
+  Sets up Atoma on this computer from a clone of the code repo. Safe to run again.
 
 .DESCRIPTION
-  Installs agentsuited, agentsuite-mcp and the agentsuite CLI with cargo. Optionally adds AgentSuite to Claude
+  Installs atomad, atoma-mcp and the atoma CLI with cargo. Optionally adds Atoma to Claude
   Desktop and Claude Code, and pulls your brain from your private data repo.
   macOS and Linux: scripts/setup.sh.
 
 .EXAMPLE
-  .\scripts\setup.ps1 -ClaudeDesktop -ClaudeCode -BrainRepo https://github.com/YOU/AgentSuite-brain
+  .\scripts\setup.ps1 -ClaudeDesktop -ClaudeCode -BrainRepo https://github.com/YOU/Atoma-brain
 #>
 param(
-    # Add agentsuite to Claude Desktop's claude_desktop_config.json (backed up first).
+    # Add atoma to Claude Desktop's claude_desktop_config.json (backed up first).
     [switch]$ClaudeDesktop,
-    # Register agentsuite with Claude Code (user scope).
+    # Register atoma with Claude Code (user scope).
     [switch]$ClaudeCode,
-    # Private data repo to sync the brain with: agentsuited sync --repo URL.
+    # Private data repo to sync the brain with: atomad sync --repo URL.
     [string]$BrainRepo,
     # Claude Desktop config file to edit instead of the usual ones (for testing).
     [string]$ConfigPath
@@ -47,7 +47,7 @@ function Test-Native([string]$Exe, [string[]]$Arguments) {
     return $LASTEXITCODE
 }
 
-# Adds mcpServers.agentsuite to a Claude Desktop config, keeping everything else in it.
+# Adds mcpServers.atoma to a Claude Desktop config, keeping everything else in it.
 # Returns a line for the summary.
 function Add-ClaudeDesktop([string]$File, [string]$Command) {
     $config = New-Object PSObject
@@ -61,11 +61,11 @@ function Add-ClaudeDesktop([string]$File, [string]$Command) {
     if (-not $config.PSObject.Properties['mcpServers']) {
         $config | Add-Member -NotePropertyName mcpServers -NotePropertyValue (New-Object PSObject)
     }
-    $current = $config.mcpServers.PSObject.Properties['agentsuite']
+    $current = $config.mcpServers.PSObject.Properties['atoma']
     if ($current -and $current.Value.command -eq $Command) {
-        return "Claude Desktop: $File already has agentsuite"
+        return "Claude Desktop: $File already has atoma"
     }
-    $config.mcpServers | Add-Member -NotePropertyName agentsuite -NotePropertyValue ([pscustomobject]@{ command = $Command }) -Force
+    $config.mcpServers | Add-Member -NotePropertyName atoma -NotePropertyValue ([pscustomobject]@{ command = $Command }) -Force
     $note = ''
     if (Test-Path $File) {
         $backup = "$File.bak-" + (Get-Date -Format 'yyyyMMdd-HHmmss')
@@ -76,7 +76,7 @@ function Add-ClaudeDesktop([string]$File, [string]$Command) {
     }
     # Without a byte-order mark, which Claude Desktop cannot parse (Set-Content -Encoding UTF8 adds one).
     [System.IO.File]::WriteAllText($File, ($config | ConvertTo-Json -Depth 32), (New-Object System.Text.UTF8Encoding $false))
-    return "Claude Desktop: added agentsuite to $File$note"
+    return "Claude Desktop: added atoma to $File$note"
 }
 
 # Rust
@@ -91,8 +91,8 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
 }
 $bin = Join-Path $cargoHome 'bin'
 if ($env:CARGO_INSTALL_ROOT) { $bin = Join-Path $env:CARGO_INSTALL_ROOT 'bin' }
-$daemon = Join-Path $bin 'agentsuited.exe'
-$shim = Join-Path $bin 'agentsuite-mcp.exe'
+$daemon = Join-Path $bin 'atomad.exe'
+$shim = Join-Path $bin 'atoma-mcp.exe'
 
 # Windows cannot replace a running exe. The next MCP connection starts the new daemon.
 # `stop` only reaches the default home's daemon, and Phase 1 builds have no `stop`; their
@@ -101,13 +101,13 @@ $shim = Join-Path $bin 'agentsuite-mcp.exe'
 if (Test-Path $daemon) {
     $null = Test-Native $daemon @('stop')
     $exe = [System.IO.Path]::GetFullPath($daemon)
-    Get-Process agentsuited -ErrorAction SilentlyContinue | Where-Object Path -eq $exe |
+    Get-Process atomad -ErrorAction SilentlyContinue | Where-Object Path -eq $exe |
         Stop-Process -Force -PassThru | Wait-Process
 }
 foreach ($crate in 'daemon', 'shim', 'cli') {
-    Invoke-Native 'cargo' @('install', '--locked', '--path', (Join-Path $root "crates\$crate")) 'read the cargo error above; if a file is in use, quit Claude Desktop, Claude Code and any other client using AgentSuite, then run this script again (it ends a leftover agentsuited)'
+    Invoke-Native 'cargo' @('install', '--locked', '--path', (Join-Path $root "crates\$crate")) 'read the cargo error above; if a file is in use, quit Claude Desktop, Claude Code and any other client using Atoma, then run this script again (it ends a leftover atomad)'
 }
-$summary.Add("installed agentsuited, agentsuite-mcp and agentsuite (the CLI) in $bin")
+$summary.Add("installed atomad, atoma-mcp and atoma (the CLI) in $bin")
 
 if ($ClaudeDesktop) {
     if ($ConfigPath) {
@@ -131,11 +131,11 @@ if ($ClaudeCode) {
         Where-Object { $_.Extension -in '.exe', '.cmd', '.bat' } | Select-Object -First 1
     if (-not $claude) {
         $summary.Add('Claude Code: skipped, claude is not on PATH (install Claude Code, then run this script again with -ClaudeCode)')
-    } elseif ((Test-Native $claude.Source @('mcp', 'get', 'agentsuite')) -eq 0) {
-        $summary.Add('Claude Code: agentsuite is already registered')
+    } elseif ((Test-Native $claude.Source @('mcp', 'get', 'atoma')) -eq 0) {
+        $summary.Add('Claude Code: atoma is already registered')
     } else {
-        Invoke-Native $claude.Source @('mcp', 'add', '--scope', 'user', 'agentsuite', '--', 'agentsuite-mcp') 'run: claude mcp add --scope user agentsuite -- agentsuite-mcp'
-        $summary.Add('Claude Code: registered agentsuite (user scope)')
+        Invoke-Native $claude.Source @('mcp', 'add', '--scope', 'user', 'atoma', '--', 'atoma-mcp') 'run: claude mcp add --scope user atoma -- atoma-mcp'
+        $summary.Add('Claude Code: registered atoma (user scope)')
     }
 }
 
@@ -145,6 +145,6 @@ if ($BrainRepo) {
 }
 
 Write-Host ''
-Write-Host 'AgentSuite setup:'
+Write-Host 'Atoma setup:'
 foreach ($line in $summary) { Write-Host "  - $line" }
-if ($ClaudeDesktop) { Write-Host 'Restart Claude Desktop to load AgentSuite.' }
+if ($ClaudeDesktop) { Write-Host 'Restart Claude Desktop to load Atoma.' }

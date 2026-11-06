@@ -1,13 +1,13 @@
 [package]
-name = "agentsuite-perms"
-description = "Credentials, principals, per-key rate limits and approvals for AgentSuite"
+name = "atoma-perms"
+description = "Credentials, principals, per-key rate limits and approvals for Atoma"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-agentsuite-core.workspace = true
-agentsuite-store.workspace = true
+atoma-core.workspace = true
+atoma-store.workspace = true
 chrono.workspace = true
 rand.workspace = true
 serde.workspace = true

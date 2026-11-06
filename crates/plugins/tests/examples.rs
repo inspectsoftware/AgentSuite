@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 /// returns the example's plugin.json and the output.
 fn run_example(t: &mut T, dir: &str) -> (Value, Value) {
     let meta = t.install_example(dir);
-    let tool = agentsuite_plugins::tool_name(meta["name"].as_str().unwrap());
+    let tool = atoma_plugins::tool_name(meta["name"].as_str().unwrap());
     assert!(t.brain.plugin_tools().iter().any(|d| d.name == tool), "{tool} is not listed");
     let out: Value = serde_json::from_str(&t.plugin(&tool, meta["example"].clone()).unwrap()).unwrap();
     if let Some(expect) = meta.get("expect") {
@@ -62,7 +62,7 @@ fn summarize_folder_python() {
     assert_eq!(t.brain.plugins().unwrap()["plugins"][0]["name"], "summarize-folder");
     assert!(t.brain.plugin("nope").unwrap_err().message.contains("no plugin named"));
     // It reads as the calling agent: without files:demo the read is refused (and asks the human).
-    t.brain.human_set_scopes("tester", agentsuite_brain::ScopeChange { grant: None, revoke: Some(vec!["files:demo".into()]) }).unwrap();
+    t.brain.human_set_scopes("tester", atoma_brain::ScopeChange { grant: None, revoke: Some(vec!["files:demo".into()]) }).unwrap();
     let e = t.plugin("plugin_summarize_folder", json!({})).unwrap_err();
     assert!(e.contains("needs scope files:demo"), "{e}");
 }

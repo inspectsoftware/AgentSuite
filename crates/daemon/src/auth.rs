@@ -7,9 +7,9 @@
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
-use agentsuite_brain::{ApprovalList, Brain, NewCredential, Principal};
-use agentsuite_core::paths;
-use agentsuite_perms::RateLimiter;
+use atoma_brain::{ApprovalList, Brain, NewCredential, Principal};
+use atoma_core::paths;
+use atoma_perms::RateLimiter;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -26,23 +26,48 @@ use crate::api::{Reply, Shared, blocking, body, query};
 
 /// What `/mcp`, `/v1`, `/api` and `/shutdown` accept besides their own protocol.
 pub(crate) struct Guard {
-    hosts: [String; 3],
-    origins: [String; 2],
+    hosts: Vec<String>,
+    origins: Vec<String>,
     token: String,
     token_file: PathBuf,
     brain: Brain,
-    limits: RateLimiter,
+    /// Shared by both listeners, so a key's rate limit is one limit.
+    limits: Arc<RateLimiter>,
+    /// The remote (TLS) listener: agent tokens and API keys only.
+    remote: bool,
 }
 
 impl Guard {
     pub(crate) fn new(port: u16, token: String, home: &FsPath, brain: Brain) -> Self {
         Self {
-            hosts: [format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("[::1]:{port}")],
-            origins: [format!("http://127.0.0.1:{port}"), format!("http://localhost:{port}")],
+            hosts: vec![format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("[::1]:{port}")],
+            origins: vec![format!("http://127.0.0.1:{port}"), format!("http://localhost:{port}")],
             token,
             token_file: paths::token(home),
             brain,
-            limits: RateLimiter::default(),
+            limits: Arc::default(),
+            remote: false,
+        }
+    }
+
+    /// The remote listener's guard: Host one of `names` (with or without `port`), no Origin at
+    /// all, and never the owner's token.
+    pub(crate) fn remote(&self, port: u16, names: &[String]) -> Self {
+        let hosts = names
+            .iter()
+            .flat_map(|n| {
+                let n = if n.contains(':') { format!("[{n}]") } else { n.clone() };
+                [format!("{n}:{port}"), n]
+            })
+            .collect();
+        Self {
+            hosts,
+            origins: Vec::new(),
+            token: self.token.clone(),
+            token_file: self.token_file.clone(),
+            brain: self.brain.clone(),
+            limits: self.limits.clone(),
+            remote: true,
         }
     }
 }
@@ -64,18 +89,22 @@ pub(crate) async fn check(State(g): State<Arc<Guard>>, mut req: Request, next: N
     let host = host.unwrap_or_default();
     if !g.hosts.iter().any(|a| a.eq_ignore_ascii_case(host)) {
         let error = format!("Host '{host}' refused: {path} answers only {} (DNS-rebinding protection)", g.hosts.join(", "));
-        return refuse(StatusCode::FORBIDDEN, error, format!("connect to http://{}{path}", g.hosts[0]));
+        let fix = match (g.remote, g.hosts.first()) {
+            (true, Some(h)) => format!("connect to https://{h}{path}, or ask the human to add '{host}' to [remote] hostnames"),
+            (_, h) => format!("connect to http://{}{path}", h.map_or("127.0.0.1", String::as_str)),
+        };
+        return refuse(StatusCode::FORBIDDEN, error, fix);
     }
     if let Some(origin) = h.get(header::ORIGIN) {
         let origin = origin.to_str().unwrap_or("?");
         if !g.origins.iter().any(|a| a.eq_ignore_ascii_case(origin)) {
             let error = format!("Origin '{origin}' refused: web pages may not call {path} (cross-site protection)");
-            let fix = "call it from an MCP client, a script, the AgentSuite app or agentsuited stop, which send no Origin header";
+            let fix = "call it from an MCP client, a script, the Atoma app or atomad stop, which send no Origin header";
             return refuse(StatusCode::FORBIDDEN, error, fix.into());
         }
     }
     let token_fix = format!(
-        "send the header 'Authorization: Bearer <token>' with the token from {} (this computer's own clients), or an agent token (as_agt_…) or API key (as_key_…) created in the AgentSuite app (Settings, Agents & keys); a revoked or expired one needs a new one",
+        "send the header 'Authorization: Bearer <token>' with the token from {} (this computer's own clients), or an agent token (as_agt_…) or API key (as_key_…) created in the Atoma app (Settings, Agents & keys); a revoked or expired one needs a new one",
         g.token_file.display()
     );
     let principal = match bearer(h) {
@@ -88,20 +117,24 @@ pub(crate) async fn check(State(g): State<Arc<Guard>>, mut req: Request, next: N
                 Ok(Ok(None)) => {
                     return refuse(StatusCode::UNAUTHORIZED, format!("bearer token for {path} not accepted (unknown, revoked or expired)"), token_fix);
                 }
-                Ok(Err(e)) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, e.message, "retry; if it keeps failing, see logs/agentsuited.log".into()),
+                Ok(Err(e)) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, e.message, "retry; if it keeps failing, see logs/atomad.log".into()),
                 Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, format!("auth task failed: {e}"), "retry".into()),
             }
         }
     };
+    if g.remote && principal == Principal::Owner {
+        let error = "daemon.token never works over remote access: it is this computer's own key".to_string();
+        return refuse(StatusCode::FORBIDDEN, error, "create an agent token or API key in the Atoma app (Settings, Agents & keys) and send that".into());
+    }
     if principal != Principal::Owner && !agent_path(&path) {
-        let error = format!("{path} belongs to the AgentSuite app and agentsuited; agent tokens and API keys cannot use it");
+        let error = format!("{path} belongs to the Atoma app and atomad; agent tokens and API keys cannot use it");
         return refuse(StatusCode::FORBIDDEN, error, "use /mcp or /v1 with this credential".into());
     }
     if let Some((id, per_min)) = principal.rate_limit()
         && let Err(wait) = g.limits.check(id, per_min)
     {
         let error = format!("rate limit: this credential may make {per_min} requests per minute");
-        let mut resp = refuse(StatusCode::TOO_MANY_REQUESTS, error, format!("retry in {wait}s; the human can raise the key's rate limit in the AgentSuite app"));
+        let mut resp = refuse(StatusCode::TOO_MANY_REQUESTS, error, format!("retry in {wait}s; the human can raise the key's rate limit in the Atoma app"));
         resp.headers_mut().insert(header::RETRY_AFTER, wait.into());
         return resp;
     }
@@ -130,7 +163,7 @@ fn refusal(path: &str, status: StatusCode, error: String, fix: String) -> Respon
             _ => "internal",
         };
         let problem = json!({
-            "type": format!("urn:agentsuite:problem:{code}"),
+            "type": format!("urn:atoma:problem:{code}"),
             "title": status.canonical_reason(),
             "status": status.as_u16(),
             "detail": error,
@@ -182,17 +215,24 @@ struct Decision {
     note: Option<String>,
 }
 
-async fn approve(State(app): Shared, Path(id): Path<String>, b: Result<Option<Json<Decision>>, JsonRejection>) -> Reply {
+async fn approve(State(app): Shared, Path(id): Path<String>, b: axum::body::Bytes) -> Reply {
     decide(app, id, true, b).await
 }
 
-async fn deny(State(app): Shared, Path(id): Path<String>, b: Result<Option<Json<Decision>>, JsonRejection>) -> Reply {
+async fn deny(State(app): Shared, Path(id): Path<String>, b: axum::body::Bytes) -> Reply {
     decide(app, id, false, b).await
 }
 
-/// No body (or no Content-Type) decides without a note.
-async fn decide(app: Arc<App>, id: String, approve: bool, b: Result<Option<Json<Decision>>, JsonRejection>) -> Reply {
-    let note = body(b.map(|d| d.unwrap_or(Json(Decision::default()))))?.note;
+/// An empty body decides without a note, whatever its Content-Type (PowerShell's
+/// Invoke-RestMethod sends a form type with an empty POST); a body must be the JSON `{"note"}`.
+async fn decide(app: Arc<App>, id: String, approve: bool, b: axum::body::Bytes) -> Reply {
+    let note = if b.iter().all(u8::is_ascii_whitespace) {
+        None
+    } else {
+        serde_json::from_slice::<Decision>(&b)
+            .map_err(|e| atoma_core::Error::invalid(format!("bad body: {e}")).fix(r#"send no body, or {"note":"..."}"#))?
+            .note
+    };
     blocking(move || app.brain.human_decide_approval(&id, approve, note.as_deref())).await
 }
 

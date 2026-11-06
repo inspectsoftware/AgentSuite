@@ -1,6 +1,6 @@
 # Example plugins
 
-Three plugins an AI wrote for AgentSuite, one per language, each a single source file plus a
+Three plugins an AI wrote for Atoma, one per language, each a single source file plus a
 `plugin.json` (its name, language, manifest and a test example). They show the whole plugin
 surface: a pure tool, one that reads the workspace, and one that fetches the web and writes to
 the brain.
@@ -13,7 +13,7 @@ the brain.
 
 ## Install (one command)
 
-With `agentsuited` running:
+With `atomad` running:
 
 ```sh
 node plugins/examples/install.mjs            # all three
@@ -21,15 +21,15 @@ node plugins/examples/install.mjs word-count # just one
 ```
 
 Setup installs these files too, so without the repo:
-`node "%LOCALAPPDATA%\Programs\AgentSuite\plugins\examples\install.mjs"`. The daemon builds each
+`node "%LOCALAPPDATA%\Programs\Atoma\plugins\examples\install.mjs"`. The daemon builds each
 in Docker/Podman when one runs, else with the toolchain on PATH (`cargo` with the
 `wasm32-wasip2` target, `componentize-py`, `jco`); a missing one is named in the reply.
 
-The script POSTs each to `/v1/plugins` (`AGENTSUITE_URL` and `AGENTSUITE_TOKEN` override the
+The script POSTs each to `/v1/plugins` (`ATOMA_URL` and `ATOMA_TOKEN` override the
 defaults, which read the local data folder) as the agent `plugin-installer`; with your own
 `daemon.token` it may create plugins at once, an API key needs `plugins:create`. It waits for each
 build and prints the approval to grant. A plugin is built and held `pending`; **you approve
-it once in the AgentSuite app** (Approvals), where you see its source, manifest and capabilities.
+it once in the Atoma app** (Approvals), where you see its source, manifest and capabilities.
 Then the tool `plugin_<name>` appears in every connected AI's tool list without a restart, e.g.:
 
 ```jsonc
@@ -43,7 +43,7 @@ An AI can also write any of these itself with `plugins_create` (paste the source
 ## How plugins run
 
 Each plugin is compiled to a WebAssembly component against
-[`wit/agentsuite-plugin.wit`](../../wit/agentsuite-plugin.wit) and run sandboxed: 256 MB and
+[`wit/atoma-plugin.wit`](../../wit/atoma-plugin.wit) and run sandboxed: 256 MB and
 about 10 s of CPU per call, no filesystem, network or environment except the capabilities its
 manifest declares (and `http-fetch` only reaches the domains the manifest lists, never this
 computer or a private network). Whatever a plugin returns reaches the AI wrapped as untrusted

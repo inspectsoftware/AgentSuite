@@ -1,7 +1,7 @@
 //! Helpers shared by the tools: provenance, timeline events, version snapshots, name lookups.
 
-use agentsuite_core::{Error, HUMAN, ItemId, Result, now, parse_ts, truncate};
-use agentsuite_store::{db_err, rusqlite};
+use atoma_core::{Error, HUMAN, ItemId, Result, now, parse_ts, truncate};
+use atoma_store::{db_err, rusqlite};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
@@ -26,9 +26,9 @@ impl Who {
 }
 
 /// Whether a row last written by `by` at `at` is a human edit agents may not overwrite yet:
-/// human edits win over agent edits made in the same minute (AGENTSUITE.md, editing rules).
+/// human edits win over agent edits made in the same minute (ATOMA.md, editing rules).
 pub(crate) fn human_wins(by: &str, at: &str) -> bool {
-    by == HUMAN && at > agentsuite_core::fmt_ts(chrono::Utc::now() - chrono::Duration::seconds(60)).as_str()
+    by == HUMAN && at > atoma_core::fmt_ts(chrono::Utc::now() - chrono::Duration::seconds(60)).as_str()
 }
 
 /// Appends a timeline event. `summary` is squeezed to one line of at most 160 chars. Every
@@ -138,7 +138,7 @@ pub(crate) fn line(s: &str, max: usize) -> String {
 
 /// Parses a `since`/`until` argument to the stored timestamp format, or teaches the format.
 pub(crate) fn ts_arg(field: &str, s: &str, example: &str) -> Result<String> {
-    parse_ts(s.trim()).map(agentsuite_core::fmt_ts).ok_or_else(|| {
+    parse_ts(s.trim()).map(atoma_core::fmt_ts).ok_or_else(|| {
         Error::invalid(format!("{field}: '{s}' is not a date; use YYYY-MM-DD or RFC 3339 (2026-10-21T13:00:00Z)")).fix(example)
     })
 }
@@ -185,7 +185,7 @@ impl Brain {
     pub(crate) fn put_vec(&self, c: &Connection, table: &str, id: i64, v: &[f32]) -> Result<()> {
         c.prepare_cached(&format!("DELETE FROM {table} WHERE rowid = ?1")).and_then(|mut st| st.execute([id])).map_err(db_err)?;
         c.prepare_cached(&format!("INSERT INTO {table}(rowid, embedding) VALUES (?1, ?2)"))
-            .and_then(|mut st| st.execute(params![id, agentsuite_store::vec_blob(v)]))
+            .and_then(|mut st| st.execute(params![id, atoma_store::vec_blob(v)]))
             .map_err(db_err)?;
         self.0.vindex.put(table, id, v);
         Ok(())

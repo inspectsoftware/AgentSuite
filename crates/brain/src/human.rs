@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use agentsuite_core::{EntityKind, Error, ErrorCode, HUMAN, ItemId, MemoryKind, Result, now};
-use agentsuite_store::{db_err, rusqlite};
+use atoma_core::{EntityKind, Error, ErrorCode, HUMAN, ItemId, MemoryKind, Result, now};
+use atoma_store::{db_err, rusqlite};
 use rusqlite::types::Value as Sql;
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -185,7 +185,7 @@ impl Brain {
                 )
                 .map_err(db_err)?;
             let rows = st
-                .query_map(params![q.open, before, limit + 1, q.agent.as_deref().map(agentsuite_core::slug)], |r| {
+                .query_map(params![q.open, before, limit + 1, q.agent.as_deref().map(atoma_core::slug)], |r| {
                     let id: i64 = r.get(0)?;
                     let next: Option<String> = r.get(12)?;
                     Ok(json!({
@@ -223,7 +223,7 @@ impl Brain {
         let kind = q.kind.as_deref().map(str::parse::<MemoryKind>).transpose().map_err(|e| e.fix(KINDS))?;
         let deleted = q.deleted.unwrap_or(false);
         let query = q.query.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let agent = q.agent.as_deref().map(agentsuite_core::slug);
+        let agent = q.agent.as_deref().map(atoma_core::slug);
         let entity = match &q.entity {
             Some(e) => Some(self.0.store.read(|c| util::resolve_entity(c, e))?.0),
             None => None,
@@ -708,7 +708,7 @@ impl Brain {
         }
         if let Some(a) = &q.agent {
             sql += " AND agent_id = ?";
-            args.push(Sql::Text(agentsuite_core::slug(a)));
+            args.push(Sql::Text(atoma_core::slug(a)));
         }
         if let Some(t) = &q.tool {
             sql += " AND type = 'tool.called' AND json_extract(data, '$.tool') = ?";

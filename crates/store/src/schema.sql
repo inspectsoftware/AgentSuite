@@ -1,4 +1,4 @@
--- AgentSuite brain schema, migration 1.
+-- Atoma brain schema, migration 1.
 -- Ids are INTEGER rowids, shown to models with a type prefix (m42, e7, l3, t9, s5).
 -- Timestamps are fixed-width RFC 3339 UTC text, so text order is time order.
 -- Every brain row carries provenance: created_by (agent id), session_id, created_at, updated_at, version.

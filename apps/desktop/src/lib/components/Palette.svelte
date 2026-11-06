@@ -18,6 +18,8 @@
 		['h-hooks', 'Webhooks'],
 		['h-secrets', 'Secrets'],
 		['h-watch', 'Watched folders'],
+		['h-connectors', 'Connectors'],
+		['h-remote', 'Remote access'],
 		['h-engine', 'Search engine and limits'],
 		['h-data', 'Data and snapshots'],
 		['h-look', 'Appearance']
@@ -62,7 +64,7 @@
 						label: 'Stop daemon',
 						keywords: 'quit shutdown',
 						run: async () => {
-							const a = await suite.confirm({ title: 'Stop the daemon?', body: 'Connected agents lose AgentSuite until their apps restart.', confirm: 'Stop daemon', danger: true });
+							const a = await suite.confirm({ title: 'Stop the daemon?', body: 'Connected agents lose Atoma until their apps restart.', confirm: 'Stop daemon', danger: true });
 							if (a) suite.stopDaemon();
 						}
 					}

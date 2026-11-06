@@ -1,15 +1,15 @@
-//! The brain's side of `agentsuite-perms`: credentials for the daemon's auth guard and the
+//! The brain's side of `atoma-perms`: credentials for the daemon's auth guard and the
 //! owner's `/api`, the scope gate (a missing scope files an approval), agent binding, and the
 //! human's approval decisions. Requests and decisions are timeline events
 //! (`approval.requested`, `approval.decided`), sent live like every event.
 
 use std::collections::HashMap;
 
-use agentsuite_core::{Error, ErrorCode, ItemId, Result, now, slug};
-use agentsuite_perms::approvals::{self, Filed, Request};
-use agentsuite_perms::{NewCredential, Principal, credentials};
-use agentsuite_store::rusqlite::{self, Connection, OptionalExtension, Row};
-use agentsuite_store::db_err;
+use atoma_core::{Error, ErrorCode, ItemId, Result, now, slug};
+use atoma_perms::approvals::{self, Filed, Request};
+use atoma_perms::{NewCredential, Principal, credentials};
+use atoma_store::rusqlite::{self, Connection, OptionalExtension, Row};
+use atoma_store::db_err;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -44,7 +44,7 @@ impl Brain {
         Ok(Some(p))
     }
 
-    /// `{"credentials":[…]}` (see `agentsuite_perms::credentials::list`); never a secret.
+    /// `{"credentials":[…]}` (see `atoma_perms::credentials::list`); never a secret.
     pub fn credentials(&self) -> Result<Value> {
         self.0.store.read(credentials::list)
     }
@@ -135,7 +135,7 @@ impl Brain {
             return Ok(());
         }
         let agent = ctx.agent_id.clone().unwrap_or_default();
-        ctx.scopes = self.0.store.read(|c| agentsuite_perms::scopes(c, &agent))?;
+        ctx.scopes = self.0.store.read(|c| atoma_perms::scopes(c, &agent))?;
         if ctx.scopes.iter().any(|s| s == scope) {
             return Ok(());
         }
@@ -165,7 +165,7 @@ impl Brain {
                     (&who.agent, now(), kind, subject),
                     |r| r.get(0),
                 )
-                .map_err(agentsuite_store::db_err)?;
+                .map_err(atoma_store::db_err)?;
             if waiting >= PENDING_MAX {
                 return Err(Error::new(
                     ErrorCode::Forbidden,
@@ -209,7 +209,7 @@ const NOTE_MAX: usize = 500;
 
 /// Where the human decides approval `id`.
 pub(crate) fn how_to_approve(id: i64) -> String {
-    format!("in the AgentSuite app's Approvals view, or POST /api/approvals/a{id}/approve with daemon.token; it expires in 24 h")
+    format!("in the Atoma app's Approvals view, or POST /api/approvals/a{id}/approve with daemon.token; it expires in 24 h")
 }
 
 /// A credential bound to an agent (agent token, API key) acts only as that agent: `session_start`
@@ -300,7 +300,7 @@ fn preview(c: &Connection, a: &Value) -> Result<Value> {
                         .optional(),
                     _ => Ok(None),
                 }
-                .map_err(agentsuite_store::db_err)?;
+                .map_err(atoma_store::db_err)?;
                 items.push(match row {
                     Some((kind, title, forgotten)) => json!({"id": id, "kind": kind, "title": title, "found": true, "forgotten": forgotten}),
                     None => json!({"id": id, "found": false}),
@@ -310,8 +310,8 @@ fn preview(c: &Connection, a: &Value) -> Result<Value> {
         }
         Some(approvals::SCOPE) => {
             let subject = a["subject"].as_str().unwrap_or_default();
-            let held = agentsuite_perms::scopes(c, a["agent"].as_str().unwrap_or_default())?;
-            Ok(json!({"grants": agentsuite_perms::describe_scope(subject), "agent_scopes": held}))
+            let held = atoma_perms::scopes(c, a["agent"].as_str().unwrap_or_default())?;
+            Ok(json!({"grants": atoma_perms::describe_scope(subject), "agent_scopes": held}))
         }
         _ => Ok(Value::Null),
     }
@@ -324,7 +324,7 @@ impl Brain {
     /// `memories` the live memories it wrote; `scopes_available` lists every grantable scope,
     /// with `files:<slug>` for each project and workspace.
     pub fn agents(&self) -> Result<Value> {
-        let dirs: Vec<String> = std::fs::read_dir(agentsuite_core::paths::workspaces(&self.0.home))
+        let dirs: Vec<String> = std::fs::read_dir(atoma_core::paths::workspaces(&self.0.home))
             .into_iter()
             .flatten()
             .flatten()
@@ -345,6 +345,7 @@ impl Brain {
             files.sort();
             files.dedup();
             let mut all: Vec<String> = ["brain:read", "brain:write", "env:exec", "env:network", "plugins:create"].map(String::from).to_vec();
+            all.extend(atoma_connectors::NAMES.iter().map(|n| format!("connector:{n}")));
             all.extend(files);
             Ok(json!({"agents": agents, "scopes_available": all}))
         })
@@ -373,11 +374,11 @@ impl Brain {
                 return Err(Error::invalid("nothing to change").fix(r#"send {"grant":["files:webapp"]} or {"revoke":["brain:write"]}"#));
             }
             for s in grant.iter().chain(&revoke) {
-                agentsuite_perms::check_scope(s)?;
+                atoma_perms::check_scope(s)?;
             }
             let scopes = self.write(|tx| {
                 let known: bool = tx.query_row("SELECT count(*) > 0 FROM agents WHERE id = ?1", [&agent], |r| r.get(0)).map_err(db_err)?;
-                if !known || agent == agentsuite_core::HUMAN {
+                if !known || agent == atoma_core::HUMAN {
                     return Err(unknown_agent(&agent));
                 }
                 let ts = now();
@@ -406,7 +407,7 @@ impl Brain {
                 }
                 let data = json!({"agent": agent, "grant": grant, "revoke": revoke});
                 util::event(tx, who, "scopes.changed", None, None, &format!("{} for {agent}", what.join("; ")), Some(&data))?;
-                agentsuite_perms::scopes(tx, &agent)
+                atoma_perms::scopes(tx, &agent)
             })?;
             // Every connection re-reads its session and scopes on its next call, so a revoked
             // scope stops working at once rather than within 30 s.

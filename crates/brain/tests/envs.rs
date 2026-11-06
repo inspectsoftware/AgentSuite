@@ -1,19 +1,19 @@
 //! `env_create`, `env_exec`, `env_list` through `Brain::call`. The venv tests run wherever a
 //! Python with `venv` (or uv) is on PATH; the container tests only where a Docker or Podman
-//! engine answers (CI's Linux job sets AGENTSUITE_REQUIRE_CONTAINERS=1 so they cannot skip
+//! engine answers (CI's Linux job sets ATOMA_REQUIRE_CONTAINERS=1 so they cannot skip
 //! there). Each prints why when it skips.
 
 use std::time::{Duration, Instant};
 
-use agentsuite_brain::{Brain, Config, Ctx, EnvsConfig, Error, ErrorCode, LiveEvent, Reply};
-use agentsuite_core::untrusted;
-use agentsuite_store::db_err;
+use atoma_brain::{Brain, Config, Ctx, EnvsConfig, Error, ErrorCode, LiveEvent, Reply};
+use atoma_core::untrusted;
+use atoma_store::db_err;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 fn open(runtime: &str) -> (TempDir, Brain) {
     let dir = tempfile::tempdir().unwrap();
-    let envs = EnvsConfig { runtime: runtime.into(), timeout_secs: 120, keyring_service: format!("agentsuite-test-{}", std::process::id()), ..EnvsConfig::default() };
+    let envs = EnvsConfig { runtime: runtime.into(), timeout_secs: 120, keyring_service: format!("atoma-test-{}", std::process::id()), ..EnvsConfig::default() };
     let cfg = Config { embedding_model: "hash".into(), writes_per_minute: 10_000, envs, ..Config::default() };
     let b = Brain::open(dir.path(), cfg).unwrap();
     (dir, b)
@@ -105,7 +105,7 @@ fn a_venv_runs_python_and_keeps_the_full_log() {
     let out = inner(&r["output"]);
     assert!(out.contains("hello from the venv") && out.contains("to stderr"), "{out}");
     let log = r["log"].as_str().unwrap();
-    assert!(log.starts_with(".agentsuite/logs/j") && log.ends_with(".log"), "{log}");
+    assert!(log.starts_with(".atoma/logs/j") && log.ends_with(".log"), "{log}");
     let read = call(&b, &mut ctx, "files_read", json!({"path": log}));
     let text = inner(&read["text"]);
     assert!(text.contains("hello from the venv") && text.contains("[done: exit 3]"), "{text}");
@@ -137,7 +137,7 @@ fn long_output_is_cut_to_head_and_tail_and_the_log_has_it_all() {
     assert!(out.starts_with("line 0\n") && out.trim_end().ends_with("line 19999") && out.contains("bytes left out"), "{out}");
     assert!(inner(&r["output"]).len() < 4300 && r.to_string().len() < 6000, "the reply stays near 4 KB: {}", r.to_string().len());
     assert!(r["bytes"].as_i64().unwrap() > 200_000, "{r}");
-    assert!(r["note"].as_str().unwrap().contains(r#"files_read({"path":".agentsuite/logs/"#), "{r}");
+    assert!(r["note"].as_str().unwrap().contains(r#"files_read({"path":".atoma/logs/"#), "{r}");
     let log = std::fs::read_to_string(d.path().join("workspaces/webapp").join(r["log"].as_str().unwrap())).unwrap().replace('\r', "");
     assert!((0..20000).step_by(997).all(|i| log.contains(&format!("line {i}\n"))) && log.contains("line 19999"), "the log has every line");
 }
@@ -394,7 +394,7 @@ fn the_human_creates_watches_stops_and_deletes_envs() {
     let first = &jobs["jobs"][0];
     assert_eq!((first["id"].as_str(), first["state"].as_str(), first["agent"].as_str()), (Some(job.as_str()), Some("running"), Some("codex")), "{jobs}");
     assert!(first["cmd"].as_str().unwrap().starts_with("python -c \"import time;"), "{jobs}");
-    assert_eq!(b.jobs(agentsuite_brain::JobList { env: Some("other".into()), ..Default::default() }).unwrap()["jobs"], json!([]));
+    assert_eq!(b.jobs(atoma_brain::JobList { env: Some("other".into()), ..Default::default() }).unwrap()["jobs"], json!([]));
     let e = b.human_delete_env("web").unwrap_err();
     assert!(e.code == ErrorCode::Conflict && e.message.contains(&job), "{e}");
     let until = Instant::now() + Duration::from_secs(10);
@@ -415,7 +415,7 @@ fn the_human_creates_watches_stops_and_deletes_envs() {
     assert_eq!(log["truncated"], false);
 
     // The app follows one tool's calls.
-    let calls = b.timeline(agentsuite_brain::TimelineList { tool: Some("env_exec".into()), ..Default::default() }).unwrap();
+    let calls = b.timeline(atoma_brain::TimelineList { tool: Some("env_exec".into()), ..Default::default() }).unwrap();
     let events = calls["events"].as_array().unwrap();
     assert!(events.len() == 2 && events.iter().all(|e| e["type"] == "tool.called"), "{calls}");
 
@@ -426,7 +426,7 @@ fn the_human_creates_watches_stops_and_deletes_envs() {
     assert!(!d.path().join("envs").join("web").exists());
     assert_eq!(b.env_overview().unwrap()["envs"], json!([]));
     assert_eq!(b.jobs(Default::default()).unwrap()["jobs"].as_array().unwrap().len(), 2);
-    let t = b.timeline(agentsuite_brain::TimelineList { types: Some("env.deleted".into()), ..Default::default() }).unwrap();
+    let t = b.timeline(atoma_brain::TimelineList { types: Some("env.deleted".into()), ..Default::default() }).unwrap();
     assert_eq!((t["events"][0]["agent"].as_str(), t["events"][0]["summary"].as_str()), (Some("human"), Some("deleted env web (venv)")), "{t}");
     assert_eq!(b.human_delete_env("web").unwrap_err().code, ErrorCode::NotFound);
     assert_eq!(b.human_create_env(json!({"name": "x", "bogus": 1})).unwrap_err().code, ErrorCode::InvalidInput);
@@ -441,7 +441,7 @@ fn containers() -> Option<(TempDir, Brain, Ctx)> {
     let list = call(&b, &mut ctx, "env_list", json!({}));
     if list["sandboxed"] != true {
         let why = format!("no Docker or Podman engine answers ({})", list["runtime"]);
-        assert!(std::env::var_os("AGENTSUITE_REQUIRE_CONTAINERS").is_none(), "AGENTSUITE_REQUIRE_CONTAINERS is set but {why}");
+        assert!(std::env::var_os("ATOMA_REQUIRE_CONTAINERS").is_none(), "ATOMA_REQUIRE_CONTAINERS is set but {why}");
         eprintln!("skipped: {why}");
         return None;
     }
@@ -495,15 +495,15 @@ fn containers_are_sandboxed_and_limited() {
     let r = call(&b, &mut ctx, "env_exec", json!({"name": "box", "cmd": "sleep 60", "timeout_secs": 2}));
     assert_eq!(r["state"], "timeout", "{r}");
     let r = call(&b, &mut ctx, "env_exec", json!({"name": "box", "cmd": "sleep 5", "wait_secs": 0}));
-    assert_eq!(labelled("agentsuite.env=box"), 1, "one container while it runs: {r}");
+    assert_eq!(labelled("atoma.env=box"), 1, "one container while it runs: {r}");
     call(&b, &mut ctx, "env_exec", json!({"job": r["job"]}));
-    assert_eq!(labelled("agentsuite.env=box"), 0, "removed when done");
+    assert_eq!(labelled("atoma.env=box"), 0, "removed when done");
     // stdin reaches it.
     let r = call(&b, &mut ctx, "env_exec", json!({"name": "box", "cmd": "tr a-z A-Z", "stdin": "shout\n"}));
     assert_eq!(inner(&r["output"]), "SHOUT", "{r}");
     // `docker image prune -a` removes env images no container uses (job containers are removed
     // after each run): the next job fails saying which call builds it again, and that call does.
-    let tags = std::process::Command::new("docker").args(["images", "--format", "{{.Repository}}:{{.Tag}}", "agentsuite/box"]).output().unwrap();
+    let tags = std::process::Command::new("docker").args(["images", "--format", "{{.Repository}}:{{.Tag}}", "atoma/box"]).output().unwrap();
     let tag = String::from_utf8_lossy(&tags.stdout).trim().to_string();
     assert!(std::process::Command::new("docker").args(["rmi", "-f", &tag]).status().unwrap().success(), "docker rmi {tag}");
     let r = call(&b, &mut ctx, "env_exec", json!({"name": "box", "cmd": ["python", "-c", "print(1)"]}));
@@ -514,7 +514,7 @@ fn containers_are_sandboxed_and_limited() {
     assert_eq!(inner(&r["output"]), "back", "{r}");
     // The human deletes it: the image the suite committed goes (the base image stays).
     assert_eq!(b.human_delete_env("box").unwrap(), json!({"name": "box", "deleted": true}));
-    let images = std::process::Command::new("docker").args(["images", "-q", "agentsuite/box"]).output().unwrap();
+    let images = std::process::Command::new("docker").args(["images", "-q", "atoma/box"]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&images.stdout).trim(), "", "its image is removed");
 }
 

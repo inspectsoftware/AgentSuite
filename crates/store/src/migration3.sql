@@ -23,7 +23,7 @@ CREATE TABLE approvals (
   kind       TEXT NOT NULL CHECK (kind IN ('scope', 'delete', 'plugin', 'env_network', 'terminal')),
   agent_id   TEXT NOT NULL,
   session_id INTEGER,
-  subject    TEXT NOT NULL,                     -- e.g. 'files:agentsuite', 'm12,m13', plugin name
+  subject    TEXT NOT NULL,                     -- e.g. 'files:atoma', 'm12,m13', plugin name
   reason     TEXT,
   details    TEXT,                              -- JSON
   status     TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'denied', 'expired')),

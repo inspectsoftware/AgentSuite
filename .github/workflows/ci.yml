@@ -27,11 +27,11 @@ jobs:
           python-version: "3.12"
       - run: cargo test --workspace --locked
       # The container path of env_create/env_exec: Docker answers on GitHub's Linux runners, and
-      # AGENTSUITE_REQUIRE_CONTAINERS turns a missing engine into a failure instead of a skip.
+      # ATOMA_REQUIRE_CONTAINERS turns a missing engine into a failure instead of a skip.
       - if: runner.os == 'Linux'
-        run: docker version && cargo test -p agentsuite-brain --test envs --locked containers -- --nocapture
+        run: docker version && cargo test -p atoma-brain --test envs --locked containers -- --nocapture
         env:
-          AGENTSUITE_REQUIRE_CONTAINERS: "1"
+          ATOMA_REQUIRE_CONTAINERS: "1"
       # Plugins: the project-local toolchains under .tools, so the example and sandbox tests build
       # real Rust, Python and JS components (they skip, saying why, when a toolchain is missing).
       - if: runner.os == 'Linux'
@@ -45,27 +45,33 @@ jobs:
           python -m pip install --target .tools/python componentize-py
           npm install --prefix .tools/node @bytecodealliance/jco @bytecodealliance/componentize-js
       - if: runner.os == 'Linux'
-        run: cargo test -p agentsuite-plugins --test examples --test security --test versions --locked -- --nocapture
+        run: cargo test -p atoma-plugins --test examples --test security --test versions --locked -- --nocapture
       # PHASE4's done checks on a real daemon, now with the plugin toolchains (without them the
       # workspace run above skipped its plugin part).
       - if: runner.os == 'Linux'
-        run: cargo test -p agentsuite-tests --test phase4 --locked -- --nocapture
+        run: cargo test -p atoma-tests --test phase4 --locked -- --nocapture
       # The container build path of plugins_create (Docker answers on the Linux runner).
       - if: runner.os == 'Linux'
-        run: cargo test -p agentsuite-plugins --test containers --locked -- --nocapture
+        run: cargo test -p atoma-plugins --test containers --locked -- --nocapture
         env:
-          AGENTSUITE_REQUIRE_CONTAINERS: "1"
+          ATOMA_REQUIRE_CONTAINERS: "1"
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo bench -p agentsuite-tests --locked
+      - run: cargo bench -p atoma-tests --locked
 
-  # The Tauri app: Windows only for now (WebView2 and MSVC come with the runner image).
+  # The Tauri app on every OS it ships for (autostart and the Claude config paths differ).
   desktop:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: apps/desktop
     steps:
       - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
       - uses: pnpm/action-setup@v6
         with:
           version: 9
@@ -94,7 +100,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build -p agentsuite-daemon --locked
+      - run: cargo build -p atoma-daemon --locked
       - uses: pnpm/action-setup@v6
         with:
           version: 9

@@ -1,7 +1,7 @@
 //! `brain_get`: one item in full, with links, history or an old version on request.
 
-use agentsuite_core::{Error, ItemId, Result, untrusted};
-use agentsuite_store::{db_err, rusqlite};
+use atoma_core::{Error, ItemId, Result, untrusted};
+use atoma_store::{db_err, rusqlite};
 use rusqlite::types::Value as Sql;
 use rusqlite::{Connection, OptionalExtension, Row};
 use schemars::JsonSchema;
@@ -57,7 +57,7 @@ pub(crate) fn run(b: &Brain, r: Get) -> Result<(Reply, String)> {
                 }
                 o
             }
-            ItemId::Approval(n) => match agentsuite_perms::approvals::get(c, n)? {
+            ItemId::Approval(n) => match atoma_perms::approvals::get(c, n)? {
                 Some(Value::Object(o)) => o,
                 _ => return Err(not_found(id)),
             },

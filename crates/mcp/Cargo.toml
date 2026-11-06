@@ -1,12 +1,12 @@
 [package]
-name = "agentsuite-mcp-server"
-description = "rmcp ServerHandler exposing the AgentSuite brain over MCP"
+name = "atoma-mcp-server"
+description = "rmcp ServerHandler exposing the Atoma brain over MCP"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-agentsuite-brain.workspace = true
+atoma-brain.workspace = true
 http.workspace = true
 rmcp.workspace = true
 serde_json.workspace = true
@@ -14,6 +14,6 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-agentsuite-store.workspace = true
+atoma-store.workspace = true
 rmcp = { workspace = true, features = ["client"] }
 tempfile.workspace = true

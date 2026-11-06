@@ -5,16 +5,16 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from agentsuite import AgentSuite
+from atoma import Atoma
 
 NOTEBOOK = Path(__file__).resolve().parents[3] / "examples" / "search-brain.ipynb"
 
 
 def test_search_notebook_runs(daemon, monkeypatch, capsys):
-    with AgentSuite(daemon.key, daemon.url) as s:
+    with Atoma(daemon.key, daemon.url) as s:
         m = s.remember("To deploy, run scripts/deploy.sh from main after CI is green", kind="howto", tags=["deploy"])
-    monkeypatch.setenv("AGENTSUITE_TOKEN", daemon.key)
-    monkeypatch.setenv("AGENTSUITE_URL", daemon.url)
+    monkeypatch.setenv("ATOMA_TOKEN", daemon.key)
+    monkeypatch.setenv("ATOMA_URL", daemon.url)
     cells = [c for c in json.loads(NOTEBOOK.read_text(encoding="utf-8"))["cells"] if c["cell_type"] == "code"]
     scope: dict = {}
     for cell in cells:

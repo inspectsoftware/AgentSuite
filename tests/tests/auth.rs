@@ -3,8 +3,8 @@
 //! the owner's alone, keys are rate limited, a scope request goes through the human's approval,
 //! and refusals say the same thing whatever the server knows about the token.
 
-use agentsuite_store::rusqlite::Connection;
-use agentsuite_tests::{Client, DaemonGuard, call_tool, ok, ok_json};
+use atoma_store::rusqlite::Connection;
+use atoma_tests::{Client, DaemonGuard, call_tool, ok, ok_json};
 use reqwest::{Method, StatusCode};
 use rmcp::ServiceExt;
 use rmcp::model::{ClientCapabilities, ClientConfig, GetPromptRequestParams, Implementation, ReadResourceRequestParams};
@@ -136,11 +136,11 @@ async fn api_key_scopes_hold_and_the_human_approves_a_scope_request() {
 
     // Resources and prompts hold to the same scopes: a files-only key reads no brain content.
     let files_only = mcp(&d, &secret(&create(&d, json!({"kind": "api_key", "name": "ci", "scopes": ["files:ci"]})).await)).await;
-    let e = files_only.read_resource(ReadResourceRequestParams::new("agentsuite://profile")).await.unwrap_err();
+    let e = files_only.read_resource(ReadResourceRequestParams::new("atoma://profile")).await.unwrap_err();
     assert!(e.to_string().contains("no session"), "{e}");
     let briefing = ok(&files_only, "session_start", json!({"agent_name": "key-ci", "model": "script"})).await;
     assert!(briefing.contains("needs scope brain:read") && !briefing.contains("## Core"), "{briefing}");
-    let e = files_only.read_resource(ReadResourceRequestParams::new("agentsuite://entity/e1")).await.unwrap_err();
+    let e = files_only.read_resource(ReadResourceRequestParams::new("atoma://entity/e1")).await.unwrap_err();
     assert!(e.to_string().contains("needs scope brain:read"), "{e}");
     let e = files_only.get_prompt(GetPromptRequestParams::new("daily-review")).await.unwrap_err();
     assert!(e.to_string().contains("needs scope brain:read"), "{e}");
@@ -173,7 +173,7 @@ async fn api_keys_are_rate_limited() {
     let (s, _, body) = send(&d, Method::GET, "/v1/brain/search?query=x", &key, None).await;
     if s != StatusCode::NOT_FOUND {
         assert_eq!(s, StatusCode::TOO_MANY_REQUESTS, "{body}");
-        assert_eq!(body["type"], "urn:agentsuite:problem:rate_limited", "/v1 refusals are problem details: {body}");
+        assert_eq!(body["type"], "urn:atoma:problem:rate_limited", "/v1 refusals are problem details: {body}");
     }
     assert_eq!(init(&d, &d.token).await.0, StatusCode::OK, "the owner has no rate limit");
 }

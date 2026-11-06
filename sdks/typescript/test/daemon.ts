@@ -1,4 +1,4 @@
-// A throwaway agentsuited for the tests: temp home, free loopback port, hash embeddings, no
+// A throwaway atomad for the tests: temp home, free loopback port, hash embeddings, no
 // window; an API key made through the owner's /api/credentials. stop() kills it and deletes the home.
 
 import { spawn } from "node:child_process";
@@ -17,22 +17,22 @@ export interface TempDaemon {
   stop(): Promise<void>;
 }
 
-/** `AGENTSUITE_DAEMON_BIN`, else the workspace's debug (then release) build. */
+/** `ATOMA_DAEMON_BIN`, else the workspace's debug (then release) build. */
 export function daemonBin(): string {
-  if (process.env.AGENTSUITE_DAEMON_BIN) return process.env.AGENTSUITE_DAEMON_BIN;
-  const exe = process.platform === "win32" ? "agentsuited.exe" : "agentsuited";
+  if (process.env.ATOMA_DAEMON_BIN) return process.env.ATOMA_DAEMON_BIN;
+  const exe = process.platform === "win32" ? "atomad.exe" : "atomad";
   const root = resolve(import.meta.dirname, "../../..");
   const found = ["debug", "release"].map((p) => join(root, "target", p, exe)).find(existsSync);
-  if (!found) throw new Error("no agentsuited binary\nfix: cargo build -p agentsuite-daemon (or set AGENTSUITE_DAEMON_BIN)");
+  if (!found) throw new Error("no atomad binary\nfix: cargo build -p atoma-daemon (or set ATOMA_DAEMON_BIN)");
   return found;
 }
 
 export async function startDaemon(): Promise<TempDaemon> {
-  const home = mkdtempSync(join(tmpdir(), "agentsuite-sdk-"));
+  const home = mkdtempSync(join(tmpdir(), "atoma-sdk-"));
   writeFileSync(join(home, "config.toml"), '[server]\nbind = "127.0.0.1:0"\n[embedding]\nmodel = "hash"\n');
   const log = openSync(join(home, "daemon.log"), "w");
-  const env: NodeJS.ProcessEnv = { ...process.env, AGENTSUITE_HOME: home };
-  delete env.AGENTSUITE_LOG;
+  const env: NodeJS.ProcessEnv = { ...process.env, ATOMA_HOME: home };
+  delete env.ATOMA_LOG;
   delete env.RUST_LOG;
   const child = spawn(daemonBin(), [], { env, stdio: ["ignore", log, log], windowsHide: true });
   closeSync(log);
@@ -40,7 +40,7 @@ export async function startDaemon(): Promise<TempDaemon> {
   const until = Date.now() + 30_000;
   let addr = "";
   while (!addr) {
-    if (child.exitCode !== null) throw new Error(`agentsuited exited:\n${readFileSync(join(home, "daemon.log"), "utf8")}`);
+    if (child.exitCode !== null) throw new Error(`atomad exited:\n${readFileSync(join(home, "daemon.log"), "utf8")}`);
     if (Date.now() > until) throw new Error("no daemon.addr after 30 s");
     try {
       addr = readFileSync(join(home, "daemon.addr"), "utf8").trim();

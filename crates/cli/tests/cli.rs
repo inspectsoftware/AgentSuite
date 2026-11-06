@@ -1,4 +1,4 @@
-//! `agentsuite` against a real daemon in a temp home: the owner's token from the home (one
+//! `atoma` against a real daemon in a temp home: the owner's token from the home (one
 //! session reused across commands), lines by default and JSON with `--json`, files through stdin,
 //! tasks, webhooks, keys, an API key's own view, live events, and errors that end with `fix:`.
 
@@ -7,14 +7,14 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
-use agentsuite_tests::DaemonGuard;
+use atoma_tests::DaemonGuard;
 use serde_json::Value;
 
 fn cli(home: &Path, args: &[&str]) -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_agentsuite"));
-    // --home first, and AGENTSUITE_HOME too: after a `--` it would be a word, not the home.
-    c.arg("--home").arg(home).args(args).env("AGENTSUITE_HOME", home);
-    c.env_remove("AGENTSUITE_TOKEN").env_remove("AGENTSUITE_URL").env_remove("AGENTSUITE_SESSION");
+    let mut c = Command::new(env!("CARGO_BIN_EXE_atoma"));
+    // --home first, and ATOMA_HOME too: after a `--` it would be a word, not the home.
+    c.arg("--home").arg(home).args(args).env("ATOMA_HOME", home);
+    c.env_remove("ATOMA_TOKEN").env_remove("ATOMA_URL").env_remove("ATOMA_SESSION");
     c
 }
 
@@ -75,7 +75,7 @@ fn the_cli_drives_the_brain() {
     let again = run(h, &["files", "write", "demo", "notes/plan.md", "-"]);
     assert_eq!(again.status.code(), Some(1), "a second create is a conflict");
     let err = String::from_utf8_lossy(&again.stderr);
-    assert!(err.starts_with("agentsuite: ") && err.contains("\nfix: "), "{err}");
+    assert!(err.starts_with("atoma: ") && err.contains("\nfix: "), "{err}");
 
     let hook = ok(h, &["webhooks", "create", "http://127.0.0.1:9/hook", "--events", "task.created"]);
     assert!(hook.contains("secret: whsec_"), "{hook}");
@@ -115,15 +115,15 @@ fn the_cli_drives_the_brain() {
 }
 
 /// `env exec` leaves the command its own `--flags` and exits with the command's code, so
-/// `agentsuite env exec py pytest && deploy` stops when the tests fail. Needs Python 3 (a venv).
+/// `atoma env exec py pytest && deploy` stops when the tests fail. Needs Python 3 (a venv).
 #[test]
 fn env_exec_exits_with_the_commands_code() {
-    let home = agentsuite_tests::temp_home("hash");
-    let cfg = agentsuite_core::paths::config(home.path());
+    let home = atoma_tests::temp_home("hash");
+    let cfg = atoma_core::paths::config(home.path());
     let text = std::fs::read_to_string(&cfg).unwrap() + "[envs]\nruntime = \"venv\"\ntimeout_secs = 60\n";
     std::fs::write(&cfg, text).unwrap();
-    std::fs::create_dir_all(agentsuite_core::paths::workspaces(home.path()).join("demo")).unwrap();
-    let d = DaemonGuard::start_in(&agentsuite_tests::bins(false).daemon, home.path());
+    std::fs::create_dir_all(atoma_core::paths::workspaces(home.path()).join("demo")).unwrap();
+    let d = DaemonGuard::start_in(&atoma_tests::bins(false).daemon, home.path());
     let h = d.home.as_path();
     ok(h, &["search", "anything"]); // the cli agent exists from here on
     let grant = serde_json::json!({"grant": ["env:exec", "files:demo"]});

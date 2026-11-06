@@ -1,9 +1,9 @@
 # Phase 3 contract: the viewer, complete
 
-Spec: AGENTSUITE.md "Human viewer app" and Phase 3. The desktop app (docs/DESKTOP.md) already
+Spec: ATOMA.md "Human viewer app" and Phase 3. The desktop app (docs/DESKTOP.md) already
 has Live, Memories, Timeline, Agents, Settings and the terminal. Phase 3 adds what the spec
 asks for that is still missing, plus views for everything Phase 2 added. Same look (the
-"AgentSuite Desktop" design canvas), same rules: token only in Rust, hostile text rendered as
+"Atoma Desktop" design canvas), same rules: token only in Rust, hostile text rendered as
 text, keyboard-first, every launch in tests on a hidden desktop.
 
 ## Brain map (graph view)

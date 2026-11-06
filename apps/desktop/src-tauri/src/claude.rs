@@ -1,4 +1,4 @@
-//! Registering `agentsuite-mcp` with Claude Desktop (its JSON config files) and Claude Code (its CLI).
+//! Registering `atoma-mcp` with Claude Desktop (its JSON config files) and Claude Code (its CLI).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -8,29 +8,36 @@ use serde_json::{Value, json};
 
 use crate::daemon::{Failure, find_bin, no_window};
 
-const NAME: &str = "agentsuite";
+const NAME: &str = "atoma";
 
 /// Full path of the stdio shim the clients start: next to this app, else on `PATH`.
 pub fn shim() -> Result<PathBuf, Failure> {
-    find_bin("agentsuite-mcp").ok_or_else(|| Failure::new("agentsuite-mcp was not found next to AgentSuite or on PATH", "reinstall AgentSuite"))
+    find_bin("atoma-mcp").ok_or_else(|| Failure::new("atoma-mcp was not found next to Atoma or on PATH", "reinstall Atoma"))
 }
 
 #[derive(Debug, Default, Serialize)]
 pub struct DesktopStatus {
     /// A Claude Desktop config folder exists.
     installed: bool,
-    /// Config files that register `agentsuite`.
+    /// Config files that register `atoma`.
     connected: Vec<String>,
 }
 
 /// The `claude_desktop_config.json` files to manage: `%APPDATA%\Claude`'s and each Microsoft Store
-/// (MSIX) install's copy. `AGENTSUITE_CLAUDE_DESKTOP_CONFIG` replaces them with one file (tests).
+/// (MSIX) install's copy. `ATOMA_CLAUDE_DESKTOP_CONFIG` replaces them with one file (tests).
 fn desktop_files() -> Vec<PathBuf> {
-    if let Some(file) = std::env::var_os("AGENTSUITE_CLAUDE_DESKTOP_CONFIG").filter(|f| !f.is_empty()) {
+    if let Some(file) = std::env::var_os("ATOMA_CLAUDE_DESKTOP_CONFIG").filter(|f| !f.is_empty()) {
         return vec![file.into()];
     }
     let mut files = Vec::new();
-    if let Some(roaming) = std::env::var_os("APPDATA") {
+    // macOS, and the Linux builds of Claude Desktop (~/.config/Claude).
+    if !cfg!(windows)
+        && let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty())
+    {
+        let dir = if cfg!(target_os = "macos") { "Library/Application Support/Claude" } else { ".config/Claude" };
+        files.push(Path::new(&home).join(dir).join("claude_desktop_config.json"));
+    }
+    if let Some(roaming) = std::env::var_os("APPDATA").filter(|_| cfg!(windows)) {
         files.push(Path::new(&roaming).join(r"Claude\claude_desktop_config.json"));
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA")
@@ -60,7 +67,7 @@ pub fn desktop_status() -> DesktopStatus {
     }
 }
 
-/// Adds `agentsuite` (the shim's full path) to every config file, backing each up first.
+/// Adds `atoma` (the shim's full path) to every config file, backing each up first.
 pub fn desktop_connect() -> Result<String, Failure> {
     let command = shim()?.display().to_string();
     let files = desktop_files();
@@ -74,27 +81,27 @@ pub fn desktop_connect() -> Result<String, Failure> {
         }
     }
     Ok(match changed {
-        0 => "Claude Desktop already has AgentSuite".to_owned(),
-        _ => "Added AgentSuite to Claude Desktop. Restart Claude Desktop to load it.".to_owned(),
+        0 => "Claude Desktop already has Atoma".to_owned(),
+        _ => "Added Atoma to Claude Desktop. Restart Claude Desktop to load it.".to_owned(),
     })
 }
 
-/// Removes `agentsuite` from every config file that has it, backing each up first.
+/// Removes `atoma` from every config file that has it, backing each up first.
 pub fn desktop_disconnect() -> Result<String, Failure> {
     desktop_remove(None)?;
-    Ok("Removed AgentSuite from Claude Desktop. Restart Claude Desktop to apply it.".to_owned())
+    Ok("Removed Atoma from Claude Desktop. Restart Claude Desktop to apply it.".to_owned())
 }
 
 /// The uninstaller's [`desktop_disconnect`]: only entries that run this install's shim, so
 /// another copy's stays. Nothing to remove is not an error.
 pub fn desktop_disconnect_own() -> Result<String, Failure> {
     Ok(match desktop_remove(Some(&own_shim()?))? {
-        0 => "Claude Desktop does not run this AgentSuite: nothing to remove".to_owned(),
-        _ => "Removed AgentSuite from Claude Desktop.".to_owned(),
+        0 => "Claude Desktop does not run this Atoma: nothing to remove".to_owned(),
+        _ => "Removed Atoma from Claude Desktop.".to_owned(),
     })
 }
 
-/// Removes `agentsuite` (only where it runs `only`, if given) from every config file, backing
+/// Removes `atoma` (only where it runs `only`, if given) from every config file, backing
 /// each up first. Returns how many files changed.
 fn desktop_remove(only: Option<&str>) -> Result<usize, Failure> {
     let mut changed = 0;
@@ -110,15 +117,15 @@ fn desktop_remove(only: Option<&str>) -> Result<usize, Failure> {
 
 /// The shim beside this app, as Setup registered it, whether or not the file is still there.
 fn own_shim() -> Result<String, Failure> {
-    let exe = std::env::current_exe().map_err(|e| Failure::new(format!("cannot find AgentSuite.exe: {e}"), "run it from the install folder"))?;
-    Ok(exe.with_file_name(format!("agentsuite-mcp{}", std::env::consts::EXE_SUFFIX)).display().to_string())
+    let exe = std::env::current_exe().map_err(|e| Failure::new(format!("cannot find Atoma.exe: {e}"), "run it from the install folder"))?;
+    Ok(exe.with_file_name(format!("atoma-mcp{}", std::env::consts::EXE_SUFFIX)).display().to_string())
 }
 
 fn invalid(file: &Path, why: &str) -> Failure {
     Failure::new(format!("{} is not a valid Claude Desktop config: {why}", file.display()), "fix the file (or move it away), then try again")
 }
 
-/// `text` (a Claude Desktop config, possibly empty) with `mcpServers.agentsuite` running
+/// `text` (a Claude Desktop config, possibly empty) with `mcpServers.atoma` running
 /// `command`, everything else kept as it was; `None` when it already has exactly that.
 fn with_server(text: &str, command: &str) -> Result<Option<String>, String> {
     let mut cfg: Value = if text.trim().is_empty() { json!({}) } else { serde_json::from_str(text).map_err(|e| e.to_string())? };
@@ -137,7 +144,7 @@ fn with_server(text: &str, command: &str) -> Result<Option<String>, String> {
     Ok(Some(pretty(&cfg)))
 }
 
-/// `text` without `mcpServers.agentsuite` (only when it runs `only`, if given); `None` when
+/// `text` without `mcpServers.atoma` (only when it runs `only`, if given); `None` when
 /// there is nothing to remove.
 fn without_server(text: &str, only: Option<&str>) -> Result<Option<String>, String> {
     if text.trim().is_empty() {
@@ -162,7 +169,7 @@ fn pretty(cfg: &Value) -> String {
 fn write_backed_up(file: &Path, text: &str) -> Result<(), Failure> {
     let fail = |e: std::io::Error| Failure::new(format!("cannot write {}: {e}", file.display()), "close Claude Desktop, then try again");
     if file.exists() {
-        let stamp: String = agentsuite_core::now().chars().filter(char::is_ascii_digit).take(14).collect();
+        let stamp: String = atoma_core::now().chars().filter(char::is_ascii_digit).take(14).collect();
         std::fs::copy(file, format!("{}.bak-{stamp}", file.display())).map_err(fail)?;
     } else if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(fail)?;
@@ -199,7 +206,7 @@ pub fn code_status() -> CodeStatus {
     CodeStatus { installed: true, connected }
 }
 
-/// `claude mcp add --scope user agentsuite -- <shim>`, replacing an older registration (whose
+/// `claude mcp add --scope user atoma -- <shim>`, replacing an older registration (whose
 /// path may point at a previous install).
 pub fn code_connect() -> Result<String, Failure> {
     let bin = claude_bin().ok_or_else(not_installed)?;
@@ -207,10 +214,10 @@ pub fn code_connect() -> Result<String, Failure> {
     let _ = claude(&bin, &["mcp", "remove", "--scope", "user", NAME]);
     let out = claude(&bin, &["mcp", "add", "--scope", "user", NAME, "--", &shim])?;
     match out.status.success() {
-        true => Ok("Registered AgentSuite with Claude Code (user scope).".to_owned()),
+        true => Ok("Registered Atoma with Claude Code (user scope).".to_owned()),
         false => Err(Failure::new(
             format!("claude mcp add failed: {}", String::from_utf8_lossy(&out.stderr).trim()),
-            format!("run in a terminal: claude mcp add --scope user agentsuite -- \"{shim}\""),
+            format!("run in a terminal: claude mcp add --scope user atoma -- \"{shim}\""),
         )),
     }
 }
@@ -219,22 +226,22 @@ pub fn code_disconnect() -> Result<String, Failure> {
     let bin = claude_bin().ok_or_else(not_installed)?;
     let out = claude(&bin, &["mcp", "remove", "--scope", "user", NAME])?;
     match out.status.success() {
-        true => Ok("Removed AgentSuite from Claude Code.".to_owned()),
+        true => Ok("Removed Atoma from Claude Code.".to_owned()),
         false => Err(Failure::new(
             format!("claude mcp remove failed: {}", String::from_utf8_lossy(&out.stderr).trim()),
-            "run in a terminal: claude mcp remove --scope user agentsuite",
+            "run in a terminal: claude mcp remove --scope user atoma",
         )),
     }
 }
 
-/// The uninstaller's [`code_disconnect`]: only when `agentsuite` runs this install's shim.
+/// The uninstaller's [`code_disconnect`]: only when `atoma` runs this install's shim.
 /// Claude Code missing, or registered to another copy, is nothing to remove.
 pub fn code_disconnect_own() -> Result<String, Failure> {
     let Some(bin) = claude_bin() else { return Ok("Claude Code is not on PATH: nothing to remove".to_owned()) };
     let shim = own_shim()?.to_lowercase();
     let get = claude(&bin, &["mcp", "get", NAME])?;
     if !get.status.success() || !String::from_utf8_lossy(&get.stdout).to_lowercase().contains(&shim) {
-        return Ok("Claude Code does not run this AgentSuite: nothing to remove".to_owned());
+        return Ok("Claude Code does not run this Atoma: nothing to remove".to_owned());
     }
     code_disconnect()
 }
@@ -246,20 +253,20 @@ mod tests {
     #[test]
     fn merge_keeps_other_servers_and_keys_in_order() {
         let text = r#"{"zeta":1,"mcpServers":{"other":{"command":"x"}},"alpha":true}"#;
-        let merged = with_server(text, r"C:\A S\agentsuite-mcp.exe").unwrap().unwrap();
+        let merged = with_server(text, r"C:\A S\atoma-mcp.exe").unwrap().unwrap();
         let v: Value = serde_json::from_str(&merged).unwrap();
         assert_eq!(v["mcpServers"]["other"]["command"], "x");
-        assert_eq!(v["mcpServers"]["agentsuite"]["command"], r"C:\A S\agentsuite-mcp.exe");
+        assert_eq!(v["mcpServers"]["atoma"]["command"], r"C:\A S\atoma-mcp.exe");
         assert!(merged.find("zeta").unwrap() < merged.find("alpha").unwrap(), "{merged}");
-        assert_eq!(with_server(&merged, r"C:\A S\agentsuite-mcp.exe").unwrap(), None);
+        assert_eq!(with_server(&merged, r"C:\A S\atoma-mcp.exe").unwrap(), None);
         assert!(with_server(&merged, "other.exe").unwrap().is_some());
 
         // The uninstaller removes only its own install's entry.
-        assert_eq!(without_server(&merged, Some(r"D:\Other\agentsuite-mcp.exe")).unwrap(), None);
-        assert!(without_server(&merged, Some(r"c:\a s\AGENTSUITE-MCP.exe")).unwrap().is_some());
+        assert_eq!(without_server(&merged, Some(r"D:\Other\atoma-mcp.exe")).unwrap(), None);
+        assert!(without_server(&merged, Some(r"c:\a s\ATOMA-MCP.exe")).unwrap().is_some());
         let removed = without_server(&merged, None).unwrap().unwrap();
         let v: Value = serde_json::from_str(&removed).unwrap();
-        assert!(v["mcpServers"].get("agentsuite").is_none() && v["mcpServers"].get("other").is_some());
+        assert!(v["mcpServers"].get("atoma").is_none() && v["mcpServers"].get("other").is_some());
         assert_eq!(without_server(&removed, None).unwrap(), None);
         assert_eq!(without_server("", None).unwrap(), None);
         assert_eq!(without_server("{}", Some("x")).unwrap(), None);
@@ -268,7 +275,7 @@ mod tests {
     #[test]
     fn merge_creates_and_refuses_bad_files() {
         let created = with_server("", "s.exe").unwrap().unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&created).unwrap(), json!({"mcpServers": {"agentsuite": {"command": "s.exe"}}}));
+        assert_eq!(serde_json::from_str::<Value>(&created).unwrap(), json!({"mcpServers": {"atoma": {"command": "s.exe"}}}));
         assert!(with_server("{oops", "s.exe").is_err());
         assert!(with_server("[]", "s.exe").unwrap_err().contains("not a JSON object"));
         assert!(with_server(r#"{"mcpServers":3}"#, "s.exe").unwrap_err().contains("mcpServers"));

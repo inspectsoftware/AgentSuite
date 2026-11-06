@@ -2,9 +2,9 @@
 // Generates the typed layer of both SDKs from docs/openapi.json: one method per /v1 route, the
 // request types from the route's schemas and the reply types from its documented example.
 //   node scripts/gen-sdks.mjs          writes sdks/typescript/src/generated.ts and
-//                                      sdks/python/agentsuite/_generated.py
+//                                      sdks/python/atoma/_generated.py
 //   node scripts/gen-sdks.mjs --check  exits 1 when either file is stale (CI)
-// Regenerate after docs/openapi.json changes (UPDATE_OPENAPI=1 cargo test -p agentsuite-api --test openapi).
+// Regenerate after docs/openapi.json changes (UPDATE_OPENAPI=1 cargo test -p atoma-api --test openapi).
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -218,7 +218,7 @@ function python(ops) {
 const ops = operations();
 const files = [
   [join(root, "sdks/typescript/src/generated.ts"), typescript(ops)],
-  [join(root, "sdks/python/agentsuite/_generated.py"), python(ops)],
+  [join(root, "sdks/python/atoma/_generated.py"), python(ops)],
 ];
 const check = process.argv.includes("--check");
 let stale = 0;

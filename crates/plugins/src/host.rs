@@ -8,8 +8,8 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use agentsuite_brain::Reply;
-use agentsuite_core::untrusted;
+use atoma_brain::Reply;
+use atoma_core::untrusted;
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use crate::Cap;
 use crate::fetch::Fetcher;
 use crate::runtime::Host;
-use crate::runtime::agentsuite::plugin::{brain_remember, brain_search, files_read, files_write, http_fetch, log};
+use crate::runtime::atoma::plugin::{brain_remember, brain_search, files_read, files_write, http_fetch, log};
 
 /// Most bytes `files-read.read` returns, and one file of the plugin's folder may hold.
 const READ_MAX: usize = 1 << 20;

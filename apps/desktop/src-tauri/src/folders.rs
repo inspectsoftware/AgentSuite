@@ -22,7 +22,7 @@ pub fn check(path: &str, home: &Path) -> Result<String, Failure> {
         && (real.starts_with(&h) || h.starts_with(&real))
     {
         return Err(Failure::new(
-            format!("{raw} holds or is inside the AgentSuite data folder {}", home.display()),
+            format!("{raw} holds or is inside the Atoma data folder {}", home.display()),
             "pick a folder outside the data folder; the project workspaces are watched already",
         ));
     }

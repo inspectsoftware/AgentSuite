@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use agentsuite_core::{Error, now, truncate};
+use atoma_core::{Error, now, truncate};
 use serde_json::{Value, json};
 
 const SECRET_KEYS: [&str; 8] = ["token", "secret", "password", "passwd", "api_key", "apikey", "authorization", "credential"];

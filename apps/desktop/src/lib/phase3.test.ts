@@ -74,7 +74,7 @@ describe('palette', () => {
 	it('parses prefixes', () => {
 		expect(parse('>snap')).toEqual({ mode: 'actions', q: 'snap' });
 		expect(parse('  @ claude')).toEqual({ mode: 'agents', q: 'claude' });
-		expect(parse('#AgentSuite')).toEqual({ mode: 'entities', q: 'AgentSuite' });
+		expect(parse('#Atoma')).toEqual({ mode: 'entities', q: 'Atoma' });
 		expect(parse('?why did sync fail')).toEqual({ mode: 'ask', q: 'why did sync fail' });
 		expect(parse('sync')).toEqual({ mode: 'all', q: 'sync' });
 	});
@@ -95,7 +95,7 @@ describe('palette', () => {
 		const items: Item[] = [
 			{ kind: 'action', id: 'snapshot', label: 'Snapshot now' },
 			{ kind: 'action', id: 'sync', label: 'Sync now', keywords: 'push pull git' },
-			{ kind: 'entity', id: 'e1', label: 'AgentSuite', hint: 'project' },
+			{ kind: 'entity', id: 'e1', label: 'Graphite', hint: 'project' },
 			{ kind: 'agent', id: 'claude-code', label: 'claude-code' }
 		];
 		expect(rank(items, 'sync').map((i) => i.id)).toEqual(['sync']);
@@ -111,14 +111,14 @@ describe('palette', () => {
 describe('task board', () => {
 	const raw = [
 		{ id: 'k3', title: 'Low', status: 'open', priority: 4 },
-		{ id: 'k12', title: 'Urgent', status: 'open', priority: 1, project: 'AgentSuite', claimed_by: 'codex', claim_expires_at: '2026-10-24T10:30:00Z' },
-		{ id: 'k2', title: 'Also urgent', status: 'open', priority: 1, project: { id: 'e1', name: 'AgentSuite' }, claim: { by: 'claude', session: 's4', expires_at: '2026-10-24T10:00:00Z' } },
+		{ id: 'k12', title: 'Urgent', status: 'open', priority: 1, project: 'Atoma', claimed_by: 'codex', claim_expires_at: '2026-10-24T10:30:00Z' },
+		{ id: 'k2', title: 'Also urgent', status: 'open', priority: 1, project: { id: 'e1', name: 'Atoma' }, claim: { by: 'claude', session: 's4', expires_at: '2026-10-24T10:00:00Z' } },
 		{ id: 'k5', title: 'Stuck', status: 'blocked', priority: 2, waits_for: ['k3'], depends_on: ['k3'] },
 		{ id: 'k6', title: 'Gone', status: 'cancelled', priority: 2 }
 	].map(normTask);
 
 	it('normalizes both task shapes', () => {
-		expect(raw[1]).toMatchObject({ project: { id: 'AgentSuite', name: 'AgentSuite' }, claim: { by: 'codex', expires_at: '2026-10-24T10:30:00Z' } });
+		expect(raw[1]).toMatchObject({ project: { id: 'Atoma', name: 'Atoma' }, claim: { by: 'codex', expires_at: '2026-10-24T10:30:00Z' } });
 		expect(raw[2]).toMatchObject({ project: { id: 'e1' }, claim: { by: 'claude', session: 's4' } });
 		expect(raw[0]).toMatchObject({ claim: null, assignee: null, depends_on: [] });
 	});
@@ -183,7 +183,7 @@ describe('files', () => {
 describe('brain map graph', () => {
 	const data: GraphData = {
 		nodes: [
-			{ id: 'e1', kind: 'project', label: 'AgentSuite', importance: 5, size: 18.5, agent: 'claude-code', updated_at: '2026-10-23T10:00:00Z' },
+			{ id: 'e1', kind: 'project', label: 'Atoma', importance: 5, size: 18.5, agent: 'claude-code', updated_at: '2026-10-23T10:00:00Z' },
 			{ id: 'e2', kind: 'person', label: 'Ana', importance: 3, size: 7.7, agent: 'human', updated_at: '2026-10-20T10:00:00Z' },
 			{ id: 'e3', kind: 'topic', label: 'Sync', importance: 2, size: 4, agent: 'codex', updated_at: '2026-10-22T10:00:00Z' },
 			{ id: 'e4', kind: 'topic', label: 'Island', importance: 1, size: 3, agent: 'codex', updated_at: '2026-10-01T10:00:00Z' },

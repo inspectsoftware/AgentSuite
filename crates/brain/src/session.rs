@@ -3,8 +3,8 @@
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use agentsuite_core::{DEFAULT_SCOPES, Error, ErrorCode, HUMAN, ItemId, MemoryKind, Result, now, slug, truncate};
-use agentsuite_store::{db_err, rusqlite};
+use atoma_core::{DEFAULT_SCOPES, Error, ErrorCode, HUMAN, ItemId, MemoryKind, Result, now, slug, truncate};
+use atoma_store::{db_err, rusqlite};
 use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -147,7 +147,7 @@ pub(crate) fn start(b: &Brain, ctx: &mut Ctx, r: Start) -> Result<(Reply, String
         .map_err(db_err)?;
         let sid = tx.last_insert_rowid();
         let who = Who { agent: agent.clone(), session: Some(sid) };
-        let scopes = agentsuite_perms::scopes(tx, &agent)?;
+        let scopes = atoma_perms::scopes(tx, &agent)?;
         let (project, created) = match &r.project {
             Some(p) => {
                 let (id, created) = project_for(tx, &who, p, scopes.iter().any(|s| s == "brain:write"))?;

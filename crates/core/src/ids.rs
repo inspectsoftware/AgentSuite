@@ -61,7 +61,7 @@ impl FromStr for ItemId {
     fn from_str(s: &str) -> Result<Self, Error> {
         let s = s.trim();
         let bad = || {
-            Error::invalid(format!("'{s}' is not an AgentSuite id. Ids look like m42 (memory), e7 (entity), l3 (link), t9 (event), s5 (session), k12 (task), a7 (approval), i30 (inbox), j5 (job)."))
+            Error::invalid(format!("'{s}' is not an Atoma id. Ids look like m42 (memory), e7 (entity), l3 (link), t9 (event), s5 (session), k12 (task), a7 (approval), i30 (inbox), j5 (job)."))
                 .fix("brain_search({\"query\":\"...\"}) returns ids you can use")
         };
         let mut chars = s.chars();

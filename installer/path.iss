@@ -1,5 +1,5 @@
 { The user PATH (HKCU\Environment, value Path): entries compare case-insensitively and ignore a
-  trailing backslash; other entries keep their text and order. Included by AgentSuite.iss and
+  trailing backslash; other entries keep their text and order. Included by Atoma.iss and
   path-test.iss. }
 
 const

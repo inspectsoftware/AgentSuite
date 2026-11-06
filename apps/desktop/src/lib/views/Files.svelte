@@ -293,7 +293,7 @@
 							</button>
 						</li>
 					{:else}
-						<li class="muted small">No earlier versions. A version is kept each time an agent or you replace the file through AgentSuite; edits made outside it are not.</li>
+						<li class="muted small">No earlier versions. A version is kept each time an agent or you replace the file through Atoma; edits made outside it are not.</li>
 					{/each}
 				</ol>
 			{:else if fileProblem}

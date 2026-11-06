@@ -16,8 +16,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use agentsuite_brain::{Brain, EntityPatch, Error, ErrorCode, MemoryPatch, NewMemory, NoteItem, NoteRef, Result};
-use agentsuite_core::{ItemId, MemoryKind, paths};
+use atoma_brain::{Brain, EntityPatch, Error, ErrorCode, MemoryPatch, NewMemory, NoteItem, NoteRef, Result};
+use atoma_core::{ItemId, MemoryKind, paths};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -27,9 +27,9 @@ const MEMORIES: &str = "memories";
 const TRASH: &str = ".trash";
 /// Which brain the notes show (the latest event id and time when last written): a brain that
 /// was restored or imported since gets every note written again instead of the notes read back.
-const MARKER: &str = ".agentsuite-mirror.json";
+const MARKER: &str = ".atoma-mirror.json";
 /// Suffix of the temp files writes are renamed from (hidden: they start with a dot).
-pub(crate) const TMP: &str = ".agentsuite-tmp";
+pub(crate) const TMP: &str = ".atoma-tmp";
 /// Most notes one batch may forget; more at once is taken for an accident (a folder moved,
 /// a sync tool), so nothing is forgotten and the notes are written again.
 const MASS_FORGET: usize = 10;
@@ -163,7 +163,7 @@ impl Mirror {
         self.pass(false).map(drop)
     }
 
-    /// Writes every note again from the brain, over edits not read back yet (`agentsuited
+    /// Writes every note again from the brain, over edits not read back yet (`atomad
     /// mirror --rebuild`): `{notes, written, moved_away, removed, ms}`.
     pub fn rebuild(&mut self) -> Result<Value> {
         self.load_state()?;
@@ -470,7 +470,7 @@ impl Mirror {
             report.errors.push((
                 format!("{} notes", gone.len()),
                 format!(
-                    "{} notes were deleted at once ({}, …), so nothing was forgotten and they are written again; forget them in the AgentSuite app, or delete at most {MASS_FORGET} notes at a time",
+                    "{} notes were deleted at once ({}, …), so nothing was forgotten and they are written again; forget them in the Atoma app, or delete at most {MASS_FORGET} notes at a time",
                     gone.len(),
                     names.join(", ")
                 ),
@@ -727,7 +727,7 @@ fn parse(text: &str) -> std::result::Result<Note, String> {
                     };
                     // Normalized as the brain stores tags, so a note reads back exactly the tags it was written with.
                     for t in raw {
-                        let t = agentsuite_brain::norm_tag(&t);
+                        let t = atoma_brain::norm_tag(&t);
                         if !t.is_empty() && !f.tags.contains(&t) {
                             f.tags.push(t);
                         }
@@ -958,7 +958,7 @@ mod tests {
     #[test]
     fn a_stopped_pass_ends_unmarked_and_the_next_one_finishes() {
         let d = tempfile::tempdir().unwrap();
-        let b = Brain::open(d.path(), agentsuite_brain::Config { embedding_model: "hash".into(), ..Default::default() }).unwrap();
+        let b = Brain::open(d.path(), atoma_brain::Config { embedding_model: "hash".into(), ..Default::default() }).unwrap();
         for t in ["Stop fast", "Finish later"] {
             let m = NewMemory { text: format!("{t}."), title: Some(t.into()), kind: None, tags: None, importance: None, entity: None, pinned: None };
             b.human_create_memory(m).unwrap();

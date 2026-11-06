@@ -2,8 +2,8 @@
 //! (`as_key_…`, act as agent `key-<name>` whose scopes are the key's). The human creates them;
 //! the secret is shown once and only its sha256 is stored.
 
-use agentsuite_core::{DEFAULT_SCOPES, Error, ErrorCode, HUMAN, Result, fmt_ts, now, parse_ts, slug, truncate};
-use agentsuite_store::{db_err, rusqlite};
+use atoma_core::{DEFAULT_SCOPES, Error, ErrorCode, HUMAN, Result, fmt_ts, now, parse_ts, slug, truncate};
+use atoma_store::{db_err, rusqlite};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -185,7 +185,7 @@ pub fn create(c: &Connection, n: &NewCredential) -> Result<Value> {
     .map_err(db_err)?;
     let mut row = rows(c, Some(c.last_insert_rowid()))?.pop().ok_or_else(|| Error::internal("credential vanished"))?;
     row["secret"] = secret.into();
-    row["note"] = "shown once: store it now; AgentSuite keeps only its sha256".into();
+    row["note"] = "shown once: store it now; Atoma keeps only its sha256".into();
     Ok(row)
 }
 
@@ -279,7 +279,7 @@ pub fn touch(c: &Connection, id: i64) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use agentsuite_store::Store;
+    use atoma_store::Store;
 
     use super::*;
 

@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use agentsuite_brain::{Brain, Ctx, Reply, ScopeChange};
-use agentsuite_plugins::{Config, Plugins};
+use atoma_brain::{Brain, Ctx, Reply, ScopeChange};
+use atoma_plugins::{Config, Plugins};
 use serde_json::{Value, json};
 
 pub fn repo() -> PathBuf {
@@ -57,7 +57,7 @@ pub struct T {
 
 pub fn setup() -> T {
     let home = tempfile::tempdir().unwrap();
-    let cfg = agentsuite_brain::Config { embedding_model: "hash".into(), writes_per_minute: 1000, ..Default::default() };
+    let cfg = atoma_brain::Config { embedding_model: "hash".into(), writes_per_minute: 1000, ..Default::default() };
     let brain = Brain::open(home.path(), cfg).unwrap();
     let plugins = Plugins::start(&brain, home.path(), &Config { build: "local".into(), toolchains: toolchains().to_string_lossy().into_owned() }).unwrap();
     let mut ctx = Ctx::new(Some("plugin-tests/1".into()));
@@ -67,7 +67,7 @@ pub fn setup() -> T {
 }
 
 impl T {
-    pub fn call(&mut self, tool: &str, args: Value) -> agentsuite_brain::Result<Reply> {
+    pub fn call(&mut self, tool: &str, args: Value) -> atoma_brain::Result<Reply> {
         self.brain.call(&mut self.ctx, tool, args)
     }
 
@@ -109,7 +109,7 @@ impl T {
         assert_eq!(v["state"], "pending", "{name}: {v}");
         let d = self.brain.human_decide_approval(v["approval"].as_str().unwrap(), true, None).unwrap();
         assert_eq!(d["plugin"]["state"], "active", "{name}: {d}");
-        agentsuite_plugins::tool_name(name)
+        atoma_plugins::tool_name(name)
     }
 
     /// Creates the example in `plugins/examples/<dir>` and approves it as the human.
@@ -137,7 +137,7 @@ impl T {
 
 /// The text inside an untrusted wrapper.
 pub fn unwrap(t: &str) -> String {
-    let inner = t.strip_prefix(agentsuite_core::untrusted::OPEN).and_then(|t| t.strip_suffix(agentsuite_core::untrusted::CLOSE));
+    let inner = t.strip_prefix(atoma_core::untrusted::OPEN).and_then(|t| t.strip_suffix(atoma_core::untrusted::CLOSE));
     let inner = inner.unwrap_or_else(|| panic!("not wrapped as untrusted: {t}"));
     inner.trim_matches('\n').to_string()
 }

@@ -1,28 +1,28 @@
 #!/usr/bin/env bash
-# The AgentSuite REST API (/v1) end to end with curl: open a session, remember, search, link,
+# The Atoma REST API (/v1) end to end with curl: open a session, remember, search, link,
 # write and read a file with If-Match, create, claim and finish a task, read the timeline, tail
-# live events, end the session. Needs a running agentsuited and curl (no jq).
+# live events, end the session. Needs a running atomad and curl (no jq).
 #
-#   AGENTSUITE_URL    default: http://<daemon.addr> of the data folder ($AGENTSUITE_HOME, else
-#                     %APPDATA%/AgentSuite or ~/.agentsuite)
-#   AGENTSUITE_TOKEN  default: that folder's daemon.token; an agent token or API key works too
+#   ATOMA_URL    default: http://<daemon.addr> of the data folder ($ATOMA_HOME, else
+#                     %APPDATA%/Atoma or ~/.atoma)
+#   ATOMA_TOKEN  default: that folder's daemon.token; an agent token or API key works too
 #                     (it needs brain:read, brain:write and files:<project>)
 #   PROJECT           default: curl-demo
 #
 # Every request is printed with its status and the start of its reply; the script stops at the
-# first unexpected status. The OpenAPI description is at $AGENTSUITE_URL/v1/openapi.json and
-# interactive docs at $AGENTSUITE_URL/docs.
+# first unexpected status. The OpenAPI description is at $ATOMA_URL/v1/openapi.json and
+# interactive docs at $ATOMA_URL/docs.
 set -euo pipefail
 
-home="${AGENTSUITE_HOME:-}"
+home="${ATOMA_HOME:-}"
 if [ -z "$home" ]; then
-  if [ -n "${APPDATA:-}" ]; then home="$APPDATA/AgentSuite"; else home="$HOME/.agentsuite"; fi
+  if [ -n "${APPDATA:-}" ]; then home="$APPDATA/Atoma"; else home="$HOME/.atoma"; fi
 fi
-url="${AGENTSUITE_URL:-}"
+url="${ATOMA_URL:-}"
 [ -n "$url" ] || url="http://$(cat "$home/daemon.addr" 2>/dev/null)" || true
-[ "$url" != "http://" ] || { echo "no daemon.addr in $home: start agentsuited, or set AGENTSUITE_URL" >&2; exit 1; }
-token="${AGENTSUITE_TOKEN:-$(cat "$home/daemon.token" 2>/dev/null || true)}"
-[ -n "$token" ] || { echo "no token: set AGENTSUITE_TOKEN or AGENTSUITE_HOME" >&2; exit 1; }
+[ "$url" != "http://" ] || { echo "no daemon.addr in $home: start atomad, or set ATOMA_URL" >&2; exit 1; }
+token="${ATOMA_TOKEN:-$(cat "$home/daemon.token" 2>/dev/null || true)}"
+[ -n "$token" ] || { echo "no token: set ATOMA_TOKEN or ATOMA_HOME" >&2; exit 1; }
 project="${PROJECT:-curl-demo}"
 session=""
 headers="$(mktemp)"
@@ -40,7 +40,7 @@ send() {
   local method=$1 path=$2 body=${3:-}
   shift $(($# < 3 ? $# : 3))
   local args=(-sS -X "$method" -H @"$auth" -D "$headers" -w $'\n%{http_code}')
-  [ -z "$session" ] || args+=(-H "AgentSuite-Session: $session")
+  [ -z "$session" ] || args+=(-H "Atoma-Session: $session")
   [ -z "$body" ] || args+=(-H "Content-Type: application/json" --data-binary "$body")
   local out
   out=$(curl "${args[@]}" "$@" "$url$path")
@@ -59,7 +59,7 @@ expect() {
 # field NAME: string field NAME of the last reply (compact JSON; the last one if it repeats).
 field() { printf '%s' "$reply" | sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
 
-step "Open a session (its id goes in the AgentSuite-Session header from now on)"
+step "Open a session (its id goes in the Atoma-Session header from now on)"
 # An agent token or API key can only be its own agent, so the daemon fills in agent_name.
 agent='"agent_name":"curl-demo",'
 case "$token" in as_agt_* | as_key_*) agent="" ;; esac
@@ -87,7 +87,7 @@ file="notes/plan-$(date +%s)-$$.md"
 send PUT "/v1/files/$project/$file" "" -H "Content-Type: text/markdown" --data-binary $'# Plan\n- ship v1\n'
 if [ "$status" = 403 ]; then
   # The agent lacks files:<project>, so an approval waits for the human. With daemon.token this
-  # script is the human's own program and approves it, as the AgentSuite app would.
+  # script is the human's own program and approves it, as the Atoma app would.
   approval=$(printf '%s' "$reply" | sed -n 's/.*Approval \(a[0-9]*\) waits.*/\1/p')
   [ -n "$approval" ] || exit 1
   send POST "/api/approvals/$approval/approve"
@@ -106,7 +106,7 @@ echo "  the problem's fix: $(field fix)"
 
 step "Tail live events (task.* of $project) while the task steps run"
 # In the session, so an agent token or API key does not open an implicit one for the stream.
-curl -sSN -H @"$auth" -H "AgentSuite-Session: $session" "$url/v1/events?types=task.created,task.claimed,task.changed&project=$project" >"$events" &
+curl -sSN -H @"$auth" -H "Atoma-Session: $session" "$url/v1/events?types=task.created,task.claimed,task.changed&project=$project" >"$events" &
 tail_pid=$!
 sleep 1
 

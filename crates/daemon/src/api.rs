@@ -10,11 +10,11 @@ use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use agentsuite_brain::{
+use atoma_brain::{
     Ask, EntityList, EntityPatch, FileQuery, FileVersion, GraphQuery, InboxList, JobList, MemoryList, MemoryPatch, NewMemory, NewWebhook,
     ScopeChange, SessionList, TaskList, TaskPatch, TimelineList,
 };
-use agentsuite_core::{Error, ErrorCode, Result, paths};
+use atoma_core::{Error, ErrorCode, Result, paths};
 use axum::body::Bytes;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -82,6 +82,13 @@ pub(crate) fn routes() -> Router<Arc<App>> {
         .route("/api/jobs/{id}/stop", post(stop_job))
         .route("/api/plugins", get(plugins))
         .route("/api/plugins/{name}", get(plugin))
+        .route("/api/connectors", get(connectors))
+}
+
+/// `{connectors: [{name, scope, ready, detail, actions, agents}], profiles: [{browser, profile,
+/// dir}]}`: what each connector can reach here and who holds its scope.
+async fn connectors(State(app): Shared) -> Reply {
+    blocking(move || app.brain.connectors()).await
 }
 
 /// A brain error as `{"error","fix"}` with the HTTP status of its code.
@@ -127,7 +134,8 @@ pub(crate) async fn blocking(f: impl FnOnce() -> Result<Value> + Send + 'static)
 
 /// Brain status plus the daemon's own: `{version, pid, addr, home, started_at, uptime_secs,
 /// rss_bytes, db_bytes, embedder, model, memories, entities, links, sessions_open,
-/// sessions_total, flagged, sync: {repo, last_sync_at} | null}`.
+/// sessions_total, flagged, sync: {repo, last_sync_at} | null, remote: {enabled, addr?, names?,
+/// fingerprint?, cert_file?, self_signed?, urls?, error?}}`.
 async fn status(State(app): Shared) -> Reply {
     let a = app.clone();
     blocking(move || {
@@ -142,6 +150,7 @@ async fn status(State(app): Shared) -> Reply {
         v["rss_bytes"] = rss().into();
         v["db_bytes"] = (size(db.clone()) + size(db.with_extension("db-wal"))).into();
         v["sync"] = sync::status(&a.home, &a.sync_repo).unwrap_or(Value::Null);
+        v["remote"] = a.remote.clone();
         Ok(v)
     })
     .await
@@ -478,7 +487,7 @@ async fn sync_now(State(app): Shared, b: Bytes) -> Reply {
         Some("local") => Some(sync::Prefer::Local),
         Some(other) => {
             return Err(Error::invalid(format!("prefer '{other}' is not possible while the daemon runs"))
-                .fix("send \"local\" to push this brain; to take the repo's, stop the daemon, then agentsuited sync --prefer remote")
+                .fix("send \"local\" to push this brain; to take the repo's, stop the daemon, then atomad sync --prefer remote")
                 .into());
         }
     };
@@ -536,11 +545,11 @@ struct LogQuery {
     lines: Option<u32>,
 }
 
-/// `{"path", "lines": [..]}`: the end of logs/agentsuited.log (300 lines, at most 2,000).
+/// `{"path", "lines": [..]}`: the end of logs/atomad.log (300 lines, at most 2,000).
 async fn log(State(app): Shared, q: std::result::Result<Query<LogQuery>, QueryRejection>) -> Reply {
     let n = query(q)?.lines.unwrap_or(300).clamp(1, 2000) as usize;
     blocking(move || {
-        let path = paths::logs(&app.home).join("agentsuited.log");
+        let path = paths::logs(&app.home).join("atomad.log");
         let lines = tail(&path, n).map_err(|e| Error::internal(format!("cannot read {}: {e}", path.display())))?;
         Ok(json!({"path": path, "lines": lines}))
     })

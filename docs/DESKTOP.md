@@ -1,15 +1,15 @@
-# AgentSuite Desktop: app, viewer API and installer
+# Atoma Desktop: app, viewer API and installer
 
 The desktop app is the human's window into the brain: status, buttons for every operation, a
 live stream of what each connected agent is doing, the memories with history, a timeline,
-settings, and a terminal for `agentsuited` commands. Design: the "AgentSuite Desktop" canvas
+settings, and a terminal for `atomad` commands. Design: the "Atoma Desktop" canvas
 (Live, Memories, Settings artboards). This file is the contract between the daemon, the app
 and the installer.
 
 ## Shape
 
 ```
-AgentSuite.exe (Tauri 2)
+Atoma.exe (Tauri 2)
 ├─ webview: SvelteKit SPA (static), TypeScript
 │    └─ invoke("api", {method, path, body})  ·  listen("suite://event" | "suite://daemon" | "suite://cli")
 └─ Rust side (src-tauri)
@@ -17,7 +17,7 @@ AgentSuite.exe (Tauri 2)
      │  while the daemon holds daemon.lock; the token never reaches JS
      ├─ HTTP → http://<addr>/api/...  (same Host/Origin/bearer guard as /mcp)
      ├─ SSE  → /api/events, re-emitted as "suite://event"; reconnects with backoff
-     └─ spawns agentsuited (start, CLI commands) with CREATE_NO_WINDOW, never through a shell
+     └─ spawns atomad (start, CLI commands) with CREATE_NO_WINDOW, never through a shell
 ```
 
 Why the Rust side proxies: the webview's origin (`http://tauri.localhost`) would fail the
@@ -62,7 +62,7 @@ scope checks or forget budget, and are versioned, evented and audited like any o
 
 | Method + path | Body / query | Returns |
 | --- | --- | --- |
-| GET `/api/status` | | `{version, pid, addr, home, started_at, uptime_secs, rss_bytes, db_bytes, embedder, model, memories, entities, links, sessions_open, sessions_total, flagged, approvals_pending, sync: {repo, last_sync_at} \| null}` |
+| GET `/api/status` | | `{version, pid, addr, home, started_at, uptime_secs, rss_bytes, db_bytes, embedder, model, memories, entities, links, sessions_open, sessions_total, flagged, approvals_pending, sync: {repo, last_sync_at} \| null, remote: {enabled, addr?, names?, fingerprint?, cert_file?, self_signed?, urls?, error?}}` |
 | GET `/api/events` | | SSE: `data: <LiveEvent JSON>` per event, `: ping` every 15 s |
 | GET `/api/sessions` | `open` (bool), `agent`, `limit` (≤ 100, default 50), `cursor` | `{sessions: [{id, agent, model, purpose, client, project, started_at, last_seen_at, ended_at, end_kind, summary, next, calls, writes, last_tool, last_summary}], next_cursor}` newest first |
 | POST `/api/sessions/{id}/end` | | `{ended}`; reason "ended by the human"; digest rules as auto-end |
@@ -80,10 +80,10 @@ scope checks or forget budget, and are versioned, evented and audited like any o
 | GET `/api/snapshots` | | `{snapshots: [{name, bytes, created_at, kind: "daily" \| "pre-import"}]}` newest first |
 | POST `/api/snapshot` | | `{name}` (snapshot now, named `brain-<date>-manual-<HHMMSS>.db`) |
 | POST `/api/export` | `{dir}` | `{dir, counts}` |
-| POST `/api/sync` | `{prefer?: "local"}` | `{outcome, message}` (push path only; when an import is needed: 409 with fix "stop the daemon, then agentsuited sync") |
+| POST `/api/sync` | `{prefer?: "local"}` | `{outcome, message}` (push path only; when an import is needed: 409 with fix "stop the daemon, then atomad sync") |
 | GET `/api/config` | | `{path, text, values}`: raw config.toml, and `values` every setting it gives with defaults filled in (`{server: {bind}, embedding: {model, idle_unload_secs}, limits: {writes_per_minute, forgets_per_session}, maintenance: {snapshot_keep_days, soft_delete_days, session_idle_minutes}, sync: {repo}, watcher: {folders}}`; null when it does not parse) |
 | PUT `/api/config` | `{text}` | `{saved: true, restart_required: true}`; invalid TOML → 400 naming line and column; so is a `[watcher] folders` entry that is not an absolute path |
-| GET `/api/log` | `lines` (≤ 2000, default 300) | `{path, lines: [..]}` tail of `logs/agentsuited.log` |
+| GET `/api/log` | `lines` (≤ 2000, default 300) | `{path, lines: [..]}` tail of `logs/atomad.log` |
 | GET `/api/credentials` | | `{credentials: [{id, kind: "agent" \| "api_key", name, agent, prefix, scopes, rate_limit_per_min, created_at, expires_at, last_used_at, revoked_at, status: "active" \| "expired" \| "revoked"}]}` newest first; `id` is a number, `scopes` the agent's current grants, never a secret |
 | POST `/api/credentials` | `{kind: "agent", agent, name?, expires_at?, rate_limit_per_min?}` or `{kind: "api_key", name, scopes: [..], expires_at?, rate_limit_per_min? (default 120)}` | the row plus `secret` (`as_agt_…` / `as_key_…`) and `note`: the only time the secret is shown. An API key acts as agent `key-<name>` with exactly its scopes; an agent token registers its agent (brain:read, brain:write) if new. A live credential's name is unique per kind (409) |
 | POST `/api/credentials/{id}/revoke` | | the row, `status: "revoked"`; requests with it get 401 at once |
@@ -100,14 +100,15 @@ scope checks or forget budget, and are versioned, evented and audited like any o
 | POST `/api/webhooks/{id}/deliveries/{delivery}/retry` | | `{id, hook, state: "pending", next_attempt_at}`: due now and the dispatcher woken, so it is tried within moments; a failed one gets one more try (and fails for good if that fails too); 409 while it is still pending |
 | GET `/api/envs` | | `env_list`'s answer `{runtime, sandboxed, envs}`, each env also with `created_by`, `created_at` and its build `job` |
 | POST `/api/envs` | `env_create`'s arguments | the env as `env_create` answers it with `wait_secs: 0` (`state: "creating"`, `job`); made by `human`, so no approval is filed for network or secrets (the human is the approver) |
-| DELETE `/api/envs/{name}` | | `{name, deleted: true, note?}`: its venv folder, or the image AgentSuite committed for it (never a base image it only pulled), then its row; its jobs and logs stay. 409 while it is created or a job runs in it; `note` when an image was left (no engine answers) with the command that removes it. `env.deleted` |
+| DELETE `/api/envs/{name}` | | `{name, deleted: true, note?}`: its venv folder, or the image Atoma committed for it (never a base image it only pulled), then its row; its jobs and logs stay. 409 while it is created or a job runs in it; `note` when an image was left (no engine answers) with the command that removes it. `env.deleted` |
 | GET `/api/jobs` | `env`, `limit` (≤ 100, default 50), `cursor` | `{jobs: [{id: "j5", kind: "create" \| "exec", env, cmd, project, state, exit_code, error, output, bytes, log, agent, session, started_at, ended_at, ms}], next_cursor}` newest first; `cmd` an exec's command line (a creation's: what was asked, JSON); `output` raw head and tail (so far, while it runs) |
 | GET `/api/jobs/{id}` | | one job as listed |
 | GET `/api/jobs/{id}/log` | | `{job, project, path, size, text, truncated}`: the last 512 KB of its full log (from a line start); 404 for an env's creation, which keeps no log file |
 | POST `/api/jobs/{id}/stop` | | `{job, stopped: true}`: killed now (process tree or container); it ends `failed`, error `stopped: the human stopped it; run it again`; 409 when it is not running |
 | GET `/api/plugins` | | `plugins_list({})`'s answer: `{plugins: [{name, tool, state, version, language, capabilities, calls, http_allow?, approval?, note?, errors?, latest?}]}` |
+| GET `/api/connectors` | | `{connectors: [{name, scope, ready, detail, actions, agents}], profiles: [{browser, profile, dir}]}`: each connector, whether it can reach anything here, and the agents granted its scope; the browser profiles found (or set) |
 | GET `/api/plugins/{name}` | | the detailed row (`description`, `log`, `last_error`) plus `review`: what the approval of that version shows (`source`, `manifest`, `capabilities`, `http_allow`, `description`, `input_schema`, `sha256`, `built_with`, `language`, `version`, and the approval's `approval`, `status`, `decided_by`, `decided_at`; null when no approval was filed); `latest.review` for a newer version |
-| POST `/api/mirror/rebuild` | | `{notes, written, moved_away, removed, ms}`: every note of the Markdown mirror (`notes/`) written again from the brain, on the watcher's thread; notes carrying an id that are not their item's current note move to `notes/.trash/` (what `agentsuited mirror --rebuild` calls while the daemon runs) |
+| POST `/api/mirror/rebuild` | | `{notes, written, moved_away, removed, ms}`: every note of the Markdown mirror (`notes/`) written again from the brain, on the watcher's thread; notes carrying an id that are not their item's current note move to `notes/.trash/` (what `atomad mirror --rebuild` calls while the daemon runs) |
 | GET `/api/graph` | `kinds` (comma list of entity and/or memory kinds: each side's kinds filter its own nodes; a side with none listed is not filtered, and memories then leave out digests), `agent` (created_by), `since`, `until` (updated_at, `YYYY-MM-DD` or RFC 3339), `memories` (bool, default false), `limit` (default 5,000, max 50,000) | `{nodes: [{id, kind, label, importance, size, agent, updated_at, memories?, untrusted?}], edges: [{id, src, dst, rel}], truncated, total}`. Entities first (by importance, memory count, recency), then memories (importance, recency) while the cap allows. Edges: live links between returned nodes (`l3`, `rel` relates_to, depends_on, …) and memory → entity (`m42>e7`, rel `about`). `memories` is an entity's live memory count, `untrusted: true` marks untrusted memories, `size` is relative (entities 3+, memories ≤ 2.5), `label` one line ≤ 80 chars of raw text. `truncated`: nodes or edges were cut; `total`: nodes matching. ~100 ms at 50k entities + 50k links (release) |
 | GET `/api/tasks` | `project` (id or name; default all), `status` (comma list; default all but cancelled), `assignee`, `label` (e.g. `question`), `query` (words that must each be in the title or the body), `limit` (≤ 500, default 200), `cursor` | `{tasks: [{id, title, body, status, priority, assignee, project: {id, name} \| null, labels, depends_on, waits_for, claim: {by, session, expires_at} \| null, created_by, created_at, updated_by, updated_at, version}], next_cursor}` by priority then id; `claim` only while the lease is live |
 | GET `/api/tasks/{id}` | | the task as in the list, plus `history: [{version, changed_by, changed_at, reason, data}]` |
@@ -131,10 +132,10 @@ scope checks or forget budget, and are versioned, evented and audited like any o
 Agent tokens and API keys are refused on every `/api` route and `/shutdown` (403); they work on
 `/mcp` and `/v1` only. Approval requests and decisions arrive live as `event`s
 `approval.requested` / `approval.decided` (item `a7`). A plugin version that a newer one
-supersedes has its approval withdrawn: `expired`, `decided_by` `agentsuite`, with a note saying
+supersedes has its approval withdrawn: `expired`, `decided_by` `atoma`, with a note saying
 which version replaced it, and `approval.decided` like any decision.
 
-New CLI subcommand: `agentsuited restore <snapshot-name> [--yes]`: needs the home lock (daemon
+New CLI subcommand: `atomad restore <snapshot-name> [--yes]`: needs the home lock (daemon
 stopped), snapshots the current brain as `pre-import-…`, replaces `brain.db` with the snapshot
 (keeping this device's keys, approvals, task claims, file versions, inbox and mirror state as
 they are now) and deletes `sync-state.json` (as `import` does), so the next sync asks before
@@ -143,9 +144,9 @@ replacing either brain.
 ## The app (`apps/desktop`)
 
 - Tauri 2 + SvelteKit (`adapter-static`, SPA, `ssr = false`) + TypeScript; pnpm. Not a member of
-  the root Cargo workspace (its crate has its own lockfile; it depends on `agentsuite-core` by
+  the root Cargo workspace (its crate has its own lockfile; it depends on `atoma-core` by
   path for `paths::*`).
-- Window: title "AgentSuite", 1280×820, min 960×640, dark theme default with a light theme
+- Window: title "Atoma", 1280×820, min 960×640, dark theme default with a light theme
   (CSS custom properties; follows the OS, user toggle in Settings). Tokens from the design:
   ground `#0E0F12`, sidebar `#121418`, panel `#16181D`, raised `#1B1E24`, border `#262A31`,
   text `#E8EAED`, muted `#A3AAB5`, faint `#7D8592`, running `#45D6A0`, primary `#7AB0FF`,
@@ -168,7 +169,7 @@ replacing either brain.
   and every replace (import, restore) ask first. Proposals from untrusted sources get Open and
   Discard, never Apply.
 - Terminal dock (bottom, collapsible, resizable): tabs **Terminal** and **Daemon log**. Terminal
-  runs `agentsuited <args>` (status, export, import, sync, stop, restore, --help, …) via the Rust
+  runs `atomad <args>` (status, export, import, sync, stop, restore, --help, …) via the Rust
   side with output streamed line by line, plus built-ins `help`, `clear`, `start`, `status`,
   `search <q>`. Command history with ↑/↓. Commands that need the daemon stopped stop it, run, and
   start it again, saying so in the output. While the daemon runs, `import` and `restore` need
@@ -201,6 +202,15 @@ replacing either brain.
   each; **Set…** / **Replace…** takes a value in a password field (never shown again, cleared
   when the dialog closes), **Clear** removes it after a confirm; a name no env asks for yet can
   be set too.
+- Phase 5 Settings (also in the palette): **Connectors**: each connector with what it reaches
+  here and the agents holding its scope; the calendars (an https/webcal address or an `.ics`
+  path) and git repositories (a folder, typed or picked) to add or remove, then "Save and restart
+  daemon"; the browser profiles found. **Remote access**: the switch, the address to listen on
+  and optional names, then "Save and restart daemon" (turning it on asks first); once running,
+  the URL clients use, the certificate file and its SHA-256 fingerprint with Copy, or why it did
+  not start. Approvals of a **terminal** command show the command, its folder and the shell,
+  say it runs once (and when it ran), and say when approving also grants `connector:terminal`.
+  "Start the daemon when I sign in" works on macOS and Linux too.
 - Phase 3 views (docs/PHASE3.md): **Brain map**, **Tasks**, **Files**, **Approvals** (sidebar
   badge; `approval.requested` raises an in-app toast), **Inbox** (badge), drawers over any view
   (entity, agent, memory; Esc closes, Back returns to the drawer a link came from), Settings
@@ -219,39 +229,39 @@ replacing either brain.
   `autostart_get/set`, `check_folder` (a watched folder: full path, exists, outside the data
   folder), `pick_folder` (the shell's folder dialog; null when cancelled).
 - CLI flags, for the installer and sign-in; each does its job without a window and exits 0, or 1
-  with `AgentSuite: <what>` and `fix: <how>` on stderr: `--start-daemon` (spawn the daemon
+  with `Atoma: <what>` and `fix: <how>` on stderr: `--start-daemon` (spawn the daemon
   hidden), `--connect-claude-desktop`, `--connect-claude-code`, `--disconnect-claude-desktop`,
   `--disconnect-claude-code`. The disconnects remove only a registration that runs this
-  install's `agentsuite-mcp.exe` (Desktop: `mcpServers.agentsuite.command`; Code: `claude mcp
-  get agentsuite` names it); nothing to remove, or no `claude` on PATH, is a success.
-- Daemon binary lookup: `AGENTSUITE_DAEMON_BIN`, else `agentsuited.exe` next to `AgentSuite.exe`,
-  else PATH. Tests set `AGENTSUITE_HOME`, `AGENTSUITE_RUN_KEY` (another HKCU subkey) and
-  `AGENTSUITE_CLAUDE_DESKTOP_CONFIG` (one config file) to stay off the real ones.
+  install's `atoma-mcp.exe` (Desktop: `mcpServers.atoma.command`; Code: `claude mcp
+  get atoma` names it); nothing to remove, or no `claude` on PATH, is a success.
+- Daemon binary lookup: `ATOMA_DAEMON_BIN`, else `atomad.exe` next to `Atoma.exe`,
+  else PATH. Tests set `ATOMA_HOME`, `ATOMA_RUN_KEY` (another HKCU subkey) and
+  `ATOMA_CLAUDE_DESKTOP_CONFIG` (one config file) to stay off the real ones.
 
-## Installer (`installer/AgentSuite.iss`, `scripts/build-installer.ps1`)
+## Installer (`installer/Atoma.iss`, `scripts/build-installer.ps1`)
 
 - `build-installer.ps1`: checks that the three versions match (workspace `Cargo.toml`, the app's
   `Cargo.toml`, `tauri.conf.json`) and finds ISCC (Program Files or
   `%LOCALAPPDATA%\Programs\Inno Setup 6`) and the VC++ runtime (through `vswhere`:
   `VC\Redist\MSVC\<version>\x64\Microsoft.VC14x.CRT`) before the long builds. Then it
-  release-builds `agentsuited` + `agentsuite-mcp` + `agentsuite` (`--locked`), runs `pnpm install
+  release-builds `atomad` + `atoma-mcp` + `atoma` (`--locked`), runs `pnpm install
   --frozen-lockfile` and `pnpm tauri build --no-bundle`, and compiles the script →
-  `dist\AgentSuite-Setup-<version>.exe`, printing its size and SHA-256. pnpm comes from `npx`
+  `dist\Atoma-Setup-<version>.exe`, printing its size and SHA-256. pnpm comes from `npx`
   when it is not installed.
 - Inno Setup 6, `WizardStyle=modern dynamic windows11`, per-user install by default
-  (`PrivilegesRequired=lowest`, override dialog allowed), `{autopf}\AgentSuite`, x64, Windows
-  10 1903 or later (`agentsuited` imports DirectML.dll). Files: `AgentSuite.exe`,
-  `agentsuited.exe`, `agentsuite-mcp.exe`, the VC++ runtime (`vcruntime140.dll`,
+  (`PrivilegesRequired=lowest`, override dialog allowed), `{autopf}\Atoma`, x64, Windows
+  10 1903 or later (`atomad` imports DirectML.dll). Files: `Atoma.exe`,
+  `atomad.exe`, `atoma-mcp.exe`, the VC++ runtime (`vcruntime140.dll`,
   `vcruntime140_1.dll`, `msvcp140.dll`, `msvcp140_1.dll`: next to the exes it is found first,
-  so no vc_redist and no admin rights), README; the CLI `agentsuite.exe` in `{app}\cli` with its
-  own copy of the runtime (it and the app's `AgentSuite.exe` are one name on Windows); the example
-  plugins in `{app}\plugins\examples` and `wit\agentsuite-plugin.wit` (the daemon embeds the WIT
+  so no vc_redist and no admin rights), README; the CLI `atoma.exe` in `{app}\cli` with its
+  own copy of the runtime (it and the app's `Atoma.exe` are one name on Windows); the example
+  plugins in `{app}\plugins\examples` and `wit\atoma-plugin.wit` (the daemon embeds the WIT
   and the build templates and needs neither; they make `node plugins\examples\install.mjs` work
   without the repo).
 - Tasks: desktop icon; add `{app}\cli`, then the install folder, to the user PATH (deduped, so
-  `agentsuite` finds the CLI first; both removed on uninstall);
+  `atoma` finds the CLI first; both removed on uninstall);
   connect Claude Desktop; connect Claude Code (only if `claude` is found); start the daemon at
-  sign-in (HKCU Run → `AgentSuite.exe --start-daemon`, the value the app's switch writes).
+  sign-in (HKCU Run → `Atoma.exe --start-daemon`, the value the app's switch writes).
   The Connect tasks are offered only for per-user installs: an all-users Setup runs elevated and
   must not run the user's `claude` or write their files as admin (Settings connects them
   instead). They are ticked on a fresh install and unticked on upgrades (`checkedonce`), and
@@ -259,10 +269,10 @@ replacing either brain.
   `/MERGETASKS` names it), so an upgrade never turns back on what Settings turned off. An
   unticked task never removes anything.
 - Before install/upgrade and on uninstall: close the app and the shims running from the install
-  folder, `agentsuited stop`, then end what is left. Uninstalling a per-user install first runs
-  `AgentSuite.exe --disconnect-claude-desktop --disconnect-claude-code` (output in the uninstall
+  folder, `atomad stop`, then end what is left. Uninstalling a per-user install first runs
+  `Atoma.exe --disconnect-claude-desktop --disconnect-claude-code` (output in the uninstall
   log; a failure never blocks it), before the daemon is stopped, because `claude mcp get`
-  health-checks the server and may start it. Uninstall keeps the brain (`%APPDATA%\AgentSuite`)
+  health-checks the server and may start it. Uninstall keeps the brain (`%APPDATA%\Atoma`)
   unless the user picks Delete in a prompt (default: keep; silent uninstalls always keep it).
 - Checks for the WebView2 runtime; if missing, explains and links the Evergreen installer.
 - Unsigned build: Windows SmartScreen will warn until the exe is code-signed.

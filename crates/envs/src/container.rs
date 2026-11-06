@@ -3,7 +3,7 @@
 //! network but no host folder). Every job runs in a fresh container of that image: no network
 //! unless the env was approved for it, only the workspace mounted at `/work`, CPU, memory and
 //! process limits, no capabilities, a non-root user; removed when it ends. Every container and
-//! image the suite makes carries `agentsuite.home` and `agentsuite.env` labels, and it only ever
+//! image the suite makes carries `atoma.home` and `atoma.env` labels, and it only ever
 //! lists, kills or removes containers by those labels.
 
 use std::collections::{HashMap, HashSet};
@@ -79,18 +79,18 @@ fn connect(addr: &str) -> Option<Docker> {
 
 pub(crate) fn labels(home_id: &str, env: &str, job: i64) -> HashMap<String, String> {
     HashMap::from([
-        ("agentsuite.home".into(), home_id.to_string()),
-        ("agentsuite.env".into(), env.to_string()),
-        ("agentsuite.job".into(), format!("j{job}")),
+        ("atoma.home".into(), home_id.to_string()),
+        ("atoma.env".into(), env.to_string()),
+        ("atoma.job".into(), format!("j{job}")),
     ])
 }
 
 /// Removes this home's job containers that no running job owns (left by a daemon that died).
 pub(crate) async fn sweep(docker: &Docker, home_id: &str, live: &HashSet<i64>) {
-    let filters = HashMap::from([("label".to_string(), vec![format!("agentsuite.home={home_id}")])]);
+    let filters = HashMap::from([("label".to_string(), vec![format!("atoma.home={home_id}")])]);
     let list = docker.list_containers(Some(ListContainersOptions { all: true, filters: Some(filters), ..Default::default() })).await;
     for c in list.unwrap_or_default() {
-        let job = c.labels.as_ref().and_then(|l| l.get("agentsuite.job")).and_then(|j| j.strip_prefix('j')?.parse::<i64>().ok());
+        let job = c.labels.as_ref().and_then(|l| l.get("atoma.job")).and_then(|j| j.strip_prefix('j')?.parse::<i64>().ok());
         if job.is_some_and(|j| live.contains(&j)) {
             continue;
         }
@@ -101,7 +101,7 @@ pub(crate) async fn sweep(docker: &Docker, home_id: &str, live: &HashSet<i64>) {
     }
 }
 
-/// Removes `image` (one the suite committed, `agentsuite/<env>:<home>`); already gone is fine.
+/// Removes `image` (one the suite committed, `atoma/<env>:<home>`); already gone is fine.
 pub(crate) async fn remove_image(docker: &Docker, image: &str) -> Result<(), String> {
     match docker.remove_image(image, Some(RemoveImageOptions { force: true, ..Default::default() }), None).await {
         Ok(_) | Err(bollard::errors::Error::DockerResponseServerError { status_code: 404, .. }) => Ok(()),
@@ -141,7 +141,7 @@ struct Run<'a> {
 }
 
 /// Pulls the base image, installs the packages in a setup container and commits that as
-/// `image` (`agentsuite/<name>:<home id>`), all within one [`crate::CREATE_TIMEOUT`] and
+/// `image` (`atoma/<name>:<home id>`), all within one [`crate::CREATE_TIMEOUT`] and
 /// cut short by a stop at every step.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn create(docker: &Docker, runtime: Runtime, spec: &Spec, image: &str, labels: HashMap<String, String>, limits: Limits, stop: &mut Stop, tx: &Tx) -> Outcome {
@@ -390,7 +390,7 @@ mod tests {
         let addr = {
             use tokio::net::windows::named_pipe::ServerOptions;
             let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-            let name = format!("agentsuite-envs-test-{}-{nanos}", std::process::id());
+            let name = format!("atoma-envs-test-{}-{nanos}", std::process::id());
             let path = format!(r"\\.\pipe\{name}");
             let mut server = ServerOptions::new().first_pipe_instance(true).create(&path).unwrap();
             tokio::spawn(async move {
@@ -455,7 +455,7 @@ mod tests {
             }
             stopper.send_replace(Some("the human stopped it"));
         };
-        let job = async { tokio::join!(create(&docker, Runtime::Docker, &spec, "agentsuite/node:t", HashMap::new(), limits, &mut stop, &tx), stopping).0 };
+        let job = async { tokio::join!(create(&docker, Runtime::Docker, &spec, "atoma/node:t", HashMap::new(), limits, &mut stop, &tx), stopping).0 };
         let o = tokio::time::timeout(Duration::from_secs(10), job).await.expect("Stop ends the pull");
         assert_eq!(o.state, State::Failed);
         assert!(o.built.is_none());

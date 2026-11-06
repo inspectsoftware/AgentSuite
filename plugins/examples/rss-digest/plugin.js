@@ -1,8 +1,8 @@
 // rss-digest: the newest items of an RSS or Atom feed as a short digest, optionally saved to
 // the brain. Fetches only the hosts its manifest's http_allow lists (the human approved them);
 // `xml` digests a feed you already have, with no fetch at all.
-import { fetch } from 'agentsuite:plugin/http-fetch@0.1.0';
-import { remember } from 'agentsuite:plugin/brain-remember@0.1.0';
+import { fetch } from 'atoma:plugin/http-fetch@0.1.0';
+import { remember } from 'atoma:plugin/brain-remember@0.1.0';
 
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 

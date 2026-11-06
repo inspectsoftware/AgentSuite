@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 
-use agentsuite_core::ErrorCode;
+use atoma_core::ErrorCode;
 use serde::Serialize;
 use serde_json::Value;
 

@@ -154,7 +154,15 @@
 						</dl>
 						{#if a.kind === 'env_secrets' && a.status === 'pending'}<p class="small muted">Store their values in Settings › Secrets; the env's jobs fail until they are there.</p>{/if}
 					{:else if a.kind === 'terminal'}
+						<p class="small muted">
+							{#if a.status === 'pending'}Runs this command once, on this computer, with your account's rights:{:else if a.used_at}Ran {ago(a.used_at, suite.now)}:{:else}This command:{/if}
+						</p>
 						<pre class="pre">{str(a.details?.command ?? a.subject)}</pre>
+						<dl class="dl">
+							<div><dt>In</dt><dd class="mono">{str(a.details?.cwd ?? 'the home folder')}</dd></div>
+							<div><dt>Shell</dt><dd>{str(a.details?.shell ?? '')}</dd></div>
+						</dl>
+						{#if a.details?.grants}<p class="small muted">Approving also lets {a.agent} use the terminal connector; each later command still asks you.</p>{/if}
 					{:else if a.details && 'before' in a.details && 'after' in a.details}
 						<div class="diff">
 							{#each wordDiff(str(a.details.before), str(a.details.after)) as s, i (i)}<span class={s.op}>{s.text}</span>{/each}

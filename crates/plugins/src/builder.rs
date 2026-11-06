@@ -14,13 +14,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use agentsuite_brain::Language;
+use atoma_brain::Language;
 use sha2::{Digest, Sha256};
 
 use crate::Cap;
 
 /// The plugin interface, as committed.
-pub(crate) const WIT: &str = include_str!("../../../wit/agentsuite-plugin.wit");
+pub(crate) const WIT: &str = include_str!("../../../wit/atoma-plugin.wit");
 const CARGO_TOML: &str = include_str!("../template/Cargo.toml");
 const CARGO_LOCK: &str = include_str!("../template/Cargo.lock");
 const RUST_DOCKERFILE: &str = include_str!("../template/rust.Dockerfile");
@@ -128,7 +128,7 @@ impl Builder {
                 }
                 // Every plugin crate is `plugin`, so builds sharing the target folder take turns,
                 // across daemons too, until their output is copied out.
-                let lock = fs::File::create(target.join(".agentsuite-build.lock")).map_err(|e| e.to_string())?;
+                let lock = fs::File::create(target.join(".atoma-build.lock")).map_err(|e| e.to_string())?;
                 lock.lock().map_err(|e| format!("cannot lock the Rust build folder: {e}"))?;
                 run(&mut c, BUILD_TIMEOUT, log).map_err(|e| format!("cargo build failed: {e}"))?;
                 fs::copy(target.join("wasm32-wasip2/release/plugin.wasm"), dir.join("plugin.wasm")).map_err(|e| format!("no plugin.wasm from cargo: {e}"))?;
@@ -183,7 +183,7 @@ impl Builder {
         let mut c = command(&e.cli, dir);
         let name = container_name();
         c.args(["run", "--rm", "--name", &name, "--network", "none", "--memory", "2g", "--cpus", "2", "--pids-limit", "512", "--cap-drop", "ALL"]);
-        c.args(["--security-opt", "no-new-privileges", "--label", "agentsuite.plugin-build=1", "-e", "HOME=/tmp", "-w", "/build", "-v"]);
+        c.args(["--security-opt", "no-new-privileges", "--label", "atoma.plugin-build=1", "-e", "HOME=/tmp", "-w", "/build", "-v"]);
         c.arg(format!("{}:/build", dir.display()));
         #[cfg(unix)]
         {
@@ -194,7 +194,7 @@ impl Builder {
         }
         let script = match lang {
             Language::Rust => {
-                c.args(["-v", "agentsuite-plugin-cargo-target:/cache", "-e", "CARGO_TARGET_DIR=/cache/target"]);
+                c.args(["-v", "atoma-plugin-cargo-target:/cache", "-e", "CARGO_TARGET_DIR=/cache/target"]);
                 "flock /cache/.lock sh -c 'cargo build --release --locked --offline --target wasm32-wasip2 && cp /cache/target/wasm32-wasip2/release/plugin.wasm /build/plugin.wasm'"
             }
             Language::Python => "componentize-py -d wit/plugin.wit -w plugin componentize -p app app -o plugin.wasm",
@@ -219,7 +219,7 @@ impl Builder {
             h.update(text);
         }
         let hash: String = h.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect();
-        let tag = format!("agentsuite-plugin-build-{}:{hash}", lang.as_str());
+        let tag = format!("atoma-plugin-build-{}:{hash}", lang.as_str());
         let mut inspect = command(&e.cli, &self.cache);
         inspect.args(["image", "inspect", &tag]);
         if run(&mut inspect, Duration::from_secs(30), &mut Log::default()).is_ok() {
@@ -456,7 +456,7 @@ fn command(program: &Path, dir: &Path) -> Command {
 fn container_name() -> String {
     static N: AtomicU32 = AtomicU32::new(0);
     let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
-    format!("agentsuite-plugin-build-{}-{t}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))
+    format!("atoma-plugin-build-{}-{t}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))
 }
 
 /// Runs `c`, a `run --name <name>` of the engine's CLI, like [`run`]; when it fails (a timeout
@@ -580,7 +580,7 @@ mod tests {
             r#"const K: &str = include_str!("C:/Users/me/.ssh/id_rsa");"#,
             r#"const K: &[u8] = include_bytes!("/etc/shadow");"#,
             r#"include!("/etc/passwd");"#,
-            r#"const T: &str = env!("AGENTSUITE_TOKEN");"#,
+            r#"const T: &str = env!("ATOMA_TOKEN");"#,
             r#"const T: Option<&str> = option_env!("HOME");"#,
             r#"macro_rules! m { ($i:ident) => { $i!("/etc/passwd") } } const X: &str = m!(include_str);"#,
             r#"#[path = "/etc/passwd"] mod x;"#,
@@ -602,11 +602,11 @@ mod tests {
     }
 
     /// A build container that outlives its timeout is removed, not left running. Skips (saying
-    /// why) when no engine answers, unless AGENTSUITE_REQUIRE_CONTAINERS is set.
+    /// why) when no engine answers, unless ATOMA_REQUIRE_CONTAINERS is set.
     #[test]
     fn a_timed_out_container_build_is_removed() {
         let Some(e) = container_engine() else {
-            assert!(std::env::var_os("AGENTSUITE_REQUIRE_CONTAINERS").is_none(), "AGENTSUITE_REQUIRE_CONTAINERS is set but no container engine answers");
+            assert!(std::env::var_os("ATOMA_REQUIRE_CONTAINERS").is_none(), "ATOMA_REQUIRE_CONTAINERS is set but no container engine answers");
             return eprintln!("skipped: no container engine answers (docker or podman)");
         };
         let image = "python:3.13-slim";
@@ -616,7 +616,7 @@ mod tests {
         run(&mut pull, IMAGE_TIMEOUT, &mut Log::default()).unwrap();
         let name = container_name();
         let mut c = command(&e.cli, &tmp);
-        c.args(["run", "--rm", "--name", &name, "--label", "agentsuite.plugin-build=1", image, "sleep", "600"]);
+        c.args(["run", "--rm", "--name", &name, "--label", "atoma.plugin-build=1", image, "sleep", "600"]);
         let err = run_container(&e, &mut c, &name, Duration::from_secs(8), &mut Log::default()).unwrap_err();
         assert!(err.contains("stopped after 8 s"), "{err}");
         let mut ps = command(&e.cli, &tmp);

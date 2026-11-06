@@ -75,7 +75,7 @@ export function imageType(path: string): string | null {
 	return IMAGES[path.split('.').pop()?.toLowerCase() ?? ''] ?? null;
 }
 
-/** The workspace folder name for a project (as `agentsuite_core::slug`). */
+/** The workspace folder name for a project (as `atoma_core::slug`). */
 export function slug(name: string): string {
 	let out = '';
 	for (const c of name.trim()) {

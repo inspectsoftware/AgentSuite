@@ -1,4 +1,4 @@
-# Builds Rust plugins (agentsuite-plugins, builder.rs). The crates in Cargo.lock are fetched
+# Builds Rust plugins (atoma-plugins, builder.rs). The crates in Cargo.lock are fetched
 # here, once, so plugin builds run with --network none --offline.
 FROM rust:1-slim
 RUN rustup target add wasm32-wasip2

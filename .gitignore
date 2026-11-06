@@ -4,5 +4,7 @@ node_modules/
 *.db-wal
 *.db-shm
 dist/
+# scripts/build-installer.sh puts the release binaries here for the bundler.
+/apps/desktop/src-tauri/binaries/
 /.tools
 __pycache__/

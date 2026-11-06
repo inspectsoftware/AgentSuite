@@ -4,7 +4,7 @@
 ; Exit code 0 means every check passed; 1 means one failed, and the log names it.
 
 [Setup]
-AppName=AgentSuite PATH test
+AppName=Atoma PATH test
 AppVersion=0
 CreateAppDir=no
 Uninstallable=no

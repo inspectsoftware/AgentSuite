@@ -1,6 +1,6 @@
 # Phase 2 contract: files, tasks, multi-agent, public API, watcher, mirror
 
-Spec: AGENTSUITE.md Phase 2. Done when two agents work on one project without clobbering each
+Spec: ATOMA.md Phase 2. Done when two agents work on one project without clobbering each
 other, and a curl script can do everything an MCP client can. Later phases: the app's views for
 these (Phase 3), environments/plugins/webhooks/SDKs (Phase 4), remote mode (Phase 5).
 
@@ -14,7 +14,7 @@ handles them). Files are addressed by `project` + relative `path`.
 | Table | Columns (all STRICT; provenance where it applies) |
 | --- | --- |
 | `credentials` | `id`, `kind` (`agent` \| `api_key`), `name`, `agent_id`, `secret_hash` (sha256 hex), `prefix` (first 8 chars, for display), `rate_limit_per_min`, `created_at`, `expires_at`, `last_used_at`, `revoked_at` |
-| `approvals` | `id`, `kind` (`scope` \| `delete` \| `plugin` \| `env_network` \| `terminal`), `agent_id`, `session_id`, `subject` (e.g. `files:agentsuite`), `reason`, `details` JSON, `status` (`pending` \| `approved` \| `denied` \| `expired`), `created_at`, `expires_at`, `decided_at`, `decided_by` |
+| `approvals` | `id`, `kind` (`scope` \| `delete` \| `plugin` \| `env_network` \| `terminal`), `agent_id`, `session_id`, `subject` (e.g. `files:atoma`), `reason`, `details` JSON, `status` (`pending` \| `approved` \| `denied` \| `expired`), `created_at`, `expires_at`, `decided_at`, `decided_by` |
 | `tasks` | `id`, `project_id`, `title`, `body`, `status` (`open` \| `in_progress` \| `blocked` \| `done` \| `cancelled`), `priority` 1–5, `assignee`, `depends_on` JSON ids, provenance, `version`, soft delete |
 | `task_versions` | like `memory_versions` (or reuse `memory_versions` with `item_id` `k12`) |
 | `locks` | `resource` (PK, e.g. `task:k12`), `holder_agent`, `holder_session`, `acquired_at`, `expires_at` |
@@ -100,8 +100,8 @@ this agent first, then unassigned in the project; max 8) and "Inbox". Events: `t
 
 `notify` (debounced) on the workspaces root plus `[watcher] folders = [...]` from config (e.g.
 Downloads). Changes are batched per folder over 5 s into one inbox item ("4 files changed in
-agentsuite: src/a.rs, …"; "new download: foo.zip"); while no agent has seen the newest item and it
-is the same workspace's, a batch joins it. Writes made by AgentSuite itself (files_write,
+atoma: src/a.rs, …"; "new download: foo.zip"); while no agent has seen the newest item and it
+is the same workspace's, a batch joins it. Writes made by Atoma itself (files_write,
 mirror) are ignored. External edits in workspaces update `files_index`/`files_fts` and are
 recorded as `file.changed` events by agent `human` (the summary counts files; the names, which
 are outside text, stay in the event's data and the inbox). Paths that resolve out of a workspace
@@ -117,7 +117,7 @@ the agent's `inbox_seen` (max 5) and advances it.
 - YAML frontmatter: `id, kind, tags, importance, pinned, entity, source, created_by, created_at,
   updated_by, updated_at, version`. Body: text, then `Entity: [[Name]]` and `Links:` lines with
   `[[wikilinks]]`. Soft-deleted items move to `notes/.trash/`.
-- Written after brain changes (debounced ~1 s, driven by the brain's events); `agentsuited mirror
+- Written after brain changes (debounced ~1 s, driven by the brain's events); `atomad mirror
   --rebuild` rewrites everything; built on start when `notes/` is missing.
 - Edits by the human are picked up by the watcher: content hash differs from `mirror_state` →
   parse → human update (author `human`, versioned). A new file without an `id` creates a memory;
@@ -126,7 +126,7 @@ the agent's `inbox_seen` (max 5) and advances it.
 
 ## Device transfer
 
-`agentsuited export`/`import`/`sync` carry what Phase 2 added that the brain is: the task board
+`atomad export`/`import`/`sync` carry what Phase 2 added that the brain is: the task board
 (its history is in `memory_versions`) and the workspace files (format 2: `brain/workspaces/`,
 listed with sha256 in `brain/workspaces.jsonl`; links, hidden folders and `node_modules` stay
 behind, as do files over 10 MB, named in the manifest's `skipped`). An import makes the
@@ -142,7 +142,7 @@ Thin over `Brain::call(ctx, tool, args)`: same scopes, provenance, rate limits, 
 
 - Sessions: `POST /v1/sessions {agent_name, model, purpose?, project?}` → `{session, briefing}`;
   `POST /v1/sessions/{id}/end {summary, learned?, decided?, next?, done?}`. Requests name their session
-  with the header `AgentSuite-Session: s12`; agent tokens and API keys without the header get an
+  with the header `Atoma-Session: s12`; agent tokens and API keys without the header get an
   implicit per-credential session (opened on first use, auto-closed when idle).
 - Routes: `GET /v1/brain/search`, `GET/PATCH/DELETE /v1/memories/{id}`, `POST /v1/memories`,
   `POST /v1/memories/{id}/restore`, `POST /v1/entities`, `GET /v1/entities/{id}`,
@@ -153,7 +153,7 @@ Thin over `Brain::call(ctx, tool, args)`: same scopes, provenance, rate limits, 
   `POST /v1/call/{tool}` (any tool), `GET /v1/events` (SSE; `types`, `project` filters;
   event names per the spec: `memory.created`, `memory.updated`, `task.changed`,
   `approval.requested`, `session.started`, `session.ended`, `plugin.loaded`).
-- Errors: RFC 9457 `application/problem+json` `{type: "urn:agentsuite:problem:<code>", title,
+- Errors: RFC 9457 `application/problem+json` `{type: "urn:atoma:problem:<code>", title,
   status, detail, fix}`. Cursor pagination everywhere lists exist.
 - OpenAPI 3.1 at `/v1/openapi.json` (utoipa), interactive docs at `/docs` served offline (no CDN).
   `docs/openapi.json` is committed; a test fails when the generated spec differs, and

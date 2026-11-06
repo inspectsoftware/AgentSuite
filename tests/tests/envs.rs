@@ -7,14 +7,14 @@
 
 use std::time::{Duration, Instant};
 
-use agentsuite_tests::{DaemonGuard, call_tool, ok, ok_json};
+use atoma_tests::{DaemonGuard, call_tool, ok, ok_json};
 use reqwest::Method;
 use serde_json::{Value, json};
 
 async fn req(d: &DaemonGuard, method: Method, path: &str, session: Option<&str>, body: Option<Value>) -> (u16, Value) {
     let mut r = reqwest::Client::new().request(method, format!("http://{}{path}", d.addr)).bearer_auth(&d.token);
     if let Some(s) = session {
-        r = r.header("AgentSuite-Session", s);
+        r = r.header("Atoma-Session", s);
     }
     if let Some(b) = body {
         r = r.json(&b);
@@ -34,18 +34,18 @@ async fn approve_named(d: &DaemonGuard, error: &str) {
 
 fn inner(v: &Value) -> String {
     let s = v.as_str().unwrap_or_default();
-    let open = agentsuite_core::untrusted::OPEN;
+    let open = atoma_core::untrusted::OPEN;
     assert!(s.starts_with(open), "not wrapped: {s}");
-    s[open.len()..s.len() - agentsuite_core::untrusted::CLOSE.len()].trim().replace('\r', "")
+    s[open.len()..s.len() - atoma_core::untrusted::CLOSE.len()].trim().replace('\r', "")
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_model_runs_python_in_an_env_and_reads_the_full_log() {
-    let home = agentsuite_tests::temp_home("hash");
-    let service = format!("agentsuite-test-{}", std::process::id());
-    let cfg = std::fs::read_to_string(agentsuite_core::paths::config(home.path())).unwrap();
-    std::fs::write(agentsuite_core::paths::config(home.path()), format!("{cfg}[envs]\nruntime = \"venv\"\ntimeout_secs = 60\nkeyring_service = \"{service}\"\n")).unwrap();
-    let mut d = DaemonGuard::start_in(&agentsuite_tests::bins(false).daemon, home.path());
+    let home = atoma_tests::temp_home("hash");
+    let service = format!("atoma-test-{}", std::process::id());
+    let cfg = std::fs::read_to_string(atoma_core::paths::config(home.path())).unwrap();
+    std::fs::write(atoma_core::paths::config(home.path()), format!("{cfg}[envs]\nruntime = \"venv\"\ntimeout_secs = 60\nkeyring_service = \"{service}\"\n")).unwrap();
+    let mut d = DaemonGuard::start_in(&atoma_tests::bins(false).daemon, home.path());
     let c = d.http_client("envs-test").await;
     let brief = ok(&c, "session_start", json!({"agent_name": "codex", "model": "m", "project": "webapp"})).await;
     let envs_line = brief.lines().find(|l| l.starts_with("Environments: ")).unwrap_or_else(|| panic!("{brief}"));
@@ -119,7 +119,7 @@ async fn a_model_runs_python_in_an_env_and_reads_the_full_log() {
     let r = ok_json(&c, "env_exec", json!({"name": "py", "cmd": ["python", "-c", "import time; time.sleep(120)"], "wait_secs": 0})).await;
     assert_eq!(r["state"], "running");
     let stopped = Instant::now();
-    let out = agentsuite_tests::agentsuited(home.path(), &["stop"]).output().unwrap();
+    let out = atoma_tests::atomad(home.path(), &["stop"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(d.wait_exit(Duration::from_secs(20)).is_some() && stopped.elapsed() < Duration::from_secs(20), "the daemon waited for the job");
 }

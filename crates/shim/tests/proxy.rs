@@ -1,4 +1,4 @@
-//! Drives the real `agentsuite-mcp` binary against a mock `/mcp` server, and with no daemon at all.
+//! Drives the real `atoma-mcp` binary against a mock `/mcp` server, and with no daemon at all.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -42,7 +42,7 @@ impl Mock {
         }
     }
 
-    /// Shuts the server down like `agentsuited stop`: the port is closed once this returns.
+    /// Shuts the server down like `atomad stop`: the port is closed once this returns.
     async fn stop(&self) {
         self.stop.notify_one();
         let server = self.server.lock().unwrap().take().unwrap();
@@ -133,11 +133,11 @@ async fn start_mock() -> (Mock, String) {
 /// The shim with an isolated home and a daemon binary that does not exist, so no test ever
 /// starts a real daemon.
 fn shim(args: &[&str], home: &Path) -> (Child, ChildStdin, Lines<BufReader<ChildStdout>>) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_agentsuite-mcp"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_atoma-mcp"))
         .args(args)
-        .env("AGENTSUITE_HOME", home)
-        .env("AGENTSUITE_DAEMON_BIN", home.join("no-such-agentsuited"))
-        .env_remove("AGENTSUITE_TOKEN")
+        .env("ATOMA_HOME", home)
+        .env("ATOMA_DAEMON_BIN", home.join("no-such-atomad"))
+        .env_remove("ATOMA_TOKEN")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)
@@ -236,7 +236,7 @@ async fn missing_daemon_is_an_error_not_a_hang() {
         assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
         assert_eq!((&reply["id"], &reply["error"]["code"]), (&json!(id), &json!(-32000)));
         let msg = reply["error"]["message"].as_str().unwrap();
-        assert!(msg.contains("AGENTSUITE_DAEMON_BIN") && msg.contains("\nfix: "), "{msg}");
+        assert!(msg.contains("ATOMA_DAEMON_BIN") && msg.contains("\nfix: "), "{msg}");
     }
     exit_ok(child, stdin).await;
 }
@@ -265,7 +265,7 @@ async fn stopped_daemon_ends_the_session_without_starting_one() {
     assert_eq!(next(&mut stdout).await["result"], json!({"tools": []}));
 
     mock.stop().await;
-    // Refused with a session: no autostart (which would fail on the missing AGENTSUITE_DAEMON_BIN),
+    // Refused with a session: no autostart (which would fail on the missing ATOMA_DAEMON_BIN),
     // and every later request gets the same answer.
     for id in [3, 4] {
         send(&mut stdin, tools_list(id)).await;

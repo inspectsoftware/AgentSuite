@@ -1,12 +1,12 @@
 [package]
-name = "agentsuite-envs"
-description = "Named sandboxed environments for AgentSuite: Docker/Podman containers, uv or python -m venv as the fallback, jobs with streamed output"
+name = "atoma-envs"
+description = "Named sandboxed environments for Atoma: Docker/Podman containers, uv or python -m venv as the fallback, jobs with streamed output"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-agentsuite-core.workspace = true
+atoma-core.workspace = true
 bollard.workspace = true
 futures.workspace = true
 keyring.workspace = true

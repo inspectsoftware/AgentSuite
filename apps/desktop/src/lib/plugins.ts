@@ -2,7 +2,7 @@
 
 import type { Plugin } from './api';
 
-/** What each capability (a host import of `wit/agentsuite-plugin.wit`) lets a plugin do. */
+/** What each capability (a host import of `wit/atoma-plugin.wit`) lets a plugin do. */
 export const CAPABILITIES: Record<string, string> = {
 	'brain-search': 'Search the brain, as the agent that calls it (its scopes apply)',
 	'brain-remember': 'Write memories, as the agent that calls it',
@@ -14,7 +14,7 @@ export const CAPABILITIES: Record<string, string> = {
 
 /** One line on capability `c`. */
 export function capText(c: string): string {
-	return CAPABILITIES[c] ?? 'Not a capability AgentSuite knows';
+	return CAPABILITIES[c] ?? 'Not a capability Atoma knows';
 }
 
 /** Lines in `text`; a final newline adds none. */

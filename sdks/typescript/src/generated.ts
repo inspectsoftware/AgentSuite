@@ -89,6 +89,17 @@ export type GetBrainSearchReply = {
   [key: string]: unknown;
 };
 
+export type GetConnectorsReply = {
+  action?: string;
+  calendars?: number;
+  count?: number;
+  data?: string;
+  name?: string;
+  since?: string;
+  until?: string;
+  [key: string]: unknown;
+};
+
 export interface GetEntitiesByIdParams {
   /** Entity id, e.g. e7. */
   id: string;
@@ -445,6 +456,51 @@ export interface PostCallByToolParams {
 }
 
 export type PostCallByToolBody = Record<string, unknown>;
+
+export interface PostConnectorsByNameParams {
+  /** Connector: calendar, browser, clipboard, terminal or git. */
+  name: string;
+}
+
+export type PostConnectorsByNameBody = {
+  /** calendar: events. browser: bookmarks, history. clipboard: read, write. terminal: run. git: repos, status, log, diff, show. */
+  action?: string;
+  /** terminal run: the command line (PowerShell on Windows, sh elsewhere). */
+  cmd?: string;
+  /** terminal run: absolute folder to run in (default the home folder). */
+  cwd?: string;
+  /** Items to return: default 20 (calendar, browser, git status) or 10 (git log), max 100. */
+  limit?: number;
+  /** git diff, show: where the patch goes on (the last reply's next_offset). */
+  offset?: number;
+  /** git log, diff, show: only this path in the repo. */
+  path?: string;
+  /** calendar, browser, git log: words that must all match. */
+  query?: string;
+  /** git: the repo's folder name or path (default: the only one set up). */
+  repo?: string;
+  /** git log, diff, show: a revision or range (HEAD~3, main..feature); show needs one. */
+  rev?: string;
+  /** calendar: start of the range (default now). browser history: visited since (default 7 days ago). YYYY-MM-DD or RFC 3339. */
+  since?: string;
+  /** clipboard write: the text to put on the clipboard. */
+  text?: string;
+  /** terminal run: seconds before the command is stopped (default and max: the human's setting, 120). */
+  timeout_secs?: number;
+  /** calendar: end of the range (default since + 14 days). */
+  until?: string;
+};
+
+export type PostConnectorsByNameReply = {
+  action?: string;
+  calendars?: number;
+  count?: number;
+  data?: string;
+  name?: string;
+  since?: string;
+  until?: string;
+  [key: string]: unknown;
+};
 
 export type PostEntitiesBody = {
   /** Entity id (e7) to update. */
@@ -841,6 +897,15 @@ export abstract class Operations {
   }
 
   /**
+   * The connectors (calendar, browser, clipboard, terminal, git), the scopes you hold and whether each is ready here
+   *
+   * Example: `GET /v1/connectors`
+   */
+  getConnectors(): Promise<GetConnectorsReply> {
+    return this.send({ method: "GET", path: `/v1/connectors` }) as Promise<GetConnectorsReply>;
+  }
+
+  /**
    * An entity in full with its recent memories
    *
    * Example: `GET /v1/entities/e7?links=true`
@@ -886,7 +951,7 @@ export abstract class Operations {
   }
 
   /**
-   * Overview of AgentSuite and its tools (Markdown)
+   * Overview of Atoma and its tools (Markdown)
    *
    * Example: `GET /v1/help`
    */
@@ -1003,6 +1068,15 @@ export abstract class Operations {
   }
 
   /**
+   * Use a connector: calendar events, browser bookmarks or history, the clipboard, a terminal command (approved by the human each time) or a git repo
+   *
+   * Example: `POST /v1/connectors/calendar {"action":"events","until":"2026-11-13"}`
+   */
+  postConnectorsByName(params: PostConnectorsByNameParams, body: PostConnectorsByNameBody = {}): Promise<PostConnectorsByNameReply> {
+    return this.send({ method: "POST", path: `/v1/connectors/${encodeURIComponent(params.name)}`, json: body }) as Promise<PostConnectorsByNameReply>;
+  }
+
+  /**
    * Create or update an entity (project, person, topic, file, tool, environment)
    *
    * Example: `POST /v1/entities {"name":"webapp","kind":"project","status":"beta"}`
@@ -1113,7 +1187,7 @@ export abstract class Operations {
   /**
    * Register a webhook for this API key: events POSTed to a URL, signed; the secret is shown once
    *
-   * Example: `POST /v1/webhooks {"url":"https://example.com/agentsuite","events":["task.created"]}`
+   * Example: `POST /v1/webhooks {"url":"https://example.com/atoma","events":["task.created"]}`
    */
   postWebhooks(body: PostWebhooksBody): Promise<PostWebhooksReply> {
     return this.send({ method: "POST", path: `/v1/webhooks`, json: body }) as Promise<PostWebhooksReply>;

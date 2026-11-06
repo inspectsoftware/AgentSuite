@@ -67,17 +67,17 @@ The daemon has no LLM. Daily and auto-close digests list sessions, summaries, me
 and decisions from the timeline. Good enough to find things; models can write richer summaries
 via `session_end`.
 
-**Device migration: code in `inspectsoftware/AgentSuite`, brain data in `inspectsoftware/AgentSuite-brain` (both private).**
+**Device migration: code in `inspectsoftware/Atoma`, brain data in `inspectsoftware/Atoma-brain` (both private).**
 The human asked for the repo to carry everything needed to move between devices. Personal
-memory never goes into the code repo. `agentsuited export/import` write the brain as text
-(JSONL per table, diffable, full fidelity incl. timeline and versions); `agentsuited sync`
+memory never goes into the code repo. `atomad export/import` write the brain as text
+(JSONL per table, diffable, full fidelity incl. timeline and versions); `atomad sync`
 commits that export to a local clone of the data repo and pushes/pulls it. Sync is
 single-writer migration, not multi-master: rowid ids would collide if two devices wrote at
 once, so sync refuses when both sides changed since the last sync and asks for
 `--prefer local|remote`. The previous local brain is snapshotted before any import.
 
-**Workspace binaries: `agentsuited` (package `agentsuite-daemon`) and `agentsuite-mcp`
-(package `agentsuite-shim`).** The MCP handler library is `agentsuite-mcp-server` so its name
+**Workspace binaries: `atomad` (package `atoma-daemon`) and `atoma-mcp`
+(package `atoma-shim`).** The MCP handler library is `atoma-mcp-server` so its name
 does not collide with the shim binary.
 
 ## 2026-10-22 — Phase 1, from building it
@@ -118,9 +118,9 @@ statelessly with a fresh handler, so the per-connection `Ctx` and its brain sess
 lost between calls. Clients that negotiate through `initialize` (Claude Desktop, Claude Code,
 rmcp) are unaffected; stateless-only clients wait for per-request sessions (Phase 2).
 
-**The daemon binds before it opens the brain.** A second `agentsuited` started on a busy port
+**The daemon binds before it opens the brain.** A second `atomad` started on a busy port
 would otherwise auto-close the running daemon's live sessions as "orphans" before noticing the
-port is taken. On a busy port it asks `/health` (which now says `"service":"agentsuited"`) and
+port is taken. On a busy port it asks `/health` (which now says `"service":"atomad"`) and
 exits 0 if a daemon answers. On shutdown it closes still-open sessions itself, because MCP
 handlers dropped during runtime teardown cannot reliably run their cleanup.
 
@@ -136,8 +136,8 @@ late). The shim clears the inherit flag on its std handles before spawning.
 **Timeline replies omit `item` when the summary already names it, and `suite_help`'s overview
 lists one sentence per tool.** Both keep typical replies under 2 KB.
 
-**Tests run the real binaries.** The integration tests build `agentsuited` and
-`agentsuite-mcp` and drive them with rmcp clients over HTTP and through the shim, with the
+**Tests run the real binaries.** The integration tests build `atomad` and
+`atoma-mcp` and drive them with rmcp clients over HTTP and through the shim, with the
 `hash` embedder so they are offline and deterministic. The perf bench builds its 100k brain by
 bulk SQL with `hash` vectors (same dimensions as bge, so latency is real) and caches it. Its
 text mixes a 440-word domain vocabulary (mildly skewed: the commonest content word is in ~28%
@@ -147,9 +147,9 @@ high-frequency terms above.
 
 ## 2026-10-22 — Device migration, from building it
 
-**One daemon per home, by an OS file lock.** `agentsuited` takes `daemon.lock`
+**One daemon per home, by an OS file lock.** `atomad` takes `daemon.lock`
 (`File::try_lock`) before anything else and keeps it until its process exits, so a background
-thread finishing a write can never race an import that `agentsuited stop` let through. The
+thread finishing a write can never race an import that `atomad stop` let through. The
 busy-port probe stays for a daemon of another home on the same port.
 
 **`stop` is an HTTP call, not a signal.** `POST /shutdown` behind the `/mcp` guard (token,
@@ -172,7 +172,7 @@ The clone only ever holds exports. A failed push left a local commit that a late
 have read as the repo's brain (a false "both changed"); a failed first push left a clone with
 no upstream. Both are regenerated from `brain.db`, so throwing them away loses nothing.
 
-**Sync commits as `AgentSuite <agentsuite@localhost>` when git has no identity.** A fresh
+**Sync commits as `Atoma <atoma@localhost>` when git has no identity.** A fresh
 device often has none, and these are machine commits; a configured identity is used as is.
 
 **Import recovers AUTOINCREMENT high-water marks from the timeline.** `sqlite_sequence` is a
@@ -225,7 +225,7 @@ chunk tables, 3–4 s at 100k); the backfill embeds the rest.
 every sync that imports writes one; kept forever they would grow without bound.
 `snapshot_keep_days` covers both.
 
-**The shim does not restart the daemon under a live session.** After `agentsuited stop` an
+**The shim does not restart the daemon under a live session.** After `atomad stop` an
 open client's next request used to autostart a new daemon, which took the home lock that the
 `import` or `sync` the user stopped it for needed, and could not serve the old MCP session
 anyway. A refused connection or a 404 while holding a session now ends the session in the
@@ -268,7 +268,7 @@ arguments and result, plus these notes.
 
 **A session the human ends has `end_kind = 'human'` (schema migration 2).** SQLite cannot change
 a CHECK constraint, so the sessions table is rebuilt. Exports from this build say schema v2, and
-an older build refuses to import them with "update AgentSuite". It closes like an auto-close
+an older build refuses to import them with "update Atoma". It closes like an auto-close
 (digest when the session did anything), and sync counts it as upkeep like one.
 
 **A human edit makes the memory the human's.** It sets `updated_by = human`, so the existing
@@ -288,11 +288,11 @@ that shows in the app. The app skips ids it already lists, so a repeat never bre
 skipped row shows on the next refresh.
 
 **Sync from the API only pushes.** An import replaces `brain.db`, which the running daemon holds
-open, so `POST /api/sync` answers 409 with "stop the daemon, then agentsuited sync" (the app
+open, so `POST /api/sync` answers 409 with "stop the daemon, then atomad sync" (the app
 runs that as a CLI command with the daemon stopped).
 
 **Event streams end when the daemon stops.** axum's graceful shutdown waits for open responses,
-and an SSE stream never finishes, so `agentsuited stop` would time out while the app is open. A
+and an SSE stream never finishes, so `atomad stop` would time out while the app is open. A
 `watch` channel ends the streams on shutdown.
 
 **`PUT /api/config` checks the embedding model as well as the TOML.** A config saved from the
@@ -321,7 +321,7 @@ so the agent's next call is refused at once, not after the 30 s touch interval.
 **Git from the daemon never prompts.** The daemon has no console, so a credential prompt would
 open a stray window or wait forever. When stdin is not a terminal, git runs with
 `CREATE_NO_WINDOW`, `GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=never`, and fails with the usual
-fix line. `agentsuited sync` in a terminal still prompts there. An SSH key with a passphrase and
+fix line. `atomad sync` in a terminal still prompts there. An SSH key with a passphrase and
 no agent can still block; `BatchMode` would override the user's `core.sshCommand`.
 
 **The app sends only the fields the human changed, with no version check.** A full-form save
@@ -340,8 +340,8 @@ on from the oldest stored row that was cut. Live `call` and `note` rows carry no
 when only those were cut a page can skip their stored rows; adding the id to those events
 would fix that.
 
-**Setup ships the VC++ runtime next to the exes, not vc_redist.** `agentsuited` and
-`agentsuite-mcp` import `vcruntime140*.dll` and `msvcp140*.dll`; Windows loads them from the exe's
+**Setup ships the VC++ runtime next to the exes, not vc_redist.** `atomad` and
+`atoma-mcp` import `vcruntime140*.dll` and `msvcp140*.dll`; Windows loads them from the exe's
 folder first, so a per-user install needs no admin rights and no redistributable. The app
 (tauri-build) links the runtime statically.
 
@@ -353,8 +353,8 @@ Run value; an unticked task removes nothing.
 
 **Uninstall disconnects only this install's registrations, before it stops the daemon.**
 `--disconnect-claude-desktop` and `--disconnect-claude-code` compare the registered command
-with this install's `agentsuite-mcp.exe`, so another copy (a cargo install, a second install
-folder) keeps working. They run before `agentsuited stop`, because `claude mcp get`
+with this install's `atoma-mcp.exe`, so another copy (a cargo install, a second install
+folder) keeps working. They run before `atomad stop`, because `claude mcp get`
 health-checks the server, which may start the daemon again.
 
 ## 2026-10-23 — CI on three OSes
@@ -629,7 +629,7 @@ Deleting `notes/` itself rewrites it. A deleted note's item is forgotten (soft, 
 moved back out of `.trash` restores it. A copy of a note (same id, original still there) becomes a
 new memory.
 
-**A marker file says which brain the notes show.** `notes/.agentsuite-mirror.json` holds the
+**A marker file says which brain the notes show.** `notes/.atoma-mirror.json` holds the
 latest event's id and time. If an `import`, `restore` or `sync` replaced the brain, reading the
 notes back at start would write the old brain's text over the new one; instead every note is
 written from the brain, and a rebuild moves stale notes that carry an id to `.trash/` (never
@@ -985,7 +985,7 @@ the approval shows it. A note only the app kept would tell the agent nothing.
 
 **A human edit of an entity stands for a minute.** `brain_link` leaves an entity alone when the
 human changed it less than 60 s ago and answers `"action":"kept"` with a note naming it
-(AGENTSUITE.md: human edits win over agent edits made in the same minute). Memories were already
+(ATOMA.md: human edits win over agent edits made in the same minute). Memories were already
 safe: once the human writes or edits one, agents' changes become proposals. After the minute an
 agent's update applies as usual and is versioned, so nothing is lost either way.
 
@@ -1044,7 +1044,7 @@ is listed after the label matches.
 
 **Stopping the daemon ends the mirror's pass.** A big brain's first start writes every note
 (50k entities: about 2 minutes; 100k memories: about 2.5), on the watcher's thread, which only read
-its Stop message after the pass. `agentsuited stop` gave up after 10 s and the daemon ran on for
+its Stop message after the pass. `atomad stop` gave up after 10 s and the daemon ran on for
 minutes (measured: stop failed at 10,049 ms, the daemon still up 70 s later). `Watcher::stop` now
 sets a flag the pass checks every 500 notes (stop: 386 ms on the same brain). The stopped pass
 writes no marker, so the next start writes every note again and finishes (50,000 notes in 105 s
@@ -1080,7 +1080,7 @@ created a hook is the only place the secret appears, and the live feed's preview
 (`whsec_…`). The HMAC key is the whole secret string, so receivers paste it as they got it.
 
 **The body is the SSE event plus `hook`.** One parser for `GET /v1/events` and webhooks (both SDKs
-share the `Event` type). `X-AgentSuite-Delivery` (`d17`) and the body are the same on every retry:
+share the `Event` type). `X-Atoma-Delivery` (`d17`) and the body are the same on every retry:
 at least once and unordered; receivers dedupe on the event `id`.
 
 **Backoff ×3 from a minute, capped at 6 h: 8 tries over about 12 hours** (1, 3, 9, 27, 81, 243 min,
@@ -1140,14 +1140,14 @@ close); concurrent callers share the one new session, and a session the caller p
 replaced. A failed open is not cached. Text replies (`suite_help`, `plugin_<name>`) come back as
 strings (`POST /v1/call/{tool}` documents both `application/json` and `text/markdown`, so the
 generated type is `Record<string, unknown> | string`), and a daemon that cannot be reached is
-`AgentSuiteError` with code `unreachable` and a fix, not a bare fetch/httpx error.
+`AtomaError` with code `unreachable` and a fix, not a bare fetch/httpx error.
 
-**The CLI keeps one session per agent name for the owner.** `agentsuite` with `daemon.token`
+**The CLI keeps one session per agent name for the owner.** `atoma` with `daemon.token`
 runs as agent `cli` (`--agent` to change), in a session kept in `<home>/cli-session` and reopened
 when the daemon forgot it: a script calling it a hundred times makes one session, not a hundred
 started/ended pairs. Lines by default, the API's JSON with `--json`, events one JSON object per
 line. Exit 1 prints the problem and its `fix`; 2 is a usage error. `env exec`/`env job` exit with
-the command's exit code (1 for failed, timeout, lost), so `agentsuite env exec py pytest && deploy`
+the command's exit code (1 for failed, timeout, lost), so `atoma env exec py pytest && deploy`
 stops on failing tests. A command's own `--flags` go after `--` (as with `kubectl exec` and
 `cargo run`), not docker-style (flags end at the command): with docker-style parsing a trailing
 `--home`/`--url`/`--token` silently became part of the command and the CLI talked to the default
@@ -1158,8 +1158,8 @@ use the owner's `/api` (a key gets a plain "these are the human's" error). `file
 file unwrapped (a program reads it; `<<`/`>>` inside come back as `‹‹`/`››`, as the brain stores
 the wrapped text).
 
-**The installer puts the CLI in `{app}\cli`.** `agentsuite.exe` and the app's `AgentSuite.exe` are
-one file name on Windows. With "Add to PATH" the cli folder comes first, so `agentsuite` in a
+**The installer puts the CLI in `{app}\cli`.** `atoma.exe` and the app's `Atoma.exe` are
+one file name on Windows. With "Add to PATH" the cli folder comes first, so `atoma` in a
 terminal is the CLI, not the app; the VC++ runtime DLLs are copied beside it too.
 
 **Examples are tested.** The TypeScript suite runs the meeting-note script, the webhook listener
@@ -1171,7 +1171,7 @@ untrusted: they are outside text an AI will later read.
 
 **An environment is an image; every job gets a fresh container.** `env_create` pulls the base
 image (`python:<version>-slim`, 3.12 by default) and, with packages, runs `pip install` in a setup
-container that has network but no host folder, then commits it as `agentsuite/<name>:<home id>`.
+container that has network but no host folder, then commits it as `atoma/<name>:<home id>`.
 `env_exec` starts a new container of that image per job and removes it after: limits, network
 and the mount are per job, a timeout is one `kill`, concurrent jobs never share a process table,
 and only `/work` (the workspace) carries state between runs. Packages come at creation, with
@@ -1184,8 +1184,8 @@ is built again.
 approved env), one bind mount (`/work`), `nano_cpus`/`memory` (= swap)/`pids_limit 512`, `cap_drop
 ALL`, `no-new-privileges`, user = the workspace's owner on Unix (files written in `/work` stay the
 human's; `65534` if that is root) or `1000:1000` with Docker Desktop. `HOME=/tmp`, `WORK=/work`.
-Labels `agentsuite.home` (a hash of the home, so two homes on one engine never touch each other),
-`agentsuite.env`, `agentsuite.job`; the suite lists, kills and removes containers only by them,
+Labels `atoma.home` (a hash of the home, so two homes on one engine never touch each other),
+`atoma.env`, `atoma.job`; the suite lists, kills and removes containers only by them,
 and the first detection of an engine removes this home's job containers no running job owns (a
 daemon that died left them). An engine that runs Windows containers (GitHub's Windows runners) is
 skipped with a note: the images are Linux ones.
@@ -1217,7 +1217,7 @@ exit code: a failing test run is a result, not an error), timeout, failed (could
 
 **Output: 1 KB head + 3 KB tail.** The end of a run (the error, the summary line) matters most,
 the start shows what it was doing; between them a line says how many bytes are left out and the
-note names the `files_read` call for the whole log. The log (`.agentsuite/logs/j5.log`, capped
+note names the `files_read` call for the whole log. The log (`.atoma/logs/j5.log`, capped
 at 64 MB) starts with the command and ends with `[done: exit 0]`; it is a workspace file, so the
 same `files:<project>` scope reads it, and hidden folders keep it out of `files_list`, search and
 the watcher's inbox. Commands are a shell string or an argv array: argv needs no quoting, which
@@ -1252,7 +1252,7 @@ by their slug name. `environments` and `jobs` (migration 6) are this device's ow
 credentials: never exported, kept across import and restore. The timeline gains `env.created`;
 job runs stay out of the timeline (the `tool.called` of each `env_exec` already records them).
 
-**One runtime of the crate's own.** `agentsuite-envs` runs bollard and the child processes on a
+**One runtime of the crate's own.** `atoma-envs` runs bollard and the child processes on a
 two-thread tokio runtime it starts on first use, so the synchronous brain calls it from any thread
 (never `block_on`, which panics inside the daemon's runtime), and dropping it never blocks.
 
@@ -1265,7 +1265,7 @@ env's own settings), and `env_create` of an env that reads `ready` (rebuilt inst
 
 ## 2026-10-24 — Phase 4: plugins, from building it
 
-**WIT: capabilities are the imports, trimmed per plugin.** `wit/agentsuite-plugin.wit` declares
+**WIT: capabilities are the imports, trimmed per plugin.** `wit/atoma-plugin.wit` declares
 every host interface the world may import, one per capability. The build is handed a copy of the
 world with the `import` lines of the capabilities the manifest did not declare removed, so a Rust
 plugin that uses an undeclared import does not compile, a Python/JS one has no binding for it, and
@@ -1338,7 +1338,7 @@ are jobs too" was not built: a `j` id would add a second way to name the same bu
 
 **A newer version supersedes older ones still waiting.** When a version reaches `pending`, older
 `pending` versions become `disabled` ("superseded by v3 (approval a9)") and their approvals are
-withdrawn (`Brain::withdraw_plugin_approval`: `expired` now, decided by `agentsuite`, with that
+withdrawn (`Brain::withdraw_plugin_approval`: `expired` now, decided by `atoma`, with that
 note, recorded as `approval.decided` so the app's badge and list refresh), so the human never
 sees two reviews of one plugin and cannot put older code back by approving the stale one. A
 decision that races the withdrawal answers with the note and loads nothing. Rolling back is a new
@@ -1389,8 +1389,8 @@ job (its process tree, or its container) and it ends `failed` with `stopped: the
 it`, while shutdown still says the daemon shut down. A watched runaway job is the case: waiting
 for its `timeout_secs` (300 s by default) is not a control.
 
-**Deleting an env removes only what AgentSuite made.** A venv folder (`<home>/envs/<name>`, from
-the name, never from a stored path) or the image it committed (`agentsuite/<name>:<home id>`);
+**Deleting an env removes only what Atoma made.** A venv folder (`<home>/envs/<name>`, from
+the name, never from a stored path) or the image it committed (`atoma/<name>:<home id>`);
 an env without packages runs its base image directly, and a pulled `python:3.12-slim` may be
 used by anything else on the machine, so it stays. Refused while the env is being created or a
 job runs in it (Stop first). With no engine answering, the row goes and the answer names the
@@ -1420,7 +1420,7 @@ on `data.tool`; no per-call storage was added for the view.
 keys with no hooks too, so one can be added; revoked keys' hooks last). `POST /api/webhooks`
 makes a hook for a key's agent, as if the key had (same checks, same owner), and the secret is
 shown once in a dialog. **Retry** (a failed delivery) and **Resend** (a delivered one) set it
-due now and wake the dispatcher (`agentsuite_webhooks::start` returns its `Notify`); it is one
+due now and wake the dispatcher (`atoma_webhooks::start` returns its `Notify`); it is one
 more try, so a failed one that fails again stays failed rather than restarting the 8-try
 schedule. A pending delivery is refused (409): it is already on its way.
 
@@ -1464,3 +1464,118 @@ holds every target with room: cold start 24.3 ms (6.4 ms in-process), idle RAM 2
 with the mirror settled, `brain_search` p50 26.5 ms. Deferring them would save little and add a
 first-use path to test. (A run with the workspace tests in parallel measured search p50 56.7 ms:
 contention, not a regression; `Brain::call`'s search path did not change.)
+
+## 2026-11-06 — The rename
+
+**AgentSuite is now Atoma.** The project was renamed before Phase 5: crates (`atoma-*`), the
+binaries (`atomad`, `atoma-mcp`, `atoma`), the data folder (`%APPDATA%\Atoma`, `~/.atoma`),
+environment variables (`ATOMA_*`), headers (`Atoma-Session`, `X-Atoma-Signature`), resources
+(`atoma://`), the SDK packages (`@atoma/sdk`, `atoma`) and the app id
+(`com.inspectsoftware.atoma`). Kept as they were: the tool `suite_help` and the credential
+prefixes `as_agt_`/`as_key_` (renaming them changes the public tool list and every key's format
+for no gain). A brain in the old data folder is not moved: copy it to the new one.
+
+## 2026-11-06 — Phase 5: connectors, remote mode, installers
+
+**Connectors are one tool, `connector({name, action, …})`.** Five connectors with eleven
+actions as tools would have taken the core surface from 22 to 33 tools, against Mission §4 (about
+15). One tool keeps the tool list readable; its description names every connector and action,
+`connector({})` says which are ready and granted, and `suite_help` has the details. A typo in a
+name or action fails at parse time, before the scope gate, so it never files a scope request
+for a connector that does not exist.
+
+**A connector's output is untrusted, as one block.** Calendar titles, page titles, URLs, the
+clipboard, command output, commit messages and diffs all come from outside. Wrapping each field
+would add the delimiters dozens of times; the reply instead keeps short meta fields (counts,
+offsets, the exit code) as JSON and puts everything read in one `data` string, wrapped once, one
+line per item. Lines, not JSON objects: JSON inside a JSON string escapes every quote (found
+using it, docs/AGENT_FEEDBACK.md).
+
+**`connector` is not a write.** Reading a calendar saves nothing for the next agent, so it does
+not stop the "nothing saved yet" nudge; and the write limit guards the brain, which connectors do
+not change. The terminal, the one connector that changes this computer, is held back by its
+per-command approval instead.
+
+**Every terminal command is approved once, for that command in that folder.** The spec asks
+for an approval per command. An approval matches by command text and folder, so approving
+`npm test` in one repo approves nothing elsewhere, and is spent when the command runs
+(`approvals.used_at`, migration 7; claimed in the same write that finds it, so two racing calls
+run it once). An approved command not run within 24 h needs asking again. The shell is
+PowerShell on Windows (what its users type) and `sh -c` elsewhere; no stdin, the human's home
+folder by default, a time limit from `[connectors] terminal_timeout_secs` (120 s), and the whole
+process tree is ended at the limit.
+
+**The first terminal command asks the human once.** The scope `connector:terminal` alone allows
+nothing (each command still needs approval), so asking for it first made the human decide
+blind, then decide again on the command. Without the scope, the command's approval carries
+`grants: connector:terminal` and approving it grants the scope too. Revoking the scope makes the
+next command ask for both again. (Found using it, docs/AGENT_FEEDBACK.md.)
+
+**Calendars are ICS, from files or feeds; recurrences come from the `rrule` crate.** Every
+calendar app exports ICS or publishes a "secret iCal address", so no account or OAuth flow is
+needed (and none is stored). Parsing is hand-written (unfolding, escapes, `TZID`, `VALUE=DATE`,
+`DURATION`, `EXDATE`, `RECURRENCE-ID` overrides, cancelled events); RRULE expansion is not a few
+lines, so it uses `rrule` (chrono-tz for IANA zones). A TZID chrono-tz does not know (Outlook's
+Windows zone names) reads as this computer's zone. Feeds are cached 5 minutes in memory.
+
+**Browsers are read from copies, Safari not at all.** Chrome, Edge, Brave, Chromium, Vivaldi and
+Firefox keep their databases locked while running; copying the file (with its WAL or journal)
+and opening the copy reads a consistent state without touching the browser's own file. Safari
+needs Full Disk Access for the daemon, which is more than the feature is worth for now.
+
+**Git is read-only and only for the repos the human listed.** Agents can already change files
+in workspaces and run commands through envs or the terminal; the git connector is for looking at
+the human's repositories, so it reads and never writes, and only the folders in
+`[connectors] git_repos`. Each run disables what a repo's config could make git execute
+(fsmonitor, external diff, textconv, pager) and refuses revisions or paths that look like
+options. Patches page by `offset`.
+
+**The clipboard is text only, held for the daemon's life.** On X11 and Wayland whoever writes the
+clipboard must keep serving it, so the daemon keeps one `arboard` handle. Reading is capped at
+16,000 chars, writing at 100,000.
+
+**Remote mode is a second listener, not a different bind.** The spec's "explicit bind address":
+`[remote] bind` is its own address, so turning remote mode on never changes how this computer's
+own clients, the app and the shim connect, and turning it off again is one switch. It is TLS
+only, agent tokens and API keys only (`daemon.token` is the machine's master key and never
+leaves loopback), without `/api` or `/shutdown`, and refuses any Origin. A loopback `bind` is
+allowed (TLS behind an SSH tunnel or a local reverse proxy, and tests without firewall prompts).
+
+**A self-signed certificate unless the human brings one.** Made once with rcgen for this
+computer's name, `localhost` and its addresses (or `[remote] hostnames`), and again when the
+names change; the app shows its SHA-256 fingerprint and the file, which clients trust
+(`NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`) or pin. Host must be one of those names, which keeps
+DNS rebinding out as on loopback. A remote listener that cannot start (bad certificate, busy
+port) is an error in the log and in Settings, never a daemon that does not start.
+
+**macOS and Linux installers are Tauri bundles; the Windows one stays Inno Setup.** Inno
+Setup does what the Windows installer needs (per-user or all users, PATH, connecting Claude,
+the VC++ runtime, keeping the brain on uninstall). On macOS (`.dmg`) and Linux (`.deb`,
+`.AppImage`) the Tauri bundler packs the app, with the daemon and shim as `externalBin` (beside
+the app binary, where the app looks for them) and the CLI as a resource under `cli/` (`atoma`
+and `Atoma` would be one file on macOS's case-insensitive disk). The Installers workflow builds
+all three on their own runners; this computer (Windows, no Inno Setup) built none of them.
+The AppImage's daemon and shim live in its temporary mount, so connecting Claude Desktop from an
+AppImage writes a path that changes each run: the `.deb` is the package to use with Claude.
+
+**Autostart writes the file each OS reads at sign-in.** A LaunchAgent plist on macOS
+(`RunAtLoad`) and an XDG autostart entry on Linux, both running the app with `--start-daemon` as
+the Windows Run value does; no `launchctl` or systemd calls, so it takes effect at the next sign-in
+and needs no privileges.
+
+## 2026-11-06 — Installers for every change
+
+**Every push to `main`, every pull request and every tag builds the three installers, and each
+is installed and run.** The human asked for an installer for every change and every feature.
+A local hook would rebuild for minutes after every edit and could build only this OS's
+installer (and this machine has no Inno Setup, macOS or Linux); CI builds all three on their
+own runners, in parallel with the tests. Building is not enough to know an installer works,
+so each job installs what it built the way a user would and runs the installed binaries
+(`scripts/smoke-installed.mjs`: the daemon in a temp home answers, the CLI writes and finds a
+memory, the shim answers), and checks the Windows and Debian uninstalls. The smoke test is Node,
+not bash: it runs the same on all three runners and on a Windows machine without bash. Branch and
+pull-request builds are run artifacts with the short commit in each file name (GitHub keeps
+them for the repository's artifact retention, 90 days by default); a newer push to a pull
+request cancels its older run, while `main` and tags build every commit. A tag also attaches its
+installers to the release. macOS runner minutes cost more than the others on private
+repositories; dropping `pull_request` from the triggers keeps installers to `main` and tags.

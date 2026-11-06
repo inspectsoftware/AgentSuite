@@ -1,12 +1,12 @@
 {
-  "name": "agentsuite-examples",
+  "name": "atoma-examples",
   "private": true,
   "type": "module",
-  "description": "Runnable AgentSuite examples (node 22.18+ runs the .ts files directly)",
+  "description": "Runnable Atoma examples (node 22.18+ runs the .ts files directly)",
   "engines": {
     "node": ">=22.18"
   },
   "dependencies": {
-    "@agentsuite/sdk": "link:../sdks/typescript"
+    "@atoma/sdk": "link:../sdks/typescript"
   }
 }

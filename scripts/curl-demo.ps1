@@ -1,32 +1,32 @@
-# The AgentSuite REST API (/v1) end to end from PowerShell (5.1 or 7): open a session, remember,
+# The Atoma REST API (/v1) end to end from PowerShell (5.1 or 7): open a session, remember,
 # search, link, write and read a file with If-Match, create, claim and finish a task, read the
 # timeline, tail live events, end the session. The same steps as curl-demo.sh. Needs a running
-# agentsuited.
+# atomad.
 #
-#   $env:AGENTSUITE_URL    default: http://<daemon.addr> of the data folder ($env:AGENTSUITE_HOME,
-#                          else %APPDATA%\AgentSuite on Windows, ~/.agentsuite elsewhere)
-#   $env:AGENTSUITE_TOKEN  default: that folder's daemon.token; an agent token or API key works
+#   $env:ATOMA_URL    default: http://<daemon.addr> of the data folder ($env:ATOMA_HOME,
+#                          else %APPDATA%\Atoma on Windows, ~/.atoma elsewhere)
+#   $env:ATOMA_TOKEN  default: that folder's daemon.token; an agent token or API key works
 #                          too (it needs brain:read, brain:write and files:<project>)
 #   $env:PROJECT           default: curl-demo
 #
 # Every request is printed with its status and the start of its reply; the script stops at the
-# first unexpected status. OpenAPI: $AGENTSUITE_URL/v1/openapi.json, interactive docs: /docs.
+# first unexpected status. OpenAPI: $ATOMA_URL/v1/openapi.json, interactive docs: /docs.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-# The data folder as agentsuited picks it; read only when the URL or token is not given.
+# The data folder as atomad picks it; read only when the URL or token is not given.
 function DataFolder {
-    if ($env:AGENTSUITE_HOME) { return $env:AGENTSUITE_HOME }
-    if ($env:APPDATA) { return Join-Path $env:APPDATA 'AgentSuite' }
-    return Join-Path $HOME '.agentsuite'
+    if ($env:ATOMA_HOME) { return $env:ATOMA_HOME }
+    if ($env:APPDATA) { return Join-Path $env:APPDATA 'Atoma' }
+    return Join-Path $HOME '.atoma'
 }
-$url = $env:AGENTSUITE_URL
+$url = $env:ATOMA_URL
 if (-not $url) {
     $addr = Join-Path (DataFolder) 'daemon.addr'
-    if (-not (Test-Path $addr)) { throw "no daemon.addr in $(DataFolder): start agentsuited, or set AGENTSUITE_URL" }
+    if (-not (Test-Path $addr)) { throw "no daemon.addr in $(DataFolder): start atomad, or set ATOMA_URL" }
     $url = 'http://' + (Get-Content $addr -Raw).Trim()
 }
-$token = $env:AGENTSUITE_TOKEN
+$token = $env:ATOMA_TOKEN
 if (-not $token) { $token = (Get-Content (Join-Path (DataFolder) 'daemon.token') -Raw).Trim() }
 $project = if ($env:PROJECT) { $env:PROJECT } else { 'curl-demo' }
 $script:session = $null
@@ -43,7 +43,7 @@ $http.Timeout = [TimeSpan]::FromMinutes(1)
 function Send($Method, $Path, $Body = $null, $ContentType = 'application/json', $Headers = @{}) {
     $req = New-Object System.Net.Http.HttpRequestMessage (New-Object System.Net.Http.HttpMethod $Method), "$url$Path"
     $req.Headers.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue 'Bearer', $token
-    if ($script:session) { [void]$req.Headers.TryAddWithoutValidation('AgentSuite-Session', $script:session) }
+    if ($script:session) { [void]$req.Headers.TryAddWithoutValidation('Atoma-Session', $script:session) }
     foreach ($k in $Headers.Keys) { [void]$req.Headers.TryAddWithoutValidation($k, $Headers[$k]) }
     if ($null -ne $Body) {
         $req.Content = New-Object System.Net.Http.ByteArrayContent (, [Text.Encoding]::UTF8.GetBytes($Body))
@@ -64,7 +64,7 @@ function Expect([int[]]$Codes) {
     if ($Codes -notcontains $script:status) { throw "expected HTTP $($Codes -join ' or '), got $($script:status)" }
 }
 
-Step 'Open a session (its id goes in the AgentSuite-Session header from now on)'
+Step 'Open a session (its id goes in the Atoma-Session header from now on)'
 $start = @{ agent_name = 'curl-demo'; model = 'powershell'; purpose = 'REST demo'; project = $project }
 # An agent token or API key can only be its own agent, so the daemon fills in agent_name.
 if ($token -match '^as_(agt|key)_') { $start.Remove('agent_name') }
@@ -92,7 +92,7 @@ $file = "notes/plan-$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())-$PID.md"
 Send PUT "/v1/files/$project/$file" "# Plan`n- ship v1`n" 'text/markdown'
 if ($script:status -eq 403 -and $json.detail -match 'Approval (a\d+) waits') {
     # The agent lacks files:<project>, so an approval waits for the human. With daemon.token this
-    # script is the human's own program and approves it, as the AgentSuite app would.
+    # script is the human's own program and approves it, as the Atoma app would.
     Send POST "/api/approvals/$($Matches[1])/approve"
     Expect 200
     Send PUT "/v1/files/$project/$file" "# Plan`n- ship v1`n" 'text/markdown'
@@ -111,7 +111,7 @@ Step "Tail live events (task.* of $project) while the task steps run"
 $req = New-Object System.Net.Http.HttpRequestMessage 'GET', "$url/v1/events?types=task.created,task.claimed,task.changed&project=$project"
 $req.Headers.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue 'Bearer', $token
 # In the session, so an agent token or API key does not open an implicit one for the stream.
-[void]$req.Headers.TryAddWithoutValidation('AgentSuite-Session', $script:session)
+[void]$req.Headers.TryAddWithoutValidation('Atoma-Session', $script:session)
 # Waiting for the headers means the stream is subscribed before the first task step.
 $tail = $http.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).Result
 if (-not $tail.IsSuccessStatusCode) { throw "GET /v1/events -> $([int]$tail.StatusCode)" }

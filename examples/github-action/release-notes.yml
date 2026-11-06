@@ -1,17 +1,17 @@
 # Every published release becomes a memory. In your repo: copy this file to
 # .github/workflows/release-notes.yml, and this folder's action.yml and index.mjs (no
-# dependencies) to .github/actions/agentsuite-release-notes/, the path `uses:` names below.
-name: Release notes to AgentSuite
+# dependencies) to .github/actions/atoma-release-notes/, the path `uses:` names below.
+name: Release notes to Atoma
 on:
   release:
     types: [published]
 jobs:
   remember:
-    # The machine running agentsuited (it listens on 127.0.0.1 only).
+    # The machine running atomad (it listens on 127.0.0.1 only).
     runs-on: self-hosted
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/agentsuite-release-notes
+      - uses: ./.github/actions/atoma-release-notes
         with:
-          token: ${{ secrets.AGENTSUITE_TOKEN }}
+          token: ${{ secrets.ATOMA_TOKEN }}
           project: ${{ github.event.repository.name }}

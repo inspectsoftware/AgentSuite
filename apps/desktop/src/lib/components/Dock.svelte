@@ -114,7 +114,7 @@
 			</button>
 			<button type="button" role="tab" class="dtab" aria-selected={open && tab === 'log'} onclick={() => suite.setDock(true, 'log')}>Daemon log</button>
 		</div>
-		<span class="hint">agentsuited commands · history ↑↓</span>
+		<span class="hint">atomad commands · history ↑↓</span>
 		<button type="button" class="toggle" aria-expanded={open} aria-label={open ? 'Hide the console' : 'Show the console'} title="Ctrl+`" onclick={() => suite.setDock(!open)}>
 			<span class="chev" class:down={open}><Icon name="chevron" size={16} /></span>
 		</button>
@@ -132,16 +132,16 @@
 			<div role="log" aria-label="Terminal output">
 				{#each term.lines as l (l.id)}
 					{#if l.kind === 'cmd'}
-						<div><span class="p">agentsuite</span><span class="faint"> › </span>{l.text}</div>
+						<div><span class="p">atoma</span><span class="faint"> › </span>{l.text}</div>
 					{:else}
 						<div class={l.kind}>{l.text}</div>
 					{/if}
 				{:else}
-					<div class="info">Type help for the commands. Output of agentsuited appears here line by line.</div>
+					<div class="info">Type help for the commands. Output of atomad appears here line by line.</div>
 				{/each}
 			</div>
 			<form class="prompt" onsubmit={submit}>
-				<label for="term-input"><span class="p">agentsuite</span><span class="faint"> › </span><span class="sr-only">Command</span></label>
+				<label for="term-input"><span class="p">atoma</span><span class="faint"> › </span><span class="sr-only">Command</span></label>
 				<input
 					id="term-input"
 					bind:this={inputEl}

@@ -1,10 +1,10 @@
 //! Search latency at 100k memories. Slow to seed, so ignored by default:
-//! `cargo test -p agentsuite-brain --release --test perf -- --ignored --nocapture`
+//! `cargo test -p atoma-brain --release --test perf -- --ignored --nocapture`
 
 use std::time::{Duration, Instant};
 
-use agentsuite_brain::{Brain, Config, Ctx, hash_embed, memory_embed_text};
-use agentsuite_store::{db_err, rusqlite, vec_blob};
+use atoma_brain::{Brain, Config, Ctx, hash_embed, memory_embed_text};
+use atoma_store::{db_err, rusqlite, vec_blob};
 use serde_json::json;
 
 const N: usize = 100_000;
@@ -32,7 +32,7 @@ fn search_p50_under_50ms_at_100k() {
     let b = Brain::open(dir.path(), Config { embedding_model: "hash".into(), ..Config::default() }).unwrap();
     let mut w = Words(7);
     let t = Instant::now();
-    let ts = agentsuite_core::now();
+    let ts = atoma_core::now();
     b.store()
         .write(|tx| {
             let mut m = tx
@@ -84,7 +84,7 @@ fn search_p50_under_50ms_at_100k() {
 
 /// The brain map's one response at its cap: 50k entities and 50k links (plus 50k memories for
 /// the memory counts and `memories=true`), timed with serialization as the daemon sends it.
-/// `cargo test -p agentsuite-brain --release --test perf graph -- --ignored --nocapture`
+/// `cargo test -p atoma-brain --release --test perf graph -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn graph_at_50k_entities_and_links() {
@@ -92,7 +92,7 @@ fn graph_at_50k_entities_and_links() {
     let dir = tempfile::tempdir().unwrap();
     let b = Brain::open(dir.path(), Config { embedding_model: "none".into(), ..Config::default() }).unwrap();
     let mut w = Words(11);
-    let ts = agentsuite_core::now();
+    let ts = atoma_core::now();
     b.store()
         .write(|tx| {
             let mut e = tx

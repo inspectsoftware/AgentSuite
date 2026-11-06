@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use agentsuite_core::paths;
+use atoma_core::paths;
 use serde::{Deserialize, Serialize};
 
 /// Daemon settings. Missing keys take the defaults below; unknown keys are warned about.
@@ -15,8 +15,31 @@ pub struct Config {
     pub maintenance: Maintenance,
     pub sync: SyncRepo,
     pub watcher: Watcher,
-    pub envs: agentsuite_brain::EnvsConfig,
-    pub plugins: agentsuite_plugins::Config,
+    pub envs: atoma_brain::EnvsConfig,
+    pub plugins: atoma_plugins::Config,
+    pub connectors: atoma_brain::ConnectorsConfig,
+    pub remote: Remote,
+}
+
+/// `[remote]`: the TLS listener for other computers (off unless the human turns it on).
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Remote {
+    pub enabled: bool,
+    /// An explicit address, e.g. "0.0.0.0:7879"; never the loopback one.
+    pub bind: String,
+    /// PEM certificate chain and private key; both "" = a self-signed pair in <home>/tls/.
+    pub cert: String,
+    pub key: String,
+    /// Names the self-signed certificate is for, and the Host headers accepted; [] = this
+    /// computer's name, localhost and its IP addresses.
+    pub hostnames: Vec<String>,
+}
+
+impl Default for Remote {
+    fn default() -> Self {
+        Self { enabled: false, bind: "0.0.0.0:7879".into(), cert: String::new(), key: String::new(), hostnames: Vec::new() }
+    }
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -47,7 +70,7 @@ pub struct Maintenance {
     pub session_idle_minutes: u32,
 }
 
-/// `[sync]`: the private git repo `agentsuited sync` moves the brain through ("" = none yet).
+/// `[sync]`: the private git repo `atomad sync` moves the brain through ("" = none yet).
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SyncRepo {
@@ -70,21 +93,21 @@ impl Default for Server {
 // Brain defaults are the single source; the sections below only regroup them.
 impl Default for Embedding {
     fn default() -> Self {
-        let b = agentsuite_brain::Config::default();
+        let b = atoma_brain::Config::default();
         Self { model: b.embedding_model, idle_unload_secs: b.embed_idle_unload_secs }
     }
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        let b = agentsuite_brain::Config::default();
+        let b = atoma_brain::Config::default();
         Self { writes_per_minute: b.writes_per_minute, forgets_per_session: b.forgets_per_session }
     }
 }
 
 impl Default for Maintenance {
     fn default() -> Self {
-        let b = agentsuite_brain::Config::default();
+        let b = atoma_brain::Config::default();
         Self {
             snapshot_keep_days: b.snapshot_keep_days,
             soft_delete_days: b.soft_delete_days,
@@ -93,11 +116,11 @@ impl Default for Maintenance {
     }
 }
 
-const TEMPLATE: &str = r#"# AgentSuite daemon settings (agentsuited reads this at start).
+const TEMPLATE: &str = r#"# Atoma daemon settings (atomad reads this at start).
 # Delete this file to get the defaults back.
 
 [server]
-# Where agentsuited listens. Keep it on loopback: /mcp also needs the bearer token in daemon.token.
+# Where atomad listens. Keep it on loopback: /mcp also needs the bearer token in daemon.token.
 bind = "127.0.0.1:7878"
 
 [embedding]
@@ -137,7 +160,7 @@ memory_mb = 2048
 # Longest a job may run, in seconds; env_exec's timeout_secs may only lower it.
 timeout_secs = 300
 # OS keychain service the env secrets are kept under (Settings > Secrets).
-keyring_service = "agentsuite"
+keyring_service = "atoma"
 
 [plugins]
 # How plugins_create builds plugins: "auto" (in Docker or Podman when one answers, else with the
@@ -147,10 +170,39 @@ build = "auto"
 # CARGO_HOME); "" = PATH only. See docs/PLUGINS.md.
 toolchains = ""
 
+[connectors]
+# What the connector tool may read. Each connector is a scope you grant per agent
+# (connector:calendar, connector:browser, connector:clipboard, connector:terminal, connector:git),
+# and every terminal command needs your approval.
+# ICS files (absolute paths) and https:// or webcal:// feed URLs, e.g.
+# calendars = ['C:\Users\you\calendar.ics', 'https://calendar.example.com/basic.ics']
+calendars = []
+# Git repositories (absolute paths) the git connector reads, e.g. git_repos = ['C:\code\webapp']
+git_repos = []
+# Browser profile folders to read; [] = every Chrome, Edge, Brave, Chromium, Vivaldi and Firefox
+# profile on this computer.
+browser_profiles = []
+# Longest a terminal command may run, in seconds.
+terminal_timeout_secs = 120
+
+[remote]
+# Lets other computers reach this brain over TLS with an agent token or API key (never
+# daemon.token, never the app's /api). Off until you turn it on here or in the app's Settings.
+enabled = false
+# An explicit address and port for it; the loopback listener above stays as it is.
+bind = "0.0.0.0:7879"
+# Your certificate chain and private key (PEM files); leave both "" for a self-signed pair
+# made once in tls/ (the app shows its fingerprint for clients to pin).
+cert = ""
+key = ""
+# Names clients use to reach this computer (the certificate's names, and the Host headers
+# accepted); [] = this computer's name, localhost and its IP addresses.
+hostnames = []
+
 # [sync]
-# Private git repo that `agentsuited sync` moves the brain through between devices.
-# `agentsuited sync --repo URL` adds this section for you.
-# repo = "https://github.com/YOU/AgentSuite-brain"
+# Private git repo that `atomad sync` moves the brain through between devices.
+# `atomad sync --repo URL` adds this section for you.
+# repo = "https://github.com/YOU/Atoma-brain"
 "#;
 
 impl Config {
@@ -186,7 +238,7 @@ impl Config {
         if self.maintenance.session_idle_minutes == 0 {
             return Err("[maintenance] session_idle_minutes = 0 would close every session at once\nfix: session_idle_minutes = 120 (any value from 1)".into());
         }
-        if agentsuite_plugins::Mode::parse(&self.plugins.build).is_none() {
+        if atoma_plugins::Mode::parse(&self.plugins.build).is_none() {
             return Err(format!("[plugins] build = \"{}\" is not auto, container or local\nfix: build = \"auto\"", self.plugins.build));
         }
         let e = &self.envs;
@@ -194,13 +246,27 @@ impl Config {
             return Err(format!("[envs] runtime = \"{}\" is not auto, container or venv\nfix: runtime = \"auto\"", e.runtime));
         }
         if !(e.cpus > 0.0 && e.memory_mb >= 64 && e.timeout_secs >= 1 && !e.keyring_service.trim().is_empty()) {
-            return Err("[envs] needs cpus above 0, memory_mb of 64 or more, timeout_secs of 1 or more and a keyring_service\nfix: cpus = 2.0, memory_mb = 2048, timeout_secs = 300, keyring_service = \"agentsuite\"".into());
+            return Err("[envs] needs cpus above 0, memory_mb of 64 or more, timeout_secs of 1 or more and a keyring_service\nfix: cpus = 2.0, memory_mb = 2048, timeout_secs = 300, keyring_service = \"atoma\"".into());
+        }
+        self.connectors.check()?;
+        let r = &self.remote;
+        if r.enabled {
+            // Loopback is allowed: TLS behind an SSH tunnel or a reverse proxy on this computer.
+            let addr: std::net::SocketAddr =
+                r.bind.parse().map_err(|_| format!("[remote] bind = \"{}\" is not an address with a port\nfix: bind = \"0.0.0.0:7879\"", r.bind))?;
+            // Port 0 (any free port) never collides.
+            if addr.port() != 0 && self.server.bind.ends_with(&format!(":{}", addr.port())) && (r.bind == self.server.bind || addr.ip().is_loopback() || addr.ip().is_unspecified()) {
+                return Err(format!("[remote] bind = \"{}\" is the local listener's address\nfix: bind = \"0.0.0.0:7879\"", r.bind));
+            }
+            if r.cert.is_empty() != r.key.is_empty() {
+                return Err("[remote] needs both cert and key, or neither (a self-signed pair)\nfix: cert = \"\" and key = \"\"".into());
+            }
         }
         Ok(())
     }
 
-    pub fn brain(&self) -> agentsuite_brain::Config {
-        agentsuite_brain::Config {
+    pub fn brain(&self) -> atoma_brain::Config {
+        atoma_brain::Config {
             embedding_model: self.embedding.model.clone(),
             embed_idle_unload_secs: self.embedding.idle_unload_secs,
             writes_per_minute: self.limits.writes_per_minute,
@@ -209,6 +275,7 @@ impl Config {
             soft_delete_days: self.maintenance.soft_delete_days,
             session_idle_minutes: self.maintenance.session_idle_minutes,
             envs: self.envs.clone(),
+            connectors: self.connectors.clone(),
         }
     }
 }
@@ -219,7 +286,7 @@ impl Config {
 pub fn validate(text: &str) -> Result<(), String> {
     let cfg: Config = toml::from_str(text).map_err(|e| e.to_string())?;
     cfg.check()?;
-    // Embedder::new in agentsuite-brain accepts these.
+    // Embedder::new in atoma-brain accepts these.
     let models = ["bge-small-en-v1.5", "hash", "none"];
     if !models.contains(&cfg.embedding.model.as_str()) {
         return Err(format!("[embedding] model = \"{}\" is not one of: {}", cfg.embedding.model, models.join(", ")));
@@ -285,7 +352,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cfg = Config::load(dir.path()).unwrap();
         assert_eq!(cfg, Config::default());
-        assert!(std::fs::read_to_string(paths::config(dir.path())).unwrap().starts_with("# AgentSuite"));
+        assert!(std::fs::read_to_string(paths::config(dir.path())).unwrap().starts_with("# Atoma"));
 
         std::fs::write(paths::config(dir.path()), "[limits]\nwrites_per_minute = 5\n").unwrap();
         let cfg = Config::load(dir.path()).unwrap();

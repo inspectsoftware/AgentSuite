@@ -5,8 +5,8 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
-use agentsuite_core::{EntityKind, Error, ItemId, MemoryKind, Result, slug};
-use agentsuite_store::{db_err, rusqlite};
+use atoma_core::{EntityKind, Error, ItemId, MemoryKind, Result, slug};
+use atoma_store::{db_err, rusqlite};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

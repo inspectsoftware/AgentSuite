@@ -1,4 +1,4 @@
-//! `agentsuited export` and `import`: the brain as text, one JSON-lines file per table plus a
+//! `atomad export` and `import`: the brain as text, one JSON-lines file per table plus a
 //! manifest, to move it between devices (and diff it in git), and the workspace files beside it.
 //! Vectors are not exported; an import keeps this device's vectors of the rows it leaves
 //! unchanged, and the daemon embeds the rest.
@@ -9,11 +9,11 @@ use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use agentsuite_brain::{FILE_MAX, WorkspaceFile};
-use agentsuite_core::{Error, ErrorCode, Result, now, paths};
-use agentsuite_store::rusqlite::types::{Value as Sql, ValueRef};
-use agentsuite_store::rusqlite::{Connection, OpenFlags, Transaction, params, params_from_iter};
-use agentsuite_store::{SCHEMA_VERSION, Store, db_err};
+use atoma_brain::{FILE_MAX, WorkspaceFile};
+use atoma_core::{Error, ErrorCode, Result, now, paths};
+use atoma_store::rusqlite::types::{Value as Sql, ValueRef};
+use atoma_store::rusqlite::{Connection, OpenFlags, Transaction, params, params_from_iter};
+use atoma_store::{SCHEMA_VERSION, Store, db_err};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -39,8 +39,8 @@ const TABLES: [(&str, &str); 10] = [
     ("meta", "key"),
 ];
 
-const AGAIN: &str = "export it again on the device it came from (agentsuited export DIR, or agentsuited sync there)";
-const WRITABLE: &str = "pass a folder on a drive that exists, is writable and has free space: agentsuited export DIR";
+const AGAIN: &str = "export it again on the device it came from (atomad export DIR, or atomad sync there)";
+const WRITABLE: &str = "pass a folder on a drive that exists, is writable and has free space: atomad export DIR";
 
 /// `<dir>/brain/manifest.json`.
 #[derive(Debug, Serialize, Deserialize)]
@@ -83,10 +83,10 @@ impl Manifest {
         let path = brain_dir(dir).join("manifest.json");
         let text = std::fs::read_to_string(&path).map_err(|e| {
             Error::not_found(format!("cannot read {}: {e}", path.display()))
-                .fix("pass the folder you gave to agentsuited export (it holds brain/manifest.json)")
+                .fix("pass the folder you gave to atomad export (it holds brain/manifest.json)")
         })?;
         serde_json::from_str(&text)
-            .map_err(|e| Error::invalid(format!("{} is not an AgentSuite export manifest: {e}", path.display())).fix(AGAIN))
+            .map_err(|e| Error::invalid(format!("{} is not an Atoma export manifest: {e}", path.display())).fix(AGAIN))
     }
 }
 
@@ -139,7 +139,7 @@ pub fn export(home: &Path, dir: &Path) -> Result<Manifest> {
     let db = paths::db(home);
     if !db.is_file() {
         return Err(Error::not_found(format!("no brain at {}", db.display()))
-            .fix("pass --home DIR (or set AGENTSUITE_HOME) to the folder that holds brain.db"));
+            .fix("pass --home DIR (or set ATOMA_HOME) to the folder that holds brain.db"));
     }
     let out = brain_dir(dir);
     std::fs::create_dir_all(&out).map_err(io_err("create", &out, WRITABLE))?;
@@ -217,7 +217,7 @@ struct Listed {
     sha256: String,
 }
 
-/// Copies the workspace files that travel ([`agentsuite_brain::workspace_files`]) to
+/// Copies the workspace files that travel ([`atoma_brain::workspace_files`]) to
 /// `<out>/workspaces/<project>/<path>` and lists them, sorted, in `<out>/workspaces.jsonl`.
 /// Returns how many, the listing's sha256 and the files left behind (over 10 MB, or a name no
 /// workspace path may have), which the manifest notes.
@@ -226,7 +226,7 @@ fn export_workspaces(home: &Path, out: &Path) -> Result<(u64, String, Vec<String
     if dir.exists() {
         std::fs::remove_dir_all(&dir).map_err(io_err("clear", &dir, WRITABLE))?;
     }
-    let (files, left) = agentsuite_brain::workspace_files(home);
+    let (files, left) = atoma_brain::workspace_files(home);
     let left_out = |f: &WorkspaceFile, size: u64| {
         let why = if size > FILE_MAX { format!("{:.1} MB", size as f64 / 1048576.0) } else { "a name no workspace path may have".into() };
         format!("{}/{} ({why})", f.project, f.path)
@@ -314,7 +314,7 @@ fn file_hash(path: &Path) -> Result<String> {
 /// Checks that this build reads the export in `dir` and that its files are the ones its
 /// manifest describes.
 fn verify(dir: &Path, m: &Manifest) -> Result<()> {
-    let update = "update AgentSuite on this device (git pull in the code repo, then scripts/setup.ps1 or scripts/setup.sh)";
+    let update = "update Atoma on this device (git pull in the code repo, then scripts/setup.ps1 or scripts/setup.sh)";
     if !(1..=FORMAT).contains(&m.format) {
         return Err(Error::invalid(format!("export format {} is not readable by this build (format {FORMAT})", m.format)).fix(update));
     }
@@ -372,7 +372,7 @@ pub fn import(home: &Path, dir: &Path, replace: bool, _lock: &File) -> Result<St
             )
             .fix(format!(
                 "{} (brain.db is snapshotted to {} first)",
-                crate::agentsuited(home, &format!("import {} --yes", dir.display())),
+                crate::atomad(home, &format!("import {} --yes", dir.display())),
                 paths::snapshots(home).display()
             )));
         }
@@ -417,10 +417,10 @@ pub fn import(home: &Path, dir: &Path, replace: bool, _lock: &File) -> Result<St
                 let path = listed_file(dir, &f.project, &f.path)?;
                 std::fs::read(&path).map_err(io_err("read", &path, AGAIN))
             };
-            let (written, removed) = agentsuite_brain::replace_workspaces(&store, home, &list, read)?;
+            let (written, removed) = atoma_brain::replace_workspaces(&store, home, &list, read)?;
             format!("\nworkspaces: {} files, {written} written and {removed} removed here (what they held is kept as file versions)", list.len())
         }
-        None => agentsuite_brain::reindex_workspaces(&store, home).map(|_| String::new())?,
+        None => atoma_brain::reindex_workspaces(&store, home).map(|_| String::new())?,
     };
     drop(store);
     let mut done = format!(
@@ -437,8 +437,8 @@ pub fn import(home: &Path, dir: &Path, replace: bool, _lock: &File) -> Result<St
         done += &format!("\nthe previous brain is saved as {}", s.display());
     }
     done += &match kept {
-        0 => "\nembeddings are rebuilt when agentsuited next starts".to_string(),
-        n => format!("\nkept the vectors of {n} unchanged memories and entities; agentsuited embeds the rest when it next starts"),
+        0 => "\nembeddings are rebuilt when atomad next starts".to_string(),
+        n => format!("\nkept the vectors of {n} unchanged memories and entities; atomad embeds the rest when it next starts"),
     };
     Ok(done)
 }
@@ -468,7 +468,7 @@ pub fn restore(home: &Path, name: &str, replace: bool, _lock: &File) -> Result<S
                 ErrorCode::Conflict,
                 format!("{} has {memories} memories and {entities} entities; restoring replaces them with {name}", db.display()),
             )
-            .fix(format!("{} (brain.db is snapshotted to {} first)", crate::agentsuited(home, &format!("restore {name} --yes")), dir.display())));
+            .fix(format!("{} (brain.db is snapshotted to {} first)", crate::atomad(home, &format!("restore {name} --yes")), dir.display())));
         }
         saved = Some(snapshot_before_replacing(home, &store)?);
     }
@@ -492,7 +492,7 @@ pub fn restore(home: &Path, name: &str, replace: bool, _lock: &File) -> Result<S
     std::fs::rename(&tmp, &db).map_err(|e| Error::internal(format!("cannot replace {}: {e}", db.display())).fix(busy))?;
     forget_sync(home)?;
     // The workspaces stay as they are; the snapshot's index of them may not.
-    agentsuite_brain::reindex_workspaces(&Store::open(&db)?, home)?;
+    atoma_brain::reindex_workspaces(&Store::open(&db)?, home)?;
     let mut done = format!("restored {name}: {memories} memories, {entities} entities");
     if let Some(s) = saved {
         done += &format!("\nthe previous brain is saved as {}", s.display());
@@ -547,7 +547,7 @@ fn carry_vectors(new: &Path, old: &Path, dims: usize) -> Result<usize> {
             tx.prepare(same).and_then(|mut st| st.query_map([], |r| r.get(0))?.collect()).map_err(db_err)?;
         let layout = || Error::internal(format!("{table} in the old brain is not laid out as this build's sqlite-vec writes it"));
         let mut insert = tx.prepare(&format!("INSERT INTO main.{table}(rowid, embedding) VALUES (?1, ?2)")).map_err(db_err)?;
-        let read = agentsuite_store::vec_chunks(&tx, "old", table, |id, v| {
+        let read = atoma_store::vec_chunks(&tx, "old", table, |id, v| {
             if v.len() != dims * 4 {
                 return Err(layout());
             }
@@ -688,7 +688,7 @@ fn remove_wal(db: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agentsuite_store::vec_blob;
+    use atoma_store::vec_blob;
 
     #[test]
     fn import_keeps_ids_and_never_reuses_a_purged_one() {

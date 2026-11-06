@@ -1,6 +1,6 @@
 //! Live events and the human's operations (the desktop app's `/api`), through the brain.
 
-use agentsuite_brain::{Brain, Config, Ctx, ErrorCode, LiveEvent, MemoryList, MemoryPatch, NewMemory, Reply, SessionList, TimelineList};
+use atoma_brain::{Brain, Config, Ctx, ErrorCode, LiveEvent, MemoryList, MemoryPatch, NewMemory, Reply, SessionList, TimelineList};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::broadcast::Receiver;
@@ -209,7 +209,7 @@ fn lists_page_and_filter() {
     assert!(b.memories(MemoryList { kind: Some("nope".into()), ..Default::default() }).is_err());
     assert!(b.memories(MemoryList { cursor: Some("b3".into()), ..Default::default() }).is_err());
 
-    let ents = b.entities(agentsuite_brain::EntityList { query: Some("web".into()), ..Default::default() }).unwrap();
+    let ents = b.entities(atoma_brain::EntityList { query: Some("web".into()), ..Default::default() }).unwrap();
     assert_eq!((&ents["items"][0]["id"], &ents["items"][0]["memories"]), (&json!("e1"), &json!(5)));
     let e = b.entity("e1").unwrap();
     assert_eq!((e["memories"].as_array().unwrap().len(), &e["memories_total"]), (5, &json!(5)));

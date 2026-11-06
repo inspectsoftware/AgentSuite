@@ -1,6 +1,6 @@
-//! agentsuite: the AgentSuite command line, on the public REST API `/v1` (and the owner's
+//! atoma: the Atoma command line, on the public REST API `/v1` (and the owner's
 //! `/api/credentials` for `keys`). Human-readable lines by default, the API's JSON with `--json`.
-//! The token comes from `--token`, `AGENTSUITE_TOKEN`, or this computer's `daemon.token`; with
+//! The token comes from `--token`, `ATOMA_TOKEN`, or this computer's `daemon.token`; with
 //! the owner's token it keeps one session per agent name in `<home>/cli-session`.
 
 use std::collections::HashMap;
@@ -8,15 +8,15 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use agentsuite_core::paths;
+use atoma_core::paths;
 use base64::prelude::{BASE64_STANDARD, Engine};
 use futures::StreamExt;
 use reqwest::{Method, StatusCode};
 use serde_json::{Map, Value, json};
 
-const USAGE: &str = "usage: agentsuite COMMAND [ARGS] [--json] [--token T] [--url URL] [--home DIR] [--agent NAME] [--session S]
+const USAGE: &str = "usage: atoma COMMAND [ARGS] [--json] [--token T] [--url URL] [--ca FILE] [--home DIR] [--agent NAME] [--session S]
 
-The AgentSuite brain from the command line (REST API /v1 of the running agentsuited).
+The Atoma brain from the command line (REST API /v1 of the running atomad).
 
   search QUERY [--kinds fact,howto] [--tags a,b] [--entity E] [--limit N]
   remember TEXT|- [--kind K] [--title T] [--tags a,b] [--importance 1-5] [--entity E]
@@ -44,18 +44,19 @@ The AgentSuite brain from the command line (REST API /v1 of the running agentsui
   help [TOOL]
 
   --json      print the API's JSON instead of lines (events: one JSON object per line)
-  --token T   bearer token (default: $AGENTSUITE_TOKEN, else <home>/daemon.token)
-  --url URL   daemon (default: $AGENTSUITE_URL, else <home>/daemon.addr, else http://127.0.0.1:7878)
-  --home DIR  data directory (default: $AGENTSUITE_HOME, else %APPDATA%\\AgentSuite or ~/.agentsuite)
+  --token T   bearer token (default: $ATOMA_TOKEN, else <home>/daemon.token)
+  --url URL   daemon (default: $ATOMA_URL, else <home>/daemon.addr, else http://127.0.0.1:7878)
+  --ca FILE   trust this PEM certificate, e.g. remote access's tls/cert.pem (default: $ATOMA_CA)
+  --home DIR  data directory (default: $ATOMA_HOME, else %APPDATA%\\Atoma or ~/.atoma)
   --agent N   with the owner's token: the agent name sessions run as (default: cli)
-  --session S use this session (AgentSuite-Session header) instead of the CLI's own
+  --session S use this session (Atoma-Session header) instead of the CLI's own
   --          ends the flags: what follows are words, e.g. remember -- \"--verbose is on\"
 
 Exit codes: 0 done, 1 the daemon refused (or a job failed, timed out or was lost), 2 a usage
 error; env exec and env job exit with the command's own code when it is not 0.";
 
 /// What a misread `env exec` flag teaches: the command's own flags go after `--`.
-const EXEC_FLAGS: &str = ": a command's own --flags go after --, e.g. agentsuite env exec py --project demo -- pip install --upgrade numpy";
+const EXEC_FLAGS: &str = ": a command's own --flags go after --, e.g. atoma env exec py --project demo -- pip install --upgrade numpy";
 
 /// Flags that take no value.
 const SWITCHES: &[&str] = &["json", "mine", "links", "history", "append", "network", "help", "takeover"];
@@ -152,7 +153,7 @@ fn main() -> ExitCode {
 }
 
 fn fail(f: Fail) -> ExitCode {
-    eprintln!("agentsuite: {}", f.msg);
+    eprintln!("atoma: {}", f.msg);
     if let Some(fix) = f.fix {
         eprintln!("fix: {fix}");
     }
@@ -186,16 +187,16 @@ struct Resp {
 impl Client {
     fn new(a: &mut Args) -> Res<Self> {
         let home = a.take("home").map(PathBuf::from).unwrap_or_else(paths::home);
-        let token = match a.take("token").or_else(|| std::env::var("AGENTSUITE_TOKEN").ok().filter(|t| !t.trim().is_empty())) {
+        let token = match a.take("token").or_else(|| std::env::var("ATOMA_TOKEN").ok().filter(|t| !t.trim().is_empty())) {
             Some(t) => t.trim().to_string(),
             None => std::fs::read_to_string(paths::token(&home)).map(|t| t.trim().to_string()).map_err(|_| {
                 Fail::new(
-                    format!("no token: {} is not readable and AGENTSUITE_TOKEN is not set", paths::token(&home).display()),
-                    "start agentsuited on this computer, or pass --token as_key_… (an API key from the AgentSuite app, Settings > Agents & keys)",
+                    format!("no token: {} is not readable and ATOMA_TOKEN is not set", paths::token(&home).display()),
+                    "start atomad on this computer, or pass --token as_key_… (an API key from the Atoma app, Settings > Agents & keys)",
                 )
             })?,
         };
-        let base = match a.take("url").or_else(|| std::env::var("AGENTSUITE_URL").ok().filter(|u| !u.trim().is_empty())) {
+        let base = match a.take("url").or_else(|| std::env::var("ATOMA_URL").ok().filter(|u| !u.trim().is_empty())) {
             Some(u) => u.trim().trim_end_matches('/').to_string(),
             None => match std::fs::read_to_string(paths::daemon_addr(&home)) {
                 Ok(addr) if !addr.trim().is_empty() => format!("http://{}", addr.trim()),
@@ -203,12 +204,17 @@ impl Client {
             },
         };
         let owner = !(token.starts_with("as_key_") || token.starts_with("as_agt_"));
-        let agent = a.take("agent").or_else(|| std::env::var("AGENTSUITE_AGENT").ok()).unwrap_or_else(|| "cli".into());
-        let session = a.take("session").or_else(|| std::env::var("AGENTSUITE_SESSION").ok().filter(|s| !s.trim().is_empty()));
-        let http = reqwest::Client::builder()
-            .user_agent(concat!("agentsuite-cli/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|e| Fail::new(format!("no HTTP client: {e}"), "reinstall AgentSuite"))?;
+        let agent = a.take("agent").or_else(|| std::env::var("ATOMA_AGENT").ok()).unwrap_or_else(|| "cli".into());
+        let session = a.take("session").or_else(|| std::env::var("ATOMA_SESSION").ok().filter(|s| !s.trim().is_empty()));
+        let mut http = reqwest::Client::builder().user_agent(concat!("atoma-cli/", env!("CARGO_PKG_VERSION")));
+        // Remote access with a self-signed certificate: trust that one file.
+        if let Some(ca) = a.take("ca").or_else(|| std::env::var("ATOMA_CA").ok().filter(|c| !c.trim().is_empty())) {
+            let fix = "pass the cert.pem of the brain's tls/ folder (the Atoma app shows it under Settings > Remote access)";
+            let pem = std::fs::read(ca.trim()).map_err(|e| Fail::new(format!("cannot read --ca {ca}: {e}"), fix))?;
+            let cert = reqwest::Certificate::from_pem(&pem).map_err(|e| Fail::new(format!("--ca {ca} is not a PEM certificate: {e}"), fix))?;
+            http = http.add_root_certificate(cert);
+        }
+        let http = http.build().map_err(|e| Fail::new(format!("no HTTP client: {e}"), "reinstall Atoma"))?;
         Ok(Self { http, base, token, home, owner, agent, pinned: session.is_some(), session })
     }
 
@@ -229,7 +235,7 @@ impl Client {
             self.session = Some(sid.to_string());
             return Ok(());
         }
-        let body = json!({"agent_name": self.agent, "model": "agentsuite-cli", "purpose": "agentsuite CLI"});
+        let body = json!({"agent_name": self.agent, "model": "atoma-cli", "purpose": "atoma CLI"});
         let r = self.raw(Method::POST, "/v1/sessions", &[], Some(body.to_string().into_bytes()), None).await?;
         let sid = check(r)?.body["session"].as_str().unwrap_or_default().to_string();
         // Best effort: without the file the next command opens another session.
@@ -241,7 +247,7 @@ impl Client {
     async fn raw(&self, method: Method, path: &str, query: &[(String, String)], body: Option<Vec<u8>>, if_match: Option<&str>) -> Res<Resp> {
         let mut r = self.http.request(method, format!("{}{path}{}", self.base, query_string(query))).bearer_auth(&self.token);
         if let Some(s) = self.session.as_deref().filter(|_| path.starts_with("/v1/") && path != "/v1/sessions") {
-            r = r.header("AgentSuite-Session", s);
+            r = r.header("Atoma-Session", s);
         }
         if let Some(e) = if_match {
             r = r.header("If-Match", format!("\"{e}\""));
@@ -250,9 +256,7 @@ impl Client {
             let ctype = if path.starts_with("/v1/files/") { "application/octet-stream" } else { "application/json" };
             r = r.header("Content-Type", ctype).body(b);
         }
-        let resp = r.send().await.map_err(|e| {
-            Fail::new(format!("cannot reach agentsuited at {}: {}", self.base, source(&e)), "start it (agentsuited, or the AgentSuite app), or pass --url")
-        })?;
+        let resp = r.send().await.map_err(|e| unreachable(&self.base, &e))?;
         let status = resp.status();
         let text = resp.text().await.map_err(|e| Fail::new(format!("reading the answer failed: {e}"), "retry"))?;
         Ok(Resp { status, body: serde_json::from_str(&text).unwrap_or(Value::String(text)) })
@@ -295,6 +299,18 @@ fn source(e: &(dyn std::error::Error + 'static)) -> String {
         cause = next;
     }
     cause.to_string()
+}
+
+/// The daemon at `base` did not answer: a refused certificate (remote access) says how to trust
+/// it; anything else, how to start it or point elsewhere.
+fn unreachable(base: &str, e: &reqwest::Error) -> Fail {
+    let why = source(e);
+    let fix = if why.to_lowercase().contains("certificate") {
+        "pass --ca with the brain's tls/cert.pem (the Atoma app shows it under Settings > Remote access), or set ATOMA_CA"
+    } else {
+        "start it (atomad, or the Atoma app), or pass --url"
+    };
+    Fail::new(format!("cannot reach atomad at {base}: {why}"), fix)
 }
 
 /// `--name` values as query parameters (`--if-version` as `if_version`).
@@ -355,8 +371,8 @@ fn text_arg(arg: &str) -> Res<String> {
 
 /// Text inside the untrusted-data delimiters `/v1` wraps file text in.
 fn unwrap_untrusted(t: &str) -> &str {
-    let t = t.strip_prefix(agentsuite_core::untrusted::OPEN).map(|t| t.strip_prefix('\n').unwrap_or(t)).unwrap_or(t);
-    t.strip_suffix(agentsuite_core::untrusted::CLOSE).map(|t| t.strip_suffix('\n').unwrap_or(t)).unwrap_or(t)
+    let t = t.strip_prefix(atoma_core::untrusted::OPEN).map(|t| t.strip_prefix('\n').unwrap_or(t)).unwrap_or(t);
+    t.strip_suffix(atoma_core::untrusted::CLOSE).map(|t| t.strip_suffix('\n').unwrap_or(t)).unwrap_or(t)
 }
 
 /// What a command prints: the JSON with `--json`, else its lines.
@@ -823,7 +839,7 @@ fn owner_only(c: &Client, r: Resp) -> Res<Value> {
     if !c.owner && r.status == StatusCode::FORBIDDEN {
         return Err(Fail::new(
             "keys and approvals are the human's: they take this computer's own token, not an API key or agent token",
-            "run it without --token and without AGENTSUITE_TOKEN, on the computer running agentsuited",
+            "run it without --token and without ATOMA_TOKEN, on the computer running atomad",
         ));
     }
     check(r).map(|r| r.body)
@@ -853,7 +869,7 @@ async fn job(c: &mut Client, mut v: Value, json_mode: bool) -> Res<u8> {
     Ok(job_exit(&v))
 }
 
-/// A job's end as an exit code, for scripts (`agentsuite env exec py pytest && deploy`): the
+/// A job's end as an exit code, for scripts (`atoma env exec py pytest && deploy`): the
 /// command's own (1 when it does not fit 1-255), 1 when it failed, timed out or was lost.
 fn job_exit(v: &Value) -> u8 {
     match (v["state"].as_str(), v["exit_code"].as_i64()) {
@@ -869,9 +885,9 @@ fn job_exit(v: &Value) -> u8 {
 async fn events(c: &mut Client, q: &[(String, String)], json_mode: bool) -> Res<()> {
     let mut r = c.http.get(format!("{}/v1/events{}", c.base, query_string(q))).bearer_auth(&c.token);
     if let Some(s) = &c.session {
-        r = r.header("AgentSuite-Session", s);
+        r = r.header("Atoma-Session", s);
     }
-    let resp = r.send().await.map_err(|e| Fail::new(format!("cannot reach agentsuited at {}: {}", c.base, source(&e)), "start it, or pass --url"))?;
+    let resp = r.send().await.map_err(|e| unreachable(&c.base, &e))?;
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
@@ -880,7 +896,7 @@ async fn events(c: &mut Client, q: &[(String, String)], json_mode: bool) -> Res<
     let mut stream = resp.bytes_stream();
     let mut buf = String::new();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| Fail::new(format!("the event stream broke: {}", source(&e)), "run agentsuite events again"))?;
+        let chunk = chunk.map_err(|e| Fail::new(format!("the event stream broke: {}", source(&e)), "run atoma events again"))?;
         buf += &String::from_utf8_lossy(&chunk).replace("\r\n", "\n");
         while let Some(end) = buf.find("\n\n") {
             let block: String = buf.drain(..end + 2).collect();
@@ -958,7 +974,7 @@ mod tests {
 
     #[test]
     fn untrusted_wrappers_come_off() {
-        let w = agentsuite_core::untrusted::wrap("line 1\nline 2");
+        let w = atoma_core::untrusted::wrap("line 1\nline 2");
         assert_eq!(unwrap_untrusted(&w), "line 1\nline 2");
         assert_eq!(unwrap_untrusted("plain"), "plain");
     }

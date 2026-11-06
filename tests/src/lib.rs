@@ -1,6 +1,6 @@
 //! Shared helpers for the end-to-end, conformance and security tests and the perf bench: build
-//! the binaries once, run `agentsuited` in a temp home, and connect real MCP clients over HTTP or
-//! through the `agentsuite-mcp` stdio shim.
+//! the binaries once, run `atomad` in a temp home, and connect real MCP clients over HTTP or
+//! through the `atoma-mcp` stdio shim.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -20,7 +20,7 @@ use tempfile::TempDir;
 /// A connected MCP client.
 pub type Client = RunningService<RoleClient, ClientConfig>;
 
-/// Paths of the built `agentsuited` and `agentsuite-mcp`.
+/// Paths of the built `atomad` and `atoma-mcp`.
 pub struct Bins {
     pub daemon: PathBuf,
     pub shim: PathBuf,
@@ -29,7 +29,7 @@ pub struct Bins {
 /// Builds the daemon and the shim once per process (debug, or release when asked) and returns
 /// where cargo put them.
 ///
-/// They build into `<target dir>/agentsuite-bins` (the target dir this test binary runs from, so
+/// They build into `<target dir>/atoma-bins` (the target dir this test binary runs from, so
 /// `CARGO_TARGET_DIR` and `build.target-dir` are honoured). A build of only these two packages
 /// unifies dependency features differently from the enclosing `cargo test`, and sharing one
 /// target dir made the two builds recompile rmcp, reqwest and the brain for each other on
@@ -45,8 +45,8 @@ pub fn bins(release: bool) -> &'static Bins {
         let exe = std::env::current_exe().expect("test executable path");
         let target = exe.ancestors().nth(3).expect("test binary lives in <target>/<profile>/deps");
         let mut cmd = Command::new(cargo);
-        cmd.args(["build", "-p", "agentsuite-daemon", "-p", "agentsuite-shim", "--message-format=json", "--manifest-path"]);
-        cmd.arg(manifest).arg("--target-dir").arg(target.join("agentsuite-bins"));
+        cmd.args(["build", "-p", "atoma-daemon", "-p", "atoma-shim", "--message-format=json", "--manifest-path"]);
+        cmd.arg(manifest).arg("--target-dir").arg(target.join("atoma-bins"));
         if release {
             cmd.arg("--release");
         }
@@ -60,7 +60,7 @@ pub fn bins(release: bool) -> &'static Bins {
                 .find_map(|m| m["executable"].as_str().map(PathBuf::from))
                 .unwrap_or_else(|| panic!("cargo build did not report the {name} executable"))
         };
-        Bins { daemon: exe("agentsuited"), shim: exe("agentsuite-mcp") }
+        Bins { daemon: exe("atomad"), shim: exe("atoma-mcp") }
     })
 }
 
@@ -74,10 +74,10 @@ pub fn temp_home(model: &str) -> TempDir {
 
 pub fn write_config(home: &Path, model: &str) {
     let cfg = format!("[server]\nbind = \"127.0.0.1:0\"\n[embedding]\nmodel = \"{model}\"\n");
-    std::fs::write(agentsuite_core::paths::config(home), cfg).expect("write config.toml");
+    std::fs::write(atoma_core::paths::config(home), cfg).expect("write config.toml");
 }
 
-/// A running `agentsuited`, killed (and waited for) on drop.
+/// A running `atomad`, killed (and waited for) on drop.
 pub struct DaemonGuard {
     child: Child,
     pub home: PathBuf,
@@ -98,14 +98,14 @@ impl DaemonGuard {
 
     /// `daemon` on an existing home; returns once `daemon.addr` is written (the port is bound).
     pub fn start_in(daemon: &Path, home: &Path) -> Self {
-        let _ = std::fs::remove_file(agentsuite_core::paths::daemon_addr(home));
+        let _ = std::fs::remove_file(atoma_core::paths::daemon_addr(home));
         let mut child = spawn_daemon(daemon, home);
         let addr = wait_for_addr(home, Duration::from_secs(30), || {
             if let Ok(Some(status)) = child.try_wait() {
-                panic!("agentsuited exited ({status}):\n{}", read_log(home));
+                panic!("atomad exited ({status}):\n{}", read_log(home));
             }
         });
-        let token = std::fs::read_to_string(agentsuite_core::paths::token(home)).expect("daemon.token").trim().to_string();
+        let token = std::fs::read_to_string(atoma_core::paths::token(home)).expect("daemon.token").trim().to_string();
         Self { child, home: home.to_path_buf(), addr, token, _temp: None }
     }
 
@@ -113,7 +113,7 @@ impl DaemonGuard {
         self.child.id()
     }
 
-    /// Waits up to `limit` for the daemon to exit on its own (e.g. after `agentsuited stop`).
+    /// Waits up to `limit` for the daemon to exit on its own (e.g. after `atomad stop`).
     pub fn wait_exit(&mut self, limit: Duration) -> Option<ExitStatus> {
         let until = Instant::now() + limit;
         loop {
@@ -137,7 +137,7 @@ impl DaemonGuard {
     }
 
     pub fn db(&self) -> PathBuf {
-        agentsuite_core::paths::db(&self.home)
+        atoma_core::paths::db(&self.home)
     }
 
     /// An MCP client over Streamable HTTP with the bearer token; `name` is its clientInfo name.
@@ -154,31 +154,31 @@ impl Drop for DaemonGuard {
     }
 }
 
-/// Spawns `agentsuited` on `home`, output to `<home>/daemon.log`, log filters cleared.
+/// Spawns `atomad` on `home`, output to `<home>/daemon.log`, log filters cleared.
 pub fn spawn_daemon(daemon: &Path, home: &Path) -> Child {
     let log = std::fs::File::create(home.join("daemon.log")).expect("daemon.log");
     Command::new(daemon)
-        .env("AGENTSUITE_HOME", home)
-        .env_remove("AGENTSUITE_LOG")
+        .env("ATOMA_HOME", home)
+        .env_remove("ATOMA_LOG")
         .env_remove("RUST_LOG")
         .stdin(Stdio::null())
         .stdout(log.try_clone().expect("log handle"))
         .stderr(log)
         .spawn()
-        .expect("spawn agentsuited")
+        .expect("spawn atomad")
 }
 
-/// `agentsuited ARGS` (the debug build) for `home`, log filters cleared, ready to run.
-pub fn agentsuited(home: &Path, args: &[&str]) -> Command {
+/// `atomad ARGS` (the debug build) for `home`, log filters cleared, ready to run.
+pub fn atomad(home: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(&bins(false).daemon);
-    cmd.args(args).env("AGENTSUITE_HOME", home).env_remove("AGENTSUITE_LOG").env_remove("RUST_LOG").stdin(Stdio::null());
+    cmd.args(args).env("ATOMA_HOME", home).env_remove("ATOMA_LOG").env_remove("RUST_LOG").stdin(Stdio::null());
     cmd
 }
 
 /// Polls `<home>/daemon.addr` until it is non-empty; `check` runs between polls (e.g. to fail
 /// fast when the process died).
 pub fn wait_for_addr(home: &Path, limit: Duration, mut check: impl FnMut()) -> String {
-    let file = agentsuite_core::paths::daemon_addr(home);
+    let file = atoma_core::paths::daemon_addr(home);
     let until = Instant::now() + limit;
     loop {
         if let Ok(a) = std::fs::read_to_string(&file)
@@ -206,13 +206,13 @@ pub fn health(addr: &str) -> Option<Value> {
     serde_json::from_str(buf.split_once("\r\n\r\n")?.1).ok()
 }
 
-/// An MCP client that runs `agentsuite-mcp` with `AGENTSUITE_HOME=home`. The shim may start a
-/// daemon only from the freshly built debug binary (`AGENTSUITE_DAEMON_BIN`), never from PATH.
+/// An MCP client that runs `atoma-mcp` with `ATOMA_HOME=home`. The shim may start a
+/// daemon only from the freshly built debug binary (`ATOMA_DAEMON_BIN`), never from PATH.
 pub async fn shim_client(home: &Path, name: &str) -> Client {
     let b = bins(false);
     let mut cmd = tokio::process::Command::new(&b.shim);
-    cmd.env("AGENTSUITE_HOME", home).env("AGENTSUITE_DAEMON_BIN", &b.daemon).env_remove("AGENTSUITE_TOKEN");
-    let (transport, _) = TokioChildProcess::builder(cmd).stderr(Stdio::null()).spawn().expect("spawn agentsuite-mcp");
+    cmd.env("ATOMA_HOME", home).env("ATOMA_DAEMON_BIN", &b.daemon).env_remove("ATOMA_TOKEN");
+    let (transport, _) = TokioChildProcess::builder(cmd).stderr(Stdio::null()).spawn().expect("spawn atoma-mcp");
     client_info(name).serve(transport).await.expect("MCP through the shim connects")
 }
 

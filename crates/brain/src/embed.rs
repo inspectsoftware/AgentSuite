@@ -6,8 +6,8 @@ use std::sync::{Condvar, LazyLock, Mutex};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use agentsuite_core::{Error, Result};
-use agentsuite_store::{db_err, rusqlite};
+use atoma_core::{Error, Result};
+use atoma_store::{db_err, rusqlite};
 use fastembed::{EmbeddingModel, TextEmbedding, TextInitOptions};
 use rusqlite::params;
 
@@ -166,7 +166,7 @@ impl Embedder {
 /// create another; without this, every reload after an idle unload failed ("`environment`
 /// must be specified"). The environment is small; the model sessions are what unloading frees.
 static ORT_ENV: LazyLock<std::result::Result<ort::environment::Environment, String>> =
-    LazyLock::new(|| ort::init().with_name("agentsuite").build().map_err(|e| e.to_string()));
+    LazyLock::new(|| ort::init().with_name("atoma").build().map_err(|e| e.to_string()));
 
 fn load(cache_dir: &std::path::Path) -> std::result::Result<TextEmbedding, String> {
     let t = Instant::now();

@@ -1,13 +1,13 @@
 //! SQLite storage for the brain: one WAL-mode file, versioned migrations, FTS5 and sqlite-vec.
 //!
-//! The store owns connections and schema only; all domain SQL lives in `agentsuite-brain`.
+//! The store owns connections and schema only; all domain SQL lives in `atoma-brain`.
 //! Writes go through one serialized writer connection; reads use a small pool of reader
 //! connections, which WAL lets run alongside the writer.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, Once};
 
-use agentsuite_core::{Error, Result};
+use atoma_core::{Error, Result};
 pub use rusqlite;
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
@@ -19,6 +19,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migration4.sql"),
     include_str!("migration5.sql"),
     include_str!("migration6.sql"),
+    include_str!("migration7.sql"),
 ];
 
 /// Schema version (`PRAGMA user_version`) this build migrates databases to.
@@ -206,7 +207,7 @@ fn migrate(conn: &mut Connection, version: i64) -> Result<()> {
     let current: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(db_err)?;
     if current as usize > MIGRATIONS.len() {
         return Err(Error::internal(format!(
-            "brain.db is schema v{current} but this build knows v{}. Update AgentSuite.",
+            "brain.db is schema v{current} but this build knows v{}. Update Atoma.",
             MIGRATIONS.len()
         )));
     }
@@ -289,7 +290,7 @@ mod tests {
     #[test]
     fn fts_tracks_inserts_updates_and_deletes() {
         let (_d, s) = temp_store();
-        let now = agentsuite_core::now();
+        let now = atoma_core::now();
         s.write(|tx| {
             tx.execute(
                 "INSERT INTO memories(kind, title, text, created_by, created_at, updated_by, updated_at)

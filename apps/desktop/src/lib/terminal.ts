@@ -76,9 +76,9 @@ export function replaceRefusal(args: string[], snapshots: string[] | null): [str
 	return [`${cmd} replaces this brain (it is snapshotted first) and restarts the daemon, so connected agents must reconnect`, again];
 }
 
-/** `agentsuited` refused because the daemon runs: an import, or a sync that has to import. */
+/** `atomad` refused because the daemon runs: an import, or a sync that has to import. */
 export function daemonInTheWay(output: string[]): boolean {
-	return output.some((l) => l.includes('agentsuited is running for this home'));
+	return output.some((l) => l.includes('atomad is running for this home'));
 }
 
 export const HELP = [
@@ -88,12 +88,12 @@ export const HELP = [
 	'  start             start the daemon in the background',
 	'  status            what the daemon reports',
 	'  search <query>    search memories (opens Memories)',
-	'agentsuited commands (run for this data folder):',
+	'atomad commands (run for this data folder):',
 	'  stop              stop the daemon',
 	'  export <dir>      write the brain to <dir>\\brain',
 	'  import <dir> --yes             replace the brain with an export (restarts the daemon)',
 	'  sync [--prefer local|remote]   move the brain through your data repo',
 	'  restore <snapshot> --yes       roll back to a snapshot (restarts the daemon)',
-	'  --help            the full agentsuited help',
+	'  --help            the full atomad help',
 	'History: ↑ and ↓.'
 ];

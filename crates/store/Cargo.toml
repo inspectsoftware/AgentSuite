@@ -1,12 +1,12 @@
 [package]
-name = "agentsuite-store"
-description = "SQLite schema, migrations, FTS5 and sqlite-vec tables for the AgentSuite brain"
+name = "atoma-store"
+description = "SQLite schema, migrations, FTS5 and sqlite-vec tables for the Atoma brain"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-agentsuite-core.workspace = true
+atoma-core.workspace = true
 rusqlite.workspace = true
 sqlite-vec.workspace = true
 

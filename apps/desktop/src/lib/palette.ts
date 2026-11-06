@@ -5,7 +5,7 @@ export type Mode = 'all' | 'actions' | 'agents' | 'entities' | 'ask';
 
 const PREFIX: Record<string, Mode> = { '>': 'actions', '@': 'agents', '#': 'entities', '?': 'ask' };
 
-/** `>snap` → actions "snap"; `@cl` → agents; `#agentsuite` → entities; `?why…` → ask; else all. */
+/** `>snap` → actions "snap"; `@cl` → agents; `#atoma` → entities; `?why…` → ask; else all. */
 export function parse(input: string): { mode: Mode; q: string } {
 	const s = input.trimStart();
 	const mode = PREFIX[s[0]];

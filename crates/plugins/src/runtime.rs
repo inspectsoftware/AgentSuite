@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use agentsuite_brain::{Brain, Ctx};
+use atoma_brain::{Brain, Ctx};
 use wasmtime::component::{Component, HasSelf, Linker, Resource, ResourceTable};
 use wasmtime::{Config, Engine, Store, Trap};
 use wasmtime_wasi::clocks::WasiClocksView as _;
@@ -18,7 +18,7 @@ use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 use crate::host::Sandbox;
 
-wasmtime::component::bindgen!({ world: "plugin", path: "../../wit/agentsuite-plugin.wit" });
+wasmtime::component::bindgen!({ world: "plugin", path: "../../wit/atoma-plugin.wit" });
 
 pub(crate) use self::Plugin as Bindings;
 pub use self::ToolSpec as Spec;
@@ -48,7 +48,7 @@ impl Runtime {
         let engine = Engine::new(&c)?;
         let weak = engine.weak();
         std::thread::Builder::new()
-            .name("agentsuite-plugin-epoch".into())
+            .name("atoma-plugin-epoch".into())
             .spawn(move || {
                 while let Some(e) = weak.upgrade() {
                     e.increment_epoch();
@@ -94,7 +94,7 @@ impl Runtime {
         wasmtime_wasi::p2::bindings::clocks::monotonic_clock::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h)?;
         l.allow_shadowing(false);
         use crate::Cap;
-        use agentsuite::plugin as p;
+        use atoma::plugin as p;
         for cap in &sandbox.caps {
             match cap {
                 Cap::BrainSearch => p::brain_search::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h)?,
@@ -266,7 +266,7 @@ impl Host {
     /// Keeps a log line (at most 200 per call, 500 chars each).
     pub fn push_log(&mut self, line: &str) {
         if self.logs.len() < 200 {
-            self.logs.push(agentsuite_core::truncate(line, 500));
+            self.logs.push(atoma_core::truncate(line, 500));
         }
     }
 }

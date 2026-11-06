@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use reqwest::Url;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
-use crate::runtime::agentsuite::plugin::http_fetch::Response;
+use crate::runtime::atoma::plugin::http_fetch::Response;
 
 /// Largest body one fetch returns.
 pub const BODY_MAX: usize = 2 << 20;
@@ -30,7 +30,7 @@ impl Fetcher {
             .timeout(TIMEOUT)
             .connect_timeout(Duration::from_secs(5))
             .dns_resolver(Arc::new(PublicOnly))
-            .user_agent(concat!("AgentSuite-plugin/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Atoma-plugin/", env!("CARGO_PKG_VERSION")))
             .build()
             .map(Fetcher)
             .map_err(|e| format!("cannot set up http-fetch: {e}"))

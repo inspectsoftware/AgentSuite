@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
-use agentsuite_core::{Error, HUMAN, ItemId, MemoryKind, Result, now, untrusted};
-use agentsuite_store::{db_err, rusqlite};
+use atoma_core::{Error, HUMAN, ItemId, MemoryKind, Result, now, untrusted};
+use atoma_store::{db_err, rusqlite};
 use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::Deserialize;

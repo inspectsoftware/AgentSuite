@@ -1,12 +1,12 @@
 //! The real embedding model. Ignored by default because it downloads bge-small-en-v1.5
 //! (~35 MB) unless the bench already cached it:
-//! `cargo test -p agentsuite-tests --test model -- --ignored`.
+//! `cargo test -p atoma-tests --test model -- --ignored`.
 
 use std::time::{Duration, Instant};
 
-use agentsuite_brain::{Brain, Config, Ctx, Reply};
-use agentsuite_core::paths;
-use agentsuite_tests::copy_dir;
+use atoma_brain::{Brain, Config, Ctx, Reply};
+use atoma_core::paths;
+use atoma_tests::copy_dir;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -14,7 +14,7 @@ use tempfile::TempDir;
 fn ready(config: Config) -> (TempDir, Brain, Ctx) {
     let home = tempfile::tempdir().unwrap();
     let exe = std::env::current_exe().unwrap();
-    let cached = exe.ancestors().nth(3).unwrap().join("agentsuite-bench").join("models");
+    let cached = exe.ancestors().nth(3).unwrap().join("atoma-bench").join("models");
     if cached.is_dir() {
         copy_dir(&cached, &paths::models(home.path()));
     }
@@ -39,7 +39,7 @@ fn json(b: &Brain, ctx: &mut Ctx, tool: &str, args: Value) -> Value {
 /// Runtime allows one environment per process and cannot create another once the first is
 /// dropped, so this reload used to fail and leave search in keyword mode until a restart.
 #[test]
-#[ignore = "downloads bge-small-en-v1.5 unless <target>/agentsuite-bench/models has it"]
+#[ignore = "downloads bge-small-en-v1.5 unless <target>/atoma-bench/models has it"]
 fn model_reloads_after_idle_unload() {
     let (_home, b, mut ctx) = ready(Config { embed_idle_unload_secs: 0, ..Config::default() });
     json(&b, &mut ctx, "brain_remember", json!({"text": "The billing service deploys to Fly.io every Tuesday"}));
@@ -55,7 +55,7 @@ fn model_reloads_after_idle_unload() {
 /// silently: the first fact vanished from search and the writer only saw `merged`. They must
 /// stay separate memories, and the reply must point at the similar one so the model can decide.
 #[test]
-#[ignore = "downloads bge-small-en-v1.5 unless <target>/agentsuite-bench/models has it"]
+#[ignore = "downloads bge-small-en-v1.5 unless <target>/atoma-bench/models has it"]
 fn distinct_facts_are_not_merged() {
     let (_home, b, mut ctx) = ready(Config::default());
     for (first, second) in [

@@ -1,9 +1,9 @@
 //! Credentials, agent binding, the scope gate with its approvals, and delete approvals beyond the
 //! forget budget, through the brain.
 
-use agentsuite_brain::{ApprovalList, Brain, Config, Ctx, ErrorCode, LiveEvent, NewCredential, Reply};
-use agentsuite_perms::Kind;
-use agentsuite_store::db_err;
+use atoma_brain::{ApprovalList, Brain, Config, Ctx, ErrorCode, LiveEvent, NewCredential, Reply};
+use atoma_perms::Kind;
+use atoma_store::db_err;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -238,7 +238,7 @@ fn reading_the_brain_takes_brain_read_by_every_route() {
     call(&b, &mut owner, "brain_remember", json!({"text": "The password hint is BLUEFALCON", "kind": "profile"}));
     let mut key = bound(&b, credential(Kind::ApiKey, None, Some("up"), Some(&["files:uploads"])));
     // Resources and prompts need a session, like tools.
-    assert_eq!(b.resource(&mut key, "agentsuite://profile").unwrap_err().code, ErrorCode::NoSession);
+    assert_eq!(b.resource(&mut key, "atoma://profile").unwrap_err().code, ErrorCode::NoSession);
     assert_eq!(b.prompt(&mut key, "daily-review", Default::default()).unwrap_err().code, ErrorCode::NoSession);
     // A new project takes brain:write; an existing one may be named.
     let e = b.call(&mut key, "session_start", json!({"agent_name": "key-up", "model": "m", "project": "anything"})).unwrap_err();
@@ -248,15 +248,15 @@ fn reading_the_brain_takes_brain_read_by_every_route() {
     let brief = brief.as_str().unwrap();
     assert!(brief.contains("needs scope brain:read") && !brief.contains("BLUEFALCON") && !brief.contains("## Core"), "{brief}");
     // With a session, brain:read still gates them.
-    let e = b.resource(&mut key, "agentsuite://profile").unwrap_err();
+    let e = b.resource(&mut key, "atoma://profile").unwrap_err();
     assert!(e.code == ErrorCode::Forbidden && e.message.contains("resources/read needs scope brain:read"), "{e}");
-    for uri in ["agentsuite://entity/e1", "agentsuite://briefing"] {
+    for uri in ["atoma://entity/e1", "atoma://briefing"] {
         assert_eq!(b.resource(&mut key, uri).unwrap_err().code, ErrorCode::Forbidden, "{uri}");
     }
     assert_eq!(b.prompt(&mut key, "daily-review", Default::default()).unwrap_err().code, ErrorCode::Forbidden);
     // The owner reads without a session; every read is audited.
     let mut local = Ctx::new(None);
-    assert!(b.resource(&mut local, "agentsuite://profile").unwrap().contains("BLUEFALCON"));
+    assert!(b.resource(&mut local, "atoma://profile").unwrap().contains("BLUEFALCON"));
     let audit = std::fs::read_to_string(d.path().join("audit.log")).unwrap();
     assert_eq!(audit.matches(r#""tool":"resources/read""#).count(), 5, "{audit}");
     assert_eq!(audit.matches(r#""tool":"prompts/get""#).count(), 2);

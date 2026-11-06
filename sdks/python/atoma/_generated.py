@@ -73,6 +73,20 @@ GetBrainSearchReply = TypedDict(
     total=False,
 )
 
+GetConnectorsReply = TypedDict(
+    "GetConnectorsReply",
+    {
+        "action": str,
+        "calendars": int,
+        "count": int,
+        "data": str,
+        "name": str,
+        "since": str,
+        "until": str,
+    },
+    total=False,
+)
+
 GetEnvsReplyEnvsItem = TypedDict(
     "GetEnvsReplyEnvsItem",
     {
@@ -343,6 +357,40 @@ PatchTasksByIdReply = TypedDict(
         "action": str,
         "id": str,
         "version": int,
+    },
+    total=False,
+)
+
+PostConnectorsByNameBody = TypedDict(
+    "PostConnectorsByNameBody",
+    {
+        "action": str,  # calendar: events. browser: bookmarks, history. clipboard: read, write. terminal: run. git: repos, status, log, diff, show.
+        "cmd": str,  # terminal run: the command line (PowerShell on Windows, sh elsewhere).
+        "cwd": str,  # terminal run: absolute folder to run in (default the home folder).
+        "limit": int,  # Items to return: default 20 (calendar, browser, git status) or 10 (git log), max 100.
+        "offset": int,  # git diff, show: where the patch goes on (the last reply's next_offset).
+        "path": str,  # git log, diff, show: only this path in the repo.
+        "query": str,  # calendar, browser, git log: words that must all match.
+        "repo": str,  # git: the repo's folder name or path (default: the only one set up).
+        "rev": str,  # git log, diff, show: a revision or range (HEAD~3, main..feature); show needs one.
+        "since": str,  # calendar: start of the range (default now). browser history: visited since (default 7 days ago). YYYY-MM-DD or RFC 3339.
+        "text": str,  # clipboard write: the text to put on the clipboard.
+        "timeout_secs": int,  # terminal run: seconds before the command is stopped (default and max: the human's setting, 120).
+        "until": str,  # calendar: end of the range (default since + 14 days).
+    },
+    total=False,
+)
+
+PostConnectorsByNameReply = TypedDict(
+    "PostConnectorsByNameReply",
+    {
+        "action": str,
+        "calendars": int,
+        "count": int,
+        "data": str,
+        "name": str,
+        "since": str,
+        "until": str,
     },
     total=False,
 )
@@ -770,6 +818,12 @@ class Operations:
         Example: ``GET /v1/brain/search?query=deploy%20steps&kinds=fact,howto``"""
         return self._send("GET", "/v1/brain/search", query={"query": query, "kinds": kinds, "tags": tags, "entity": entity, "agent": agent, "since": since, "include_entities": include_entities, "limit": limit, "cursor": cursor})  # type: ignore[no-any-return]
 
+    def get_connectors(self) -> GetConnectorsReply:
+        """The connectors (calendar, browser, clipboard, terminal, git), the scopes you hold and whether each is ready here
+
+        Example: ``GET /v1/connectors``"""
+        return self._send("GET", "/v1/connectors")  # type: ignore[no-any-return]
+
     def get_entities_by_id(self, id: str, *, links: bool | None = None, history: bool | None = None, version: int | None = None) -> dict[str, Any]:
         """An entity in full with its recent memories
 
@@ -801,7 +855,7 @@ class Operations:
         return self._send("GET", f"/v1/files/{_q(project)}/search", query={"query": query, "glob": glob, "limit": limit})  # type: ignore[no-any-return]
 
     def get_help(self) -> str:
-        """Overview of AgentSuite and its tools (Markdown)
+        """Overview of Atoma and its tools (Markdown)
 
         Example: ``GET /v1/help``"""
         return self._send("GET", "/v1/help", text=True)  # type: ignore[no-any-return]
@@ -878,6 +932,12 @@ class Operations:
         Example: ``POST /v1/call/brain_forget {"ids":["l3"],"reason":"wrong link"}``"""
         return self._send("POST", f"/v1/call/{_q(tool)}", json=body or {})  # type: ignore[no-any-return]
 
+    def post_connectors_by_name(self, name: str, body: PostConnectorsByNameBody | None = None) -> PostConnectorsByNameReply:
+        """Use a connector: calendar events, browser bookmarks or history, the clipboard, a terminal command (approved by the human each time) or a git repo
+
+        Example: ``POST /v1/connectors/calendar {"action":"events","until":"2026-11-13"}``"""
+        return self._send("POST", f"/v1/connectors/{_q(name)}", json=body or {})  # type: ignore[no-any-return]
+
     def post_entities(self, body: PostEntitiesBody) -> PostEntitiesReply:
         """Create or update an entity (project, person, topic, file, tool, environment)
 
@@ -953,7 +1013,7 @@ class Operations:
     def post_webhooks(self, body: PostWebhooksBody) -> PostWebhooksReply:
         """Register a webhook for this API key: events POSTed to a URL, signed; the secret is shown once
 
-        Example: ``POST /v1/webhooks {"url":"https://example.com/agentsuite","events":["task.created"]}``"""
+        Example: ``POST /v1/webhooks {"url":"https://example.com/atoma","events":["task.created"]}``"""
         return self._send("POST", "/v1/webhooks", json=body)  # type: ignore[no-any-return]
 
     def put_files_by_project_by_path(self, project: str, path: str, content: str | bytes, *, mode: Literal["create", "overwrite", "append"] | None = None, if_match: str | None = None) -> PutFilesByProjectByPathReply:
@@ -993,6 +1053,12 @@ class AsyncOperations:
         Example: ``GET /v1/brain/search?query=deploy%20steps&kinds=fact,howto``"""
         return await self._send("GET", "/v1/brain/search", query={"query": query, "kinds": kinds, "tags": tags, "entity": entity, "agent": agent, "since": since, "include_entities": include_entities, "limit": limit, "cursor": cursor})  # type: ignore[no-any-return]
 
+    async def get_connectors(self) -> GetConnectorsReply:
+        """The connectors (calendar, browser, clipboard, terminal, git), the scopes you hold and whether each is ready here
+
+        Example: ``GET /v1/connectors``"""
+        return await self._send("GET", "/v1/connectors")  # type: ignore[no-any-return]
+
     async def get_entities_by_id(self, id: str, *, links: bool | None = None, history: bool | None = None, version: int | None = None) -> dict[str, Any]:
         """An entity in full with its recent memories
 
@@ -1024,7 +1090,7 @@ class AsyncOperations:
         return await self._send("GET", f"/v1/files/{_q(project)}/search", query={"query": query, "glob": glob, "limit": limit})  # type: ignore[no-any-return]
 
     async def get_help(self) -> str:
-        """Overview of AgentSuite and its tools (Markdown)
+        """Overview of Atoma and its tools (Markdown)
 
         Example: ``GET /v1/help``"""
         return await self._send("GET", "/v1/help", text=True)  # type: ignore[no-any-return]
@@ -1101,6 +1167,12 @@ class AsyncOperations:
         Example: ``POST /v1/call/brain_forget {"ids":["l3"],"reason":"wrong link"}``"""
         return await self._send("POST", f"/v1/call/{_q(tool)}", json=body or {})  # type: ignore[no-any-return]
 
+    async def post_connectors_by_name(self, name: str, body: PostConnectorsByNameBody | None = None) -> PostConnectorsByNameReply:
+        """Use a connector: calendar events, browser bookmarks or history, the clipboard, a terminal command (approved by the human each time) or a git repo
+
+        Example: ``POST /v1/connectors/calendar {"action":"events","until":"2026-11-13"}``"""
+        return await self._send("POST", f"/v1/connectors/{_q(name)}", json=body or {})  # type: ignore[no-any-return]
+
     async def post_entities(self, body: PostEntitiesBody) -> PostEntitiesReply:
         """Create or update an entity (project, person, topic, file, tool, environment)
 
@@ -1176,7 +1248,7 @@ class AsyncOperations:
     async def post_webhooks(self, body: PostWebhooksBody) -> PostWebhooksReply:
         """Register a webhook for this API key: events POSTed to a URL, signed; the secret is shown once
 
-        Example: ``POST /v1/webhooks {"url":"https://example.com/agentsuite","events":["task.created"]}``"""
+        Example: ``POST /v1/webhooks {"url":"https://example.com/atoma","events":["task.created"]}``"""
         return await self._send("POST", "/v1/webhooks", json=body)  # type: ignore[no-any-return]
 
     async def put_files_by_project_by_path(self, project: str, path: str, content: str | bytes, *, mode: Literal["create", "overwrite", "append"] | None = None, if_match: str | None = None) -> PutFilesByProjectByPathReply:

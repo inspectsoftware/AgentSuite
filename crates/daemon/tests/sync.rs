@@ -1,4 +1,4 @@
-//! `agentsuited sync` and `import` on brains written in-process (as the daemon would, without
+//! `atomad sync` and `import` on brains written in-process (as the daemon would, without
 //! running one), through a local bare git repo: what counts as a change, workspace files, open
 //! sessions, symlinks planted in the repo, the saved repo URL, and fix lines for a home that is
 //! not the default.
@@ -8,7 +8,7 @@ use std::fs::{self, File};
 use std::path::Path;
 use std::process::Command;
 
-use agentsuite_brain::{Brain, Config, Ctx};
+use atoma_brain::{Brain, Config, Ctx};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -49,12 +49,12 @@ fn home() -> TempDir {
     home
 }
 
-/// `agentsuited ARGS` with `home` as AGENTSUITE_HOME; whether it succeeded, and its output.
+/// `atomad ARGS` with `home` as ATOMA_HOME; whether it succeeded, and its output.
 fn run(home: &Path, args: &[&str], env: &[(&str, OsString)]) -> (bool, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_agentsuited"))
+    let out = Command::new(env!("CARGO_BIN_EXE_atomad"))
         .args(args)
-        .env("AGENTSUITE_HOME", home)
-        .env_remove("AGENTSUITE_LOG")
+        .env("ATOMA_HOME", home)
+        .env_remove("ATOMA_LOG")
         .env_remove("RUST_LOG")
         .envs(env.iter().map(|(k, v)| (k, v)))
         .output()
@@ -154,7 +154,7 @@ fn a_pull_keeps_this_devices_keys_and_inbox_and_a_workspace_edit_is_a_change() {
     assert!(ok && out.contains("imported") && out.contains("1 removed here"), "{out}");
     let brain_a = brain(a.path());
     assert!(brain_a.authenticate(key["secret"].as_str().unwrap()).unwrap().is_some(), "the pull kept the key");
-    let c = agentsuite_store::rusqlite::Connection::open(a.path().join("brain.db")).unwrap();
+    let c = atoma_store::rusqlite::Connection::open(a.path().join("brain.db")).unwrap();
     let inbox: i64 = c.query_row("SELECT count(*) FROM inbox WHERE kind = 'files_changed'", [], |r| r.get(0)).unwrap();
     assert_eq!(inbox, 1, "the pull kept the inbox");
     let kept: String = c.query_row("SELECT CAST(content AS TEXT) FROM file_versions WHERE path = 'todo.txt'", [], |r| r.get(0)).unwrap();
@@ -231,7 +231,7 @@ fn push_waits_for_open_sessions_while_the_daemon_runs() {
     let _daemon = hold_lock(a.path());
 
     let (ok, out) = run(a.path(), &["sync", "--repo", repo], git);
-    assert!(!ok && out.contains("s1 (tester, started") && out.contains("agentsuited stop"), "{out}");
+    assert!(!ok && out.contains("s1 (tester, started") && out.contains("atomad stop"), "{out}");
     call(&b, &mut ctx, "session_end", json!({"summary": "noted the retries", "next": ["Port the gateway to ARM"]}));
     let (ok, out) = run(a.path(), &["sync"], git);
     assert!(ok && out.contains("pushed this brain (1 memories"), "{out}");
@@ -284,10 +284,10 @@ fn fix_lines_name_a_home_that_is_not_the_default() {
     let _daemon = hold_lock(h.path());
     let (home, exp) = (h.path().to_str().unwrap(), exp.path().to_str().unwrap());
     let (ok, out) = run(default.path(), &["--home", home, "import", exp], &[]);
-    let want = format!("fix: agentsuited --home \"{home}\" stop, then agentsuited --home \"{home}\" import {exp}");
+    let want = format!("fix: atomad --home \"{home}\" stop, then atomad --home \"{home}\" import {exp}");
     assert!(!ok && out.contains(&want), "{out}");
     let (ok, out) = run(h.path(), &["import", exp], &[]);
-    assert!(!ok && out.contains(&format!("fix: agentsuited stop, then agentsuited import {exp}")), "the default home needs no --home: {out}");
+    assert!(!ok && out.contains(&format!("fix: atomad stop, then atomad import {exp}")), "the default home needs no --home: {out}");
     // A mistyped folder is named before the running daemon is.
     let (ok, out) = run(h.path(), &["import", "no-such-export", "--yes"], &[]);
     assert!(!ok && out.contains("manifest.json") && !out.contains("stop"), "{out}");

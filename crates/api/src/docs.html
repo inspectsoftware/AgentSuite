@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AgentSuite API</title>
+<title>Atoma API</title>
 <style>
 :root { --bg: #fff; --fg: #1d1d1f; --muted: #6e6e73; --line: #d8d8dc; --card: #f6f6f8; --accent: #3355dd; --bad: #c0362c; --ok: #1f7a3d; }
 @media (prefers-color-scheme: dark) { :root { --bg: #16171a; --fg: #e8e8ea; --muted: #9a9aa2; --line: #33343a; --card: #1f2024; --accent: #7d97ff; --bad: #ff7a6e; --ok: #6fd391; } }
@@ -38,7 +38,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); bor
 </head>
 <body>
 <header>
-  <h1>AgentSuite API <span id="ver" class="s"></span></h1>
+  <h1>Atoma API <span id="ver" class="s"></span></h1>
   <label>Token <input id="token" type="password" autocomplete="off" placeholder="daemon.token, as_agt_… or as_key_…"></label>
   <label>Session <input id="session" autocomplete="off" placeholder="s12 (POST /v1/sessions fills it)" style="width:220px"></label>
 </header>
@@ -76,7 +76,7 @@ async function load() {
 }
 
 function card({ path, method, op }) {
-  const params = (op.parameters || []).filter((p) => p.name !== "AgentSuite-Session");
+  const params = (op.parameters || []).filter((p) => p.name !== "Atoma-Session");
   const inputs = new Map();
   const body = el("div", { class: "body" }, el("div", { class: "desc" }, op.description || ""));
   for (const p of params) {
@@ -114,17 +114,17 @@ function card({ path, method, op }) {
     const token = $("token").value.trim();
     if (token) headers["Authorization"] = "Bearer " + token;
     const session = $("session").value.trim();
-    if (session && method + " " + path !== "POST /v1/sessions") headers["AgentSuite-Session"] = session;
+    if (session && method + " " + path !== "POST /v1/sessions") headers["Atoma-Session"] = session;
     if (text) headers["Content-Type"] = ctype;
     out.hidden = false;
     out.textContent = `${method} ${url} …`;
     abort = new AbortController();
     try {
       const r = await fetch(url, { method, headers, body: text ? text.value : undefined, signal: abort.signal });
-      const sid = r.headers.get("AgentSuite-Session");
+      const sid = r.headers.get("Atoma-Session");
       if (sid && method + " " + path === "POST /v1/sessions") $("session").value = sid;
       out.textContent = "";
-      const keep = ["content-type", "etag", "agentsuite-session", "retry-after"].filter((h) => r.headers.get(h)).map((h) => `${h}: ${r.headers.get(h)}`);
+      const keep = ["content-type", "etag", "atoma-session", "retry-after"].filter((h) => r.headers.get(h)).map((h) => `${h}: ${r.headers.get(h)}`);
       out.append(el("span", { class: "st " + (r.ok ? "good" : "badst") }, `${r.status} ${r.statusText}`), "\n" + keep.join("\n") + "\n\n");
       if ((r.headers.get("content-type") || "").startsWith("text/event-stream")) {
         stop.hidden = false;

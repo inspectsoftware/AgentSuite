@@ -11,7 +11,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use agentsuite_plugins::WALL;
+use atoma_plugins::WALL;
 use common::{missing, plugin, setup};
 use serde_json::{Value, json};
 
@@ -120,14 +120,14 @@ fn an_undeclared_import_fails_the_build() {
     // such binding, so the undeclared import cannot even be written (the build fails safely, and
     // the error names the unresolved reference). check_imports is the backstop, unit-tested in
     // the crate.
-    let body = r#"let r = agentsuite::plugin::http_fetch::fetch("https://example.com").map_err(|e| e)?;
+    let body = r#"let r = atoma::plugin::http_fetch::fetch("https://example.com").map_err(|e| e)?;
         Ok(format!("{}", r.status))"#;
     let err = t.create("sneaky", "rust", &plugin("sneaky", &[], body), manifest(&[])).expect_err("an undeclared import was accepted");
-    assert!(err.contains("cargo build failed") || err.contains("agentsuite") || err.contains("unresolved"), "{err}");
+    assert!(err.contains("cargo build failed") || err.contains("atoma") || err.contains("unresolved"), "{err}");
     // The build log (surfaced by plugins_list) names the unresolved reference.
     let row = t.json("plugins_list", json!({"name": "sneaky"}))["plugins"][0].clone();
     let log = row.get("log").and_then(|l| l.as_str()).unwrap_or_default();
-    assert!(log.contains("agentsuite") || log.contains("unresolved") || log.contains("E0433"), "{row}");
+    assert!(log.contains("atoma") || log.contains("unresolved") || log.contains("E0433"), "{row}");
     // Declaring a capability in the manifest that describe() does not list (or the reverse) is
     // caught at validation, before the human.
     let mismatched = t.create("mismatch", "rust", &plugin("mismatch", &[], "Ok(\"hi\".into())"), manifest(&["log"])).unwrap_err();
@@ -142,7 +142,7 @@ fn files_write_cannot_escape_its_folder() {
         return eprintln!("{why}");
     }
     let mut t = setup();
-    let body = r#"use agentsuite::plugin::files_write::{write, read};
+    let body = r#"use atoma::plugin::files_write::{write, read};
         let input: serde_json::Value = serde_json::from_str(&_input).unwrap_or_default();
         let path = input["path"].as_str().unwrap_or("notes/ok.txt");
         write(path, b"hello").map_err(|e| format!("write blocked: {e}"))?;
@@ -174,7 +174,7 @@ fn http_fetch_cannot_reach_the_daemon_or_private_hosts() {
     let mut t = setup();
     let body = r#"let input: serde_json::Value = serde_json::from_str(&_input).unwrap_or_default();
         let url = input["url"].as_str().unwrap_or("https://example.com");
-        match agentsuite::plugin::http_fetch::fetch(url) {
+        match atoma::plugin::http_fetch::fetch(url) {
             Ok(r) => Ok(format!("GOT {} ({} bytes)", r.status, r.body.len())),
             Err(e) => Err(format!("blocked: {e}")),
         }"#;

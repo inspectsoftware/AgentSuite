@@ -1,4 +1,4 @@
-//! Shared vocabulary for AgentSuite: item ids, kinds, errors that teach, timestamps and paths.
+//! Shared vocabulary for Atoma: item ids, kinds, errors that teach, timestamps and paths.
 
 mod error;
 mod ids;

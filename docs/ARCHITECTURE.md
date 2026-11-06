@@ -1,30 +1,35 @@
-# AgentSuite architecture
+# Atoma architecture
 
-Status: Phase 1 (brain core), the viewer API and live events, the desktop app and the Windows
-installer (`docs/DESKTOP.md`), and Phase 2 (`docs/PHASE2.md`: workspaces and `files_*`, the task
-board, agent tokens, API keys, scopes and approvals, the public REST API `/v1`, the watcher and
-inbox, the Markdown mirror). The app's views for Phase 2 are Phase 3. Where this file and the
-code disagree, the code wins and this file is the bug.
+Status: all five phases. Phase 1 (brain core), the viewer API and live events, the desktop app
+and the Windows installer (`docs/DESKTOP.md`); Phase 2 (`docs/PHASE2.md`: workspaces and
+`files_*`, the task board, agent tokens, API keys, scopes and approvals, the public REST API
+`/v1`, the watcher and inbox, the Markdown mirror); Phase 3 (`docs/PHASE3.md`, the app's views);
+Phase 4 (`docs/PHASE4.md`: environments, plugins, webhooks, SDKs, CLI); Phase 5
+(`docs/PHASE5.md`: connectors, remote mode, macOS and Linux installers and autostart). Where
+this file and the code disagree, the code wins and this file is the bug.
 
 ## Shape
 
 ```
-MCP clients ──stdio──► agentsuite-mcp (shim) ──HTTP──┐
+MCP clients ──stdio──► atoma-mcp (shim) ──HTTP──┐
 MCP clients ──Streamable HTTP (bearer token)─────────┤
                                                      ▼
-                     agentsuited  127.0.0.1:7878
+                     atomad  127.0.0.1:7878
                      ├─ /mcp     rmcp Streamable HTTP, one handler per MCP session
                      ├─ /health  version, embedder state, counts, pid (no auth, no content)
-                     ├─ /shutdown  POST, same guard as /mcp (agentsuited stop)
+                     ├─ /shutdown  POST, same guard as /mcp (atomad stop)
                      ├─ /api     viewer API for the desktop app, same guard; /api/events SSE
                      ├─ /v1     public REST API, same guard; /v1/events SSE (crates/api)
                      └─ /v1/openapi.json, /docs  OpenAPI 3.1, offline docs (no auth, no content)
+Other computers ──TLS──► atomad [remote] bind (off by default)
+                     ├─ /mcp, /v1   agent tokens and API keys only (never daemon.token)
+                     └─ /health (service, version), /v1/openapi.json, /docs
                               │  thin adapter: tool name + JSON args
                               ▼
                      Brain::call(ctx, tool, args)   ← the one choke point
                      scope check · rate limit · provenance · audit · timeline
                               │
-                     agentsuite-store (SQLite WAL, FTS5, sqlite-vec)
+                     atoma-store (SQLite WAL, FTS5, sqlite-vec)
 ```
 
 One daemon owns `brain.db`. Adapters (MCP, REST) never touch SQL and never
@@ -36,28 +41,29 @@ render the `Reply`. Humans may still open `brain.db` with SQLite tools while the
 
 | Crate (package) | Role |
 | --- | --- |
-| `crates/core` (`agentsuite-core`) | `ItemId`, kinds (`MemoryKind`, `EntityKind`, `LinkRel`, `Source`), `Error` with `fix`, timestamps, paths, untrusted delimiters |
-| `crates/store` (`agentsuite-store`) | Connections (one writer + reader pool), migrations, FTS5 triggers, `ensure_vectors`, `vec_chunks` (bulk read of vec0's chunk tables), `snapshot` |
-| `crates/brain` (`agentsuite-brain`) | All domain logic and SQL: sessions + briefing, search, remember, link, forget, get, timeline, workspaces and `files_*` (`files.rs`), the task board and leases (`tasks.rs`), embedder, in-RAM vector index, maintenance, audit, tool docs + request schemas, the human's lists and edits (`human.rs`), live events (`live.rs`), what the watcher and the mirror read and write (`notes.rs`: note data, `mirror_state`, inbox items, workspace files changed outside, the human's forget/restore from a note) |
-| `crates/perms` (`agentsuite-perms`) | Credentials (agent tokens, API keys: create, list, revoke, resolve to a `Principal`), scope names, per-credential `RateLimiter`, approvals (file with dedupe, expire, list, decide). SQL over the store; the brain wraps it (`access.rs`) for events and audit |
-| `crates/api` (`agentsuite-api`) | The public REST API `/v1`: one route table over `Brain::call`, sessions by header (implicit per credential), problem details whose fix is a REST request, SSE, the OpenAPI 3.1 document (utoipa) and the `/docs` page |
-| `crates/watcher` (`agentsuite-watcher`) | One thread: `notify` watches (one per root) on `workspaces/`, `notes/` and `[watcher] folders`, batched per folder, turned into inbox items and `file.changed` events; the Markdown mirror (`mirror.rs`) written from the brain's live events and read back; a strict frontmatter reader (`frontmatter.rs`) |
-| `crates/mcp` (`agentsuite-mcp-server`) | rmcp `ServerHandler`: tools/resources/prompts built from `agentsuite-brain` docs + schemas, per-connection `Ctx` bound to the request's principal |
-| `crates/daemon` (`agentsuite-daemon`, bin `agentsuited`) | Config, token, home lock, axum router, auth guard and the owner's credential/approval routes (`auth.rs`), startup and shutdown, viewer API (`api.rs`); `stop`, `export`/`import`/`restore` (`transfer.rs`), `sync` (`sync.rs`, git CLI) |
-| `crates/shim` (`agentsuite-shim`, bin `agentsuite-mcp`) | Raw stdio ⇄ `/mcp` JSON-RPC proxy (no MCP library); starts the daemon if nothing answers |
-| `crates/envs` (`agentsuite-envs`) | Environments and jobs: runtime detection (Docker/Podman over `bollard`, else `uv` or `python -m venv`), building envs (images, venvs), running a job with streamed output, time limits and the daemon's stop, the OS keychain (`keyring`), the 4 KB head/tail capture and the secret redactor. Its own small tokio runtime; no brain dependency (the brain's `env.rs` keeps rows, logs, replies) |
-| `crates/webhooks` (`agentsuite-webhooks`) | The webhook dispatcher the daemon starts: queues live events for matching hooks (the queue and the hooks are SQL in `brain/webhooks.rs`), POSTs what is due with an HMAC-SHA256 signature, retries on the schedule |
-| `crates/plugins` (`agentsuite-plugins`) | Builds AI-written tools into WebAssembly components (containers or local toolchains), checks them, holds them pending, loads approved ones with no restart, and runs each call in a `wasmtime` sandbox (256 MB, ~10 s CPU, inert WASI, only declared host imports). The brain's `plugins.rs` keeps `plugins_create`/`plugins_list` and the `PluginHost` trait; this crate is the host it registers |
-| `crates/cli` (`agentsuite-cli`, bin `agentsuite`) | The command line on `/v1` (and the owner's `/api/credentials`, `/api/approvals`) |
-| `sdks/typescript`, `sdks/python` | `@agentsuite/sdk` and `agentsuite`: a typed layer generated from `docs/openapi.json` (`scripts/gen-sdks.mjs`) under a thin hand-written client; `examples/` uses them |
-| `tests` (`agentsuite-tests`) | End-to-end (real daemon, rmcp clients over HTTP and through the shim), conformance, security, `docs/TOOLS.md` generator, perf bench |
-| `apps/desktop` (`agentsuite-desktop`, bin `AgentSuite`) | Tauri 2 + SvelteKit app; not a workspace member (own lockfile), uses `agentsuite-core` for paths. Its Rust side proxies `/api` with the token, bridges `/api/events`, runs the CLI hidden and connects Claude. `installer/AgentSuite.iss` packs it with the two binaries. Contract: `docs/DESKTOP.md` |
+| `crates/core` (`atoma-core`) | `ItemId`, kinds (`MemoryKind`, `EntityKind`, `LinkRel`, `Source`), `Error` with `fix`, timestamps, paths, untrusted delimiters |
+| `crates/store` (`atoma-store`) | Connections (one writer + reader pool), migrations, FTS5 triggers, `ensure_vectors`, `vec_chunks` (bulk read of vec0's chunk tables), `snapshot` |
+| `crates/brain` (`atoma-brain`) | All domain logic and SQL: sessions + briefing, search, remember, link, forget, get, timeline, workspaces and `files_*` (`files.rs`), the task board and leases (`tasks.rs`), embedder, in-RAM vector index, maintenance, audit, tool docs + request schemas, the human's lists and edits (`human.rs`), live events (`live.rs`), what the watcher and the mirror read and write (`notes.rs`: note data, `mirror_state`, inbox items, workspace files changed outside, the human's forget/restore from a note) |
+| `crates/perms` (`atoma-perms`) | Credentials (agent tokens, API keys: create, list, revoke, resolve to a `Principal`), scope names, per-credential `RateLimiter`, approvals (file with dedupe, expire, list, decide). SQL over the store; the brain wraps it (`access.rs`) for events and audit |
+| `crates/api` (`atoma-api`) | The public REST API `/v1`: one route table over `Brain::call`, sessions by header (implicit per credential), problem details whose fix is a REST request, SSE, the OpenAPI 3.1 document (utoipa) and the `/docs` page |
+| `crates/watcher` (`atoma-watcher`) | One thread: `notify` watches (one per root) on `workspaces/`, `notes/` and `[watcher] folders`, batched per folder, turned into inbox items and `file.changed` events; the Markdown mirror (`mirror.rs`) written from the brain's live events and read back; a strict frontmatter reader (`frontmatter.rs`) |
+| `crates/mcp` (`atoma-mcp-server`) | rmcp `ServerHandler`: tools/resources/prompts built from `atoma-brain` docs + schemas, per-connection `Ctx` bound to the request's principal |
+| `crates/daemon` (`atoma-daemon`, bin `atomad`) | Config, token, home lock, axum router, auth guard and the owner's credential/approval routes (`auth.rs`), startup and shutdown, viewer API (`api.rs`); `stop`, `export`/`import`/`restore` (`transfer.rs`), `sync` (`sync.rs`, git CLI) |
+| `crates/shim` (`atoma-shim`, bin `atoma-mcp`) | Raw stdio ⇄ `/mcp` JSON-RPC proxy (no MCP library); starts the daemon if nothing answers |
+| `crates/envs` (`atoma-envs`) | Environments and jobs: runtime detection (Docker/Podman over `bollard`, else `uv` or `python -m venv`), building envs (images, venvs), running a job with streamed output, time limits and the daemon's stop, the OS keychain (`keyring`), the 4 KB head/tail capture and the secret redactor. Its own small tokio runtime; no brain dependency (the brain's `env.rs` keeps rows, logs, replies) |
+| `crates/webhooks` (`atoma-webhooks`) | The webhook dispatcher the daemon starts: queues live events for matching hooks (the queue and the hooks are SQL in `brain/webhooks.rs`), POSTs what is due with an HMAC-SHA256 signature, retries on the schedule |
+| `crates/plugins` (`atoma-plugins`) | Builds AI-written tools into WebAssembly components (containers or local toolchains), checks them, holds them pending, loads approved ones with no restart, and runs each call in a `wasmtime` sandbox (256 MB, ~10 s CPU, inert WASI, only declared host imports). The brain's `plugins.rs` keeps `plugins_create`/`plugins_list` and the `PluginHost` trait; this crate is the host it registers |
+| `crates/cli` (`atoma-cli`, bin `atoma`) | The command line on `/v1` (and the owner's `/api/credentials`, `/api/approvals`) |
+| `crates/connectors` (`atoma-connectors`) | What the `connector` tool reaches on this computer: ICS calendars with RRULE expansion (`calendar.rs`), Chromium-family and Firefox bookmarks and history read from copies (`browser.rs`), the clipboard (`clipboard.rs`, `arboard`), one shell command with a time limit (`terminal.rs`), read-only git (`git.rs`). No agents, scopes or SQL: the brain's `connector.rs` checks scopes, files the terminal's approvals and wraps what comes back |
+| `sdks/typescript`, `sdks/python` | `@atoma/sdk` and `atoma`: a typed layer generated from `docs/openapi.json` (`scripts/gen-sdks.mjs`) under a thin hand-written client; `examples/` uses them |
+| `tests` (`atoma-tests`) | End-to-end (real daemon, rmcp clients over HTTP and through the shim), conformance, security, `docs/TOOLS.md` generator, perf bench |
+| `apps/desktop` (`atoma-desktop`, bin `Atoma`) | Tauri 2 + SvelteKit app; not a workspace member (own lockfile), uses `atoma-core` for paths. Its Rust side proxies `/api` with the token, bridges `/api/events`, runs the CLI hidden and connects Claude. `installer/Atoma.iss` packs it with the two binaries. Contract: `docs/DESKTOP.md` |
 
 
 ## On disk
 
-`AGENTSUITE_HOME` if set, else `%APPDATA%\AgentSuite` (Windows) or `~/.agentsuite`
-(`agentsuite_core::paths`).
+`ATOMA_HOME` if set, else `%APPDATA%\Atoma` (Windows) or `~/.atoma`
+(`atoma_core::paths`).
 
 | Path | What |
 | --- | --- |
@@ -70,14 +76,15 @@ render the `Reply`. Humans may still open `brain.db` with SQLite tools while the
 | `snapshots/brain-YYYY-MM-DD.db` | Daily `VACUUM INTO` copies, kept `snapshot_keep_days` (30) |
 | `snapshots/brain-YYYY-MM-DD-manual-HHMMSS.db` | Taken from the app (`POST /api/snapshot`), pruned like the daily ones |
 | `snapshots/pre-import-<UTC time>.db` | The brain an import replaced; pruned like the daily ones (by the date in its name) |
-| `sync/` | Clone of the data repo used by `agentsuited sync` (only exports; safe to delete) |
+| `sync/` | Clone of the data repo used by `atomad sync` (only exports; safe to delete) |
 | `sync-state.json` | `{repo, content_hash, last_event, files_hash, synced_at}` of the last successful sync (`last_event`: the brain's highest `events.id` then; `files_hash`: the workspace listing's hash then); outside `brain.db`, so a sync that pushes never writes the database of a running daemon. `import` and `restore` delete it |
 | `models/` | Embedding model cache (downloaded once from Hugging Face on first use) |
 | `workspaces/<project-slug>/` | Project workspaces for `files_*`, created on the first write |
-| `notes/` | The Markdown mirror (an Obsidian vault): `<Entity name>.md`, `memories/<title> (m42).md`, `.trash/` for forgotten items, `.agentsuite-mirror.json` (which brain the notes show). Deleting it gets it written again |
-| `logs/agentsuited.log` | Daemon output when the shim started it |
-| `envs/<name>/` | Venvs of `env_create` when no Docker or Podman answers (containers are images in the engine: `agentsuite/<name>:<home id>`) |
-| `workspaces/<project>/.agentsuite/logs/j5.log` | Full log of job `j5` (`files_read`-able; hidden from listings and the watcher) |
+| `notes/` | The Markdown mirror (an Obsidian vault): `<Entity name>.md`, `memories/<title> (m42).md`, `.trash/` for forgotten items, `.atoma-mirror.json` (which brain the notes show). Deleting it gets it written again |
+| `logs/atomad.log` | Daemon output when the shim started it |
+| `envs/<name>/` | Venvs of `env_create` when no Docker or Podman answers (containers are images in the engine: `atoma/<name>:<home id>`) |
+| `workspaces/<project>/.atoma/logs/j5.log` | Full log of job `j5` (`files_read`-able; hidden from listings and the watcher) |
+| `tls/cert.pem`, `tls/key.pem`, `tls/names.txt` | Remote mode's self-signed certificate, its key (0600 on Unix) and the names it was made for; made again when `[remote] hostnames` (or this computer's names) change. Not used when `[remote] cert`/`key` name the human's own files |
 
 ## Data model
 
@@ -87,7 +94,7 @@ See `crates/store/src/schema.sql` and the migrations after it (`migration2.sql`:
 
 - Ids are rowids shown with a prefix: `m42` memory, `e7` entity, `l3` link, `t9` timeline event,
   `s5` session, `k12` task, `a7` approval, `i30` inbox item, `j5` job (Phase 4). Agents are slugs (`claude-code`); `human` is reserved; daemon-written digests
-  use `agentsuite`.
+  use `atoma`.
 - Every memory/entity/link row has provenance (`created_by`, `session_id`, `created_at`,
   `updated_by`, `updated_at`, `version`) and soft-delete columns.
 - Before any update, the old memory/entity row is copied as JSON into `memory_versions`
@@ -98,7 +105,7 @@ See `crates/store/src/schema.sql` and the migrations after it (`migration2.sql`:
 - `memory_vec` / `entity_vec` are `vec0` tables keyed by rowid, created by
   `Store::ensure_vectors(model, dims)`; changing the model drops them and the brain re-embeds.
 
-## Brain service API (`agentsuite-brain`)
+## Brain service API (`atoma-brain`)
 
 ```rust
 #[derive(Clone, Serialize, Deserialize)] #[serde(default)]
@@ -118,7 +125,7 @@ impl Brain {
     pub fn open(home: &Path, cfg: Config) -> Result<Brain>;  // fast: store, migrations, audit file; never loads ONNX
     pub fn start_background(&self);                          // once: model load thread + maintenance thread (Weak refs)
     pub fn call(&self, ctx: &mut Ctx, tool: &str, args: Value) -> Result<Reply>; // "brain.search" == "brain_search"
-    pub fn briefing(&self, ctx: &Ctx) -> Result<String>;     // ≤ 6,000 chars; also agentsuite://briefing
+    pub fn briefing(&self, ctx: &Ctx) -> Result<String>;     // ≤ 6,000 chars; also atoma://briefing
     pub fn resource(&self, ctx: &Ctx, uri: &str) -> Result<String>;
     pub fn prompt(&self, ctx: &Ctx, name: &str, args: Map<String, Value>) -> Result<String>;
     pub fn end_session_auto(&self, session_id: i64, why: &str) -> Result<()>; // idempotent
@@ -202,8 +209,8 @@ map 1:1 (`brain.search` → `brain_search`) and are accepted by `Brain::call`. F
 | `env_list` | none | `{runtime,sandboxed,envs:[{name,state,runtime,…,last_used?,running?}]}` |
 | `suite_help` | `tool?` | Markdown: overview (title per tool), or one tool's full docs and examples |
 
-Resources: `agentsuite://briefing`, `agentsuite://profile`, templates `agentsuite://project/{id}`
-and `agentsuite://entity/{id}` (id or percent-encoded name), all `text/markdown`. Prompts:
+Resources: `atoma://briefing`, `atoma://profile`, templates `atoma://project/{id}`
+and `atoma://entity/{id}` (id or percent-encoded name), all `text/markdown`. Prompts:
 `resume-project(project)`, `daily-review`, `handoff`.
 
 Responses are compact JSON (no pretty-printing) except briefing/help (Markdown). Typical
@@ -218,7 +225,7 @@ limited or conflict, `-32603` internal) whose message carries the same `fix:` li
 
 Protocol versions: 2024-11-05 through 2025-11-25 (`LATEST_WITH_INITIALIZE`). The stateless
 2026-07-28 mode has no per-connection state to hang a brain session on, so it is not offered
-(a client that wants sessions per request has `/v1` and its `AgentSuite-Session` header).
+(a client that wants sessions per request has `/v1` and its `Atoma-Session` header).
 
 When an MCP session ends (client DELETE, idle expiry after `session_idle_minutes`, transport
 EOF), the handler's `Drop` calls `end_session_auto(id, "client disconnected")`.
@@ -253,7 +260,7 @@ EOF), the handler's `Drop` calls `end_session_auto(id, "client disconnected")`.
 The vector index: vec0's own KNN is a scalar brute-force scan (108 ms at 100k). The brain keeps
 one int8 code plus a scale per vector in RAM (~40 MB per 100k × 384 dims) and scans it in
 ~5 ms. vec0 stays the durable store. The index is built from vec0's shadow tables
-(`agentsuite_store::vec_chunks`, sqlite-vec 0.1 layout; row-by-row fallback), kept current by
+(`atoma_store::vec_chunks`, sqlite-vec 0.1 layout; row-by-row fallback), kept current by
 the brain's own writes, rebuilt when vec0
 holds rowids the brain did not write (bulk loads), and dropped with the model on idle unload.
 The first search after a build costs ~0.4–0.6 s at 100k. Dedupe and contradiction checks use
@@ -317,7 +324,7 @@ claimed by codex)`) · Inbox (inbox items newer than the agent's `inbox_seen`, n
 untrusted block; the briefing then advances `inbox_seen`) · How to use (5 lines). Each section
 has a budget and ends with `(+N more: <call>)` when cut. Times in the briefing, entity pages
 and prompts are this computer's local time with the UTC offset (`10-23 13:00 +03`,
-`agentsuite_core::local_short`); JSON keeps RFC 3339 UTC. The `resume-project` prompt shows every
+`atoma_core::local_short`); JSON keeps RFC 3339 UTC. The `resume-project` prompt shows every
 open task of its project.
 
 `session_end` saves `learned` (default kind `fact`) and `decided` (kind `decision`) through the
@@ -332,7 +339,7 @@ anything, a `digest` memory (the session's agent and id as provenance, plus a `d
 event) built from its timeline events. The human can end one from the app (`end_kind =
 'human'`, same digest). A `Ctx` re-checks its session on the throttled `last_seen_at` touch (at
 most every 30 s), and at once after any close (a counter every close bumps), so the agent's
-next call after a human end is refused with "the human ended session sN in the AgentSuite
+next call after a human end is refused with "the human ended session sN in the Atoma
 app".
 
 Nudge: once per session, after 10 tool calls with no writes, a reply gains a one-line reminder to
@@ -341,7 +348,7 @@ Nudge: once per session, after 10 tool calls with no writes, a reply gains a one
 ## Workspaces and files (Phase 2)
 
 `files.rs`. A call's workspace is `project` (an entity id, or any name: it need not be an entity)
-or else the session's project, slugged (`agentsuite_core::slug`): folder
+or else the session's project, slugged (`atoma_core::slug`): folder
 `<home>/workspaces/<slug>/`, scope `files:<slug>` for reads and writes alike.
 
 - Paths: `\` and `/` both separate; empty and `.` parts drop out. Refused: control characters,
@@ -355,7 +362,7 @@ or else the session's project, slugged (`agentsuite_core::slug`): folder
   (`create` fails if it exists; `overwrite` of an existing file needs `if_match` = its sha256;
   a stale or dangling `if_match` is a Conflict whose fix is the `files_read` call), store the old
   content in `file_versions` (version = previous max + 1; the newest 10 kept), then write
-  `.<name>.agentsuite-tmp` and rename it over the file, index it, record `file.written` (summary
+  `.<name>.atoma-tmp` and rename it over the file, index it, record `file.written` (summary
   `wrote <slug>/<path> (<size>, v<n>)`, data `{project,path,etag,size,version}`). Limits: 1 MB
   per call, 10 MB per file.
 - Index: `files_index` row per file (size, mtime, sha256, is_text = UTF-8 without NUL); text up to
@@ -410,11 +417,11 @@ below, so the mirror's writes and the human's edits to the same notes never race
 deleted folder's watch is dropped; on a shared one notify's own late unwatch-by-path would kill
 the watch of a folder made again under that path), checked every 5 s (a missing `[watcher]`
 folder is watched once it exists). Hidden folders (`.git`, `.obsidian`, `.trash`), temp files
-(`.agentsuite-tmp`, `.crdownload`, `.part`, `~$…`) and workspace `node_modules` are ignored. A
+(`.atoma-tmp`, `.crdownload`, `.part`, `~$…`) and workspace `node_modules` are ignored. A
 root's changed paths are batched until it has been quiet for 5 s (at most 60 s), then:
 
 - **Workspaces** → `Brain::workspace_changed(slug, paths)`: folders are walked, vanished paths drop
-  everything indexed below them; a file whose size and mtime match `files_index` is AgentSuite's
+  everything indexed below them; a file whose size and mtime match `files_index` is Atoma's
   own write and is not even read; otherwise its sha256 decides. Changed text is re-indexed
   (`files_index`/`files_fts`), and one `file.changed` event (agent `human`, entity = the project
   whose name slugs to it, data `{project, files: [{path, change}] (≤ 50), total}`) plus one
@@ -486,16 +493,16 @@ written again. Anything that cannot be applied (bad frontmatter, unknown id, a b
 changes nothing and becomes a `note_invalid` inbox item with the reason; applied changes become
 one `note_edited` item per batch.
 
-**Start and rebuild.** `notes/.agentsuite-mirror.json` holds the latest event id and time the
+**Start and rebuild.** `notes/.atoma-mirror.json` holds the latest event id and time the
 notes were written at. At start, when `notes/` is missing, `mirror_state` is empty or the marker
 names another brain (an `import`, `restore` or `sync` replaced it), every note is written from the
 brain and nothing is read back; otherwise notes changed while nothing watched are read back
-first, then what changed in the brain is written. `agentsuited mirror --rebuild` (through the
+first, then what changed in the brain is written. `atomad mirror --rebuild` (through the
 running daemon's `POST /api/mirror/rebuild`, or on its own under the home lock) writes every note
 from the brain and moves notes that carry an id but are not their item's current note to
 `.trash/`: `{notes, written, moved_away, removed, ms}`. Stopping the daemon ends a pass under
 way at its next 500 notes, before the marker is written, so a big brain's first start (minutes
-for 50k-100k notes) never holds up `agentsuited stop`; the next start writes every note again.
+for 50k-100k notes) never holds up `atomad stop`; the next start writes every note again.
 
 **Memory.** Besides `mirror_state`, the mirror keeps what it wrote in RAM for the daemon's life:
 lowercased path → item and raw sha256, item → path (about 280 bytes a note, 28 MB at 100k). A
@@ -516,7 +523,7 @@ pages, prompts and digests leave both out. Summaries quote titles up to 60 chars
 
 Daily digests: for each past day with events (other than `tool.called`, `note` and
 `digest.created`, or a running daemon would digest its own digests every day) and no digest yet (looking back 7
-days), the maintenance job writes a `digest` memory (created by `agentsuite`; tags `digest`,
+days), the maintenance job writes a `digest` memory (created by `atoma`; tags `digest`,
 `YYYY-MM-DD`; importance 2) summarizing sessions, their summaries, memories created and
 decisions.
 
@@ -532,27 +539,27 @@ entities, links touching them, their vectors and `memory_versions`; `memories.en
 
 ## Daemon
 
-- `agentsuited [--bind ADDR] [--home DIR]` serves; `agentsuited stop | export DIR | import DIR
+- `atomad [--bind ADDR] [--home DIR]` serves; `atomad stop | export DIR | import DIR
   [--yes] | sync [--repo URL] [--prefer local|remote] | restore SNAPSHOT [--yes] | mirror --rebuild` (each with `--home`) are one-shot
-  commands; no argument-parser crate. Exit 0 after serving, when another agentsuited already
+  commands; no argument-parser crate. Exit 0 after serving, when another atomad already
   serves this home or holds the address, or for help/version; 1 on a failure
-  (`agentsuited: <what>\nfix: <how>` on stderr); 2 on bad arguments. Fix lines that name an
-  `agentsuited` command add `--home "<home>"` when the home is not the default one.
+  (`atomad: <what>\nfix: <how>` on stderr); 2 on bad arguments. Fix lines that name an
+  `atomad` command add `--home "<home>"` when the home is not the default one.
 - Startup order: **home lock** (`daemon.lock`; if held and `daemon.addr` exists: print
-  `agentsuited is already running for this home (<addr>)` and exit 0; held without
+  `atomad is already running for this home (<addr>)` and exit 0; held without
   `daemon.addr`, i.e. by an import or sync or a daemon still opening the brain: retry every
   100 ms for up to 60 s, then exit 1 with a fix) → `config.toml` (template on first start;
   unknown keys warned, invalid TOML is an error with line and column) → `daemon.token` → **bind** →
-  `Brain::open` → the webhook dispatcher (`agentsuite_webhooks::start`, subscribed before
+  `Brain::open` → the webhook dispatcher (`atoma_webhooks::start`, subscribed before
   anything below writes) → `Plugins::start` (loads the active plugins) → `close_orphan_sessions`
   → write `daemon.addr` → `start_background` → the watcher (`[watcher] folders`; its first pass
   runs on its own thread) → serve.
-  The lock means a second agentsuited never touches the running one's brain (it would close
+  The lock means a second atomad never touches the running one's brain (it would close
   live sessions as "orphans"). The OS releases it when the process exits, after every
   background thread is gone. A daemon of another home on the same port is caught at bind: it
-  probes `/health` (1 s) and exits 0 if the holder answers `"service":"agentsuited"`. Logs
+  probes `/health` (1 s) and exits 0 if the holder answers `"service":"atomad"`. Logs
   `startup: ready in X ms` (measured from the top of `main`).
-- `/health` (no auth): `Brain::status()` plus `"service":"agentsuited"`, `addr`, `pid`. Never
+- `/health` (no auth): `Brain::status()` plus `"service":"atomad"`, `addr`, `pid`. Never
   brain content.
 - `/api/*`: the viewer API (section above), behind the same guard as `/mcp`.
 - `/mcp`: rmcp `StreamableHttpService`, stateful, `LocalSessionManager` with keep-alive =
@@ -568,7 +575,7 @@ entities, links touching them, their vectors and `memory_versions`; `memories.en
 - `stop`: if the home lock is free, "not running" (exit 0). Else `POST /shutdown` to
   `daemon.addr` with the token (raw HTTP/1.1 over tokio, no client crate), then poll the lock
   for up to 10 s.
-- Logs go to stderr, filtered by `AGENTSUITE_LOG`, then `RUST_LOG`, else `info,rmcp=warn`.
+- Logs go to stderr, filtered by `ATOMA_LOG`, then `RUST_LOG`, else `info,rmcp=warn`.
 
 ## Auth: principals, credentials, scopes, approvals
 
@@ -589,10 +596,10 @@ The guard (`crates/daemon/src/auth.rs`) runs on every route but `/health` and ch
    every `Brain::call`; `/v1` does the same.
 
 Refusals speak the route's format: `{"error","fix"}` on `/api`, RFC 9457 problem details
-(`urn:agentsuite:problem:unauthorized|forbidden|rate_limited`) on `/v1`, `<error>\nfix: <fix>`
+(`urn:atoma:problem:unauthorized|forbidden|rate_limited`) on `/v1`, `<error>\nfix: <fix>`
 text elsewhere.
 
-Credentials (`agentsuite-perms`): the secret is the kind marker plus 64 hex chars (32 random
+Credentials (`atoma-perms`): the secret is the kind marker plus 64 hex chars (32 random
 bytes), shown once at creation; the table keeps its sha256 and `prefix` (marker plus the next 8
 chars, for display). `last_used_at` is written at most once a minute. An agent token is bound to
 one agent (registered with the default scopes if new) and has that agent's scopes. An API key
@@ -660,14 +667,14 @@ answering JSON on `/api` (401 carries `WWW-Authenticate: Bearer`).
   approval previews, entity revert, the inbox (dismissed items leave briefings too), and
   `values` beside the raw config text.
 - `POST /api/sync` runs `sync` with `push_only`: an import (the repo's brain is newer) is a 409
-  with fix `stop the daemon, then agentsuited sync`; one sync at a time. `PUT /api/config`
+  with fix `stop the daemon, then atomad sync`; one sync at a time. `PUT /api/config`
   validates TOML (line and column), types and the embedding model before writing (atomically);
-  changes apply on restart. `GET /api/log` reads the last 1 MB of `logs/agentsuited.log`.
+  changes apply on restart. `GET /api/log` reads the last 1 MB of `logs/atomad.log`.
 
 ## Public REST API (`/v1`, `crates/api`)
 
-`agentsuite_api::routes(brain, stopping)` is merged into the daemon's router before the auth
-guard (whose refusals on `/v1` are already problem details); `agentsuite_api::public()` adds
+`atoma_api::routes(brain, stopping)` is merged into the daemon's router before the auth
+guard (whose refusals on `/v1` are already problem details); `atoma_api::public()` adds
 `GET /v1/openapi.json` and `GET /docs` after it: no brain content, so no token. One route table,
 `OPS` in `lib.rs`, drives the router, the OpenAPI document and the translation of fix lines. A
 route names a tool and where its arguments come from: path parameters (named as the tool's
@@ -695,7 +702,7 @@ brain's, as over MCP.
 
 - Replies: the tool's JSON as is; `201` for a POST that created (`action: created`, a new task,
   a session) and a PUT that could only create (no `If-Match`, no append), `ETag: "<sha256>"`
-  when the reply has an `etag`, `AgentSuite-Session` naming the session used. A single-id forget
+  when the reply has an `etag`, `Atoma-Session` naming the session used. A single-id forget
   or restore that did nothing is a 404 (no such id) or 409 (restoring a live memory) problem.
   `PATCH /v1/memories/{id}` without `text` sends none: `brain_remember` with an `id` keeps the
   stored text (read in the same write) and its trust. `If-Match: *` is refused (400).
@@ -703,7 +710,7 @@ brain's, as over MCP.
   in memory, owned by the principal that opened it (a credential, or the owner). `POST
   /v1/sessions` runs `session_start` in a new `Ctx` (client: the `User-Agent`; `agent_name`
   defaults to a credential's own agent) and answers `{session, briefing}`. A request names its
-  session with `AgentSuite-Session: s12`; another principal's, an ended one or one from before
+  session with `Atoma-Session: s12`; another principal's, an ended one or one from before
   a restart is a 404 whose fix opens a new one. Without the header an agent token or API key
   uses its implicit session, opened on first use (`model` `unknown`, purpose `implicit /v1
   session`) without a briefing (`Ctx::skip_briefing`, so the agent's inbox stays unseen); the
@@ -715,7 +722,7 @@ brain's, as over MCP.
   whole file per call (`Ctx::allow_large_writes`, 10 MB; MCP stays at 1 MB), and the files route
   takes a 10 MB body (2 MB elsewhere); a body over it is a 413 naming the limit, with
   `Connection: close`, since its unread rest leaves the connection unusable.
-- Errors: RFC 9457 `application/problem+json` `{type: "urn:agentsuite:problem:<code>", title,
+- Errors: RFC 9457 `application/problem+json` `{type: "urn:atoma:problem:<code>", title,
   status, detail, fix}`, with `/api`'s statuses (invalid_input and no_session 400, not_found
   404, forbidden 403, rate_limited 429, conflict 409, internal 500). `fix.rs` rewrites every MCP
   call in the brain's fix line as the REST request that does the same: the first route in `OPS`
@@ -772,14 +779,14 @@ brain's, as over MCP.
   the name is a Conflict; `network` needs an approved `env_network` request for this exact spec
   (or the agent's `env:network`), `secrets` an `env_secrets` one; then a `create` job: containers
   pull the base image (`python:<v>-slim`) and, with packages, pip-install them in a networked
-  setup container without mounts, committed as `agentsuite/<name>:<home id>`; venvs are made in
+  setup container without mounts, committed as `atoma/<name>:<home id>`; venvs are made in
   `<home>/envs/<name>/` (uv, or `python -m venv` + pip). 30 min cap. Ready records `env.created`.
 - `env_exec`: scopes `env:exec` and `files:<project>`; `cwd` under the workspace (must exist),
   `timeout_secs` ≤ `[envs] timeout_secs`, secrets read from the keychain (missing: Forbidden,
-  before anything runs). An `exec` job row, the log file `.agentsuite/logs/j5.log` (header `$ cmd`,
+  before anything runs). An `exec` job row, the log file `.atoma/logs/j5.log` (header `$ cmd`,
   footer `[state: exit N]`), then the runner: a container per job (`network_mode none` unless
   approved, `/work` bind mount only, nano_cpus, memory = swap, pids 512, cap_drop ALL,
-  no-new-privileges, non-root user, labels `agentsuite.home|env|job`, removed after), or a child
+  no-new-privileges, non-root user, labels `atoma.home|env|job`, removed after), or a child
   process with the venv on PATH and a cleared environment (`CREATE_NO_WINDOW`; its own process
   group on Unix). A thread per job drains the output: redactor → log (≤ 64 MB) → capture (first
   1 KB, last 3 KB) → live `job.output` events (coalesced, ≤ 16 KB); at the end the row, then
@@ -810,7 +817,7 @@ brain's, as over MCP.
   `url`, `events` JSON, `project_id`, `secret`) and `webhook_deliveries` (one row per event per
   hook: the exact body, `state` pending|delivered|failed, `attempts`, `next_at`, last status
   and error).
-- `agentsuite_webhooks::start(brain, Options::new(addr), stopping)` in the daemon: a listener
+- `atoma_webhooks::start(brain, Options::new(addr), stopping)` in the daemon: a listener
   task turns each live `event` into rows for the hooks that asked for its type (or `*`) and
   project and whose agent may still receive (brain:read, and a live credential when any acts as
   it); a sender task claims what is due (each claimed row is leased for 60 s, so it is sent once)
@@ -819,9 +826,9 @@ brain's, as over MCP.
   new rows and finished tries). `Options` takes the
   delays, so tests retry in milliseconds.
 - Each POST: the body is the `GET /v1/events` object plus `hook`; headers
-  `X-AgentSuite-Signature: sha256=<hex HMAC-SHA256(secret, body)>` (RFC 2104 over `sha2`),
-  `X-AgentSuite-Event`, `X-AgentSuite-Delivery: d17` (stable across retries),
-  `X-AgentSuite-Hook`. 2xx is delivered; anything else (redirects are not followed) waits 1, 3,
+  `X-Atoma-Signature: sha256=<hex HMAC-SHA256(secret, body)>` (RFC 2104 over `sha2`),
+  `X-Atoma-Event`, `X-Atoma-Delivery: d17` (stable across retries),
+  `X-Atoma-Hook`. 2xx is delivered; anything else (redirects are not followed) waits 1, 3,
   9, 27, 81, 243 min, then 6 h; the 8th failure is final. Before each try the URL's host is
   resolved and refused (failed, untried) when it is the daemon itself. Response bodies are never
   read into history, so a key learns only a status code from the URLs it names.
@@ -836,7 +843,7 @@ brain's, as over MCP.
 `Brain::set_plugin_host`). Contract: `docs/PHASE4.md`, `docs/PLUGINS.md`; reasons: DECISIONS.md
 "Phase 4: plugins".
 
-- Interface: `wit/agentsuite-plugin.wit` (`package agentsuite:plugin@0.1.0`, world `plugin`).
+- Interface: `wit/atoma-plugin.wit` (`package atoma:plugin@0.1.0`, world `plugin`).
   Exports `describe() -> tool-spec` and `call(input) -> result<string, string>`; imports one
   interface per capability (`brain-search`, `brain-remember`, `files-read`, `files-write`,
   `http-fetch`, `log`). The build is handed a copy of the world with the `import` lines of
@@ -865,7 +872,7 @@ brain's, as over MCP.
   `plugins_list({name, wait_secs})` (a `Condvar` the build notifies); a different source while a
   version builds is a Conflict. A version reaching `pending` disables older pending ones
   ("superseded by vN") and withdraws their approvals (`Brain::withdraw_plugin_approval`:
-  `expired` with that note, `approval.decided` by `agentsuite`), so the human's queue drops
+  `expired` with that note, `approval.decided` by `atoma`), so the human's queue drops
   them. Approving (through `/api/approvals`, which calls the
   host's `decided`) loads the version and records `plugin.loaded`; the MCP handler watches that
   event and sends `notifications/tools/list_changed` to its client (`crates/mcp`). A denial or a
@@ -887,17 +894,17 @@ brain's, as over MCP.
 ## SDKs and CLI (Phase 4)
 
 - `scripts/gen-sdks.mjs` reads `docs/openapi.json` and writes `sdks/typescript/src/generated.ts`
-  and `sdks/python/agentsuite/_generated.py`: one method per operationId (path parameters, query,
+  and `sdks/python/atoma/_generated.py`: one method per operationId (path parameters, query,
   JSON or raw body, `If-Match`), request types from the route's schemas, reply types inferred
   from its documented example (every field optional, open to more). `--check` fails on stale
   files (CI). Routes the env and plugin work adds appear on the next run.
 - The hand-written clients wrap a transport (`fetch` + WebCrypto in TypeScript, `httpx` sync and
-  async in Python), problem details as `AgentSuiteError {status, code, detail, fix}`, an
+  async in Python), problem details as `AtomaError {status, code, detail, fix}`, an
   `agent` option that opens a session lazily for `daemon.token`, the common calls
   (`remember`, `search`, `get`, `tasks.*`, `files.*`, `webhooks.*`), SSE `events()` and
   `verifySignature` / `verify_signature`.
-- `agentsuite` (CLI): token from `--token`, `AGENTSUITE_TOKEN`, else `<home>/daemon.token`;
-  daemon from `--url`, `AGENTSUITE_URL`, else `<home>/daemon.addr`. With the owner's token it
+- `atoma` (CLI): token from `--token`, `ATOMA_TOKEN`, else `<home>/daemon.token`;
+  daemon from `--url`, `ATOMA_URL`, else `<home>/daemon.addr`. With the owner's token it
   keeps one `/v1` session per agent name (`--agent`, default `cli`) in `<home>/cli-session` and
   opens a new one when the daemon forgot it. Lines by default, the reply's JSON with `--json`
   (events: one object per line). `env` and `plugins` go through `POST /v1/call/<tool>`; `keys`
@@ -909,7 +916,72 @@ brain's, as over MCP.
 - The SDKs reopen a session they opened themselves (agent + `daemon.token`) once when the daemon
   answers `no_session` or "is not open on /v1", and never replace one the caller passed; text
   replies (`suite_help`, `plugin_<name>`: `text/markdown`, documented on `POST /v1/call/{tool}`)
-  come back as strings; a daemon that cannot be reached is `AgentSuiteError` code `unreachable`.
+  come back as strings; a daemon that cannot be reached is `AtomaError` code `unreachable`.
+
+## Connectors (Phase 5)
+
+- One tool, `connector({name, action, …})`, parsed like every tool; `connector::check` rejects an
+  unknown connector or action at parse time, before any scope gate, so a typo never files a
+  request. Without `name` it lists the connectors with `granted` (from the session's scopes) and
+  `ready` (calendars or repos set up, a browser profile found).
+- Scopes: `docs::scope` maps `connector:<name>` for every connector but the terminal, through
+  the usual gate (`require_scope`, named `connector <name> <action>` in the approval's reason).
+  The terminal checks `connector:terminal` itself: without it the command's `terminal` approval
+  carries `details.grants = "connector:terminal"`, and `approvals::decide` grants it on approve.
+- Terminal: an approval matches by agent, subject (the command), `details.command` and
+  `details.cwd`, approved in the last 24 h and `used_at IS NULL`; it is claimed (`used_at` set)
+  in the same write that finds it, then the command runs (`terminal::run`: PowerShell
+  `-NoProfile -NonInteractive -Command` or `sh -c`, no stdin, no window, its own process group
+  on Unix, killed with its children at the timeout; output through `atoma_envs::Capture`).
+- Calendar feeds are fetched with reqwest (15 s, 10 MB) and reused for 5 minutes in memory;
+  files are read each call. Occurrences are computed per call for `[since, until)` (at most 366
+  days, 400 occurrences per event). TZIDs chrono-tz does not know read as local time.
+- Browser databases are copied (with `-wal`/`-journal`) into a temp folder deleted after the
+  call and opened there; the browser's own files are never opened. History words filter in SQL
+  (`LIKE` with escaped wildcards), newest first, `limit` per profile then merged.
+- Git runs the `git` CLI with `-c core.fsmonitor=false -c core.pager=cat -c diff.external=`,
+  `--no-pager`, `--no-ext-diff --no-textconv`, `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`;
+  revisions and paths that start with `-` are refused, paths go after `--`. Repos are only those
+  in `[connectors] git_repos` (by folder name or path). Patches page by `offset` (6,000 chars).
+- Replies: plain meta fields (`count`, `more`, `since`, `repo`, `exit_code`, `next_offset`, …)
+  and one `data` string wrapped as untrusted, one line per item (`connector::row`).
+
+## Remote mode (Phase 5)
+
+- `[remote] enabled` starts a second listener at `[remote] bind` before the brain opens; a bad
+  certificate or a busy port is logged and shown in `/api/status` `remote.error`, and the
+  loopback listener starts anyway.
+- TLS: rustls with the ring provider, HTTP/1.1, the human's PEM pair or the self-signed one in
+  `tls/` (rcgen, made again when its names change). Handshakes run in their own tasks with a
+  10 s limit (`remote::TlsListener`, an `axum::serve::Listener` fed by a channel), so a slow
+  client holds up no other.
+- Routes (`remote_router`): `/mcp` (its own rmcp service with `allowed_hosts` = the names), the
+  `/v1` routes, a `/health` with service and version only, `/v1/openapi.json` and `/docs`. No
+  `/api`, no `/shutdown`. Its `Guard` (`Guard::remote`) accepts Host = a name with or without the
+  port, refuses every Origin and refuses `daemon.token`; it shares the loopback guard's
+  per-credential rate limiter.
+
+## Installers and autostart (Phase 5)
+
+- Windows: `scripts/build-installer.ps1` and `installer/Atoma.iss` (Inno Setup), as before.
+- macOS and Linux: `scripts/build-installer.sh` release-builds the three binaries, copies them to
+  `apps/desktop/src-tauri/binaries/` (`atomad-<triple>`, `atoma-mcp-<triple>`, `cli/atoma`) and
+  runs `tauri build` with the overlay `tauri.bundle.conf.json` (`externalBin`: daemon and shim
+  next to the app binary, where `daemon::find_bin` looks; `resources`: the CLI under `cli/`, as
+  `atoma` and `Atoma` would collide on a case-insensitive disk). Bundles: `.dmg` (macOS),
+  `.deb` and `.AppImage` (Linux).
+- `.github/workflows/installers.yml` builds all three OSes for every push to `main`, every pull
+  request (a newer push cancels the older run) and every `v*` tag, installs each the way a user
+  would (silent Inno Setup per user, the `.dmg` mounted, the `.deb` with apt, the AppImage
+  unpacked) and runs `scripts/smoke-installed.mjs` on the installed binaries: the daemon in a
+  temp home on port 7979 with the `hash` embedder answers `/health`, the CLI remembers and finds
+  a memory through it, the shim answers `--version`, the daemon stops. The Windows and Debian
+  uninstalls must remove the daemon. Branch and PR builds are artifacts with the short commit
+  in each file name; a tag uploads them to its release.
+- Autostart (`autostart.rs` in the app): the HKCU Run value on Windows; on macOS
+  `~/Library/LaunchAgents/com.inspectsoftware.atoma.plist` (`RunAtLoad`); on Linux
+  `$XDG_CONFIG_HOME/autostart/atoma.desktop`; each runs `"<app>" --start-daemon` (an AppImage
+  runs `$APPIMAGE`, not its mount). `ATOMA_AUTOSTART_DIR` redirects the file in tests.
 
 ## Export, import, sync, restore (device migration)
 
@@ -926,7 +998,7 @@ brain's, as over MCP.
   yet (an older schema) is left out. Each file is hashed as it is written, so memory stays
   flat at any size.
 - `workspaces/<project>/<path>`: the workspace files, byte for byte, as
-  `agentsuite_brain::workspace_files` finds them (the walk `files_search` uses, uncapped: links
+  `atoma_brain::workspace_files` finds them (the walk `files_search` uses, uncapped: links
   never followed, hidden folders, `node_modules` and temp files skipped, folders that are no
   project slug ignored). Files over 10 MB, or with a path no workspace may hold, stay behind and
   are named in the manifest's `skipped`. `workspaces.jsonl` lists the copied files,
@@ -944,7 +1016,7 @@ brain's, as over MCP.
 
 `import DIR [--yes]` reads `DIR/brain/manifest.json` first (a mistyped folder is named before
 the daemon has to stop), then needs the home lock (daemon stopped). It checks the manifest
-(format 1 or 2, `schema_version` ≤ this build's `agentsuite_store::SCHEMA_VERSION`,
+(format 1 or 2, `schema_version` ≤ this build's `atoma_store::SCHEMA_VERSION`,
 `content_hash`) and that every listed workspace file is a plain file of its listed size and
 sha256, refuses a brain with memories or entities unless `--yes`, snapshots `brain.db` to
 `snapshots/pre-import-<time>.db`, and builds `brain.db.import` beside it:
@@ -962,7 +1034,7 @@ vec0's chunk tables (`vec_chunks`; an unknown layout is logged and everything is
 Then it deletes the old `-wal`/`-shm`, renames the new file over `brain.db` and deletes
 `sync-state.json`: its `last_event` no longer describes this brain, so the next sync that finds a
 brain on both sides asks (`--prefer`) instead of importing over later work. Last the workspaces
-(`agentsuite_brain::replace_workspaces`): every listed path is checked (`clean_path`, project
+(`atoma_brain::replace_workspaces`): every listed path is checked (`clean_path`, project
 slug, ≤ 10 MB) and its links resolved inside its workspace before anything changes; local files
 the listing lacks are removed and changed ones written through a temp file, each first kept as
 a file version by `human`; files that never travel stay; then `files_index`/`files_fts` are
@@ -1007,10 +1079,10 @@ importing an unchanged brain, instead of ~40 min of re-embedding).
      in the clone, delete and write `.gitattributes` (`* -text`: Git for Windows'
      `core.autocrlf` would rewrite line endings and break the hash; deleting first means a
      planted link is never written through), `add -A`, `commit -m "sync: <host> <exported_at>
-     (<n> memories)"` (as `AgentSuite <agentsuite@localhost>` when git has no identity),
+     (<n> memories)"` (as `Atoma <atoma@localhost>` when git has no identity),
      `push -u origin HEAD`. Pushing over a brain this device never had prints the commit that
      keeps the replaced brain and the commands to restore it.
-   - Import: needs the home lock ("agentsuited stop, then agentsuited sync"), then runs
+   - Import: needs the home lock ("atomad stop, then atomad sync"), then runs
      `import` from the clone.
 5. Write `sync-state.json` (after an import, `last_event` is the imported brain's and
    `files_hash` the repo's; the import itself deleted the old one). Git failures carry git's stderr plus a fix line.
@@ -1025,7 +1097,7 @@ the old `-wal`/`-shm`, renames it over `brain.db`, deletes `sync-state.json` (a 
 the events table, so the last sync's `last_event` would hide the writes after it) and rebuilds
 the workspace index from the files, which it does not touch. The snapshot itself stays.
 
-## Shim (`agentsuite-mcp`)
+## Shim (`atoma-mcp`)
 
 A raw JSON-RPC proxy on a current-thread tokio runtime, so MCP methods it does not know pass
 through untouched. Each stdin line is POSTed to `/mcp` in its own task with the bearer token,
@@ -1037,16 +1109,16 @@ for replies, DELETE the session (if it still has one), exit 0.
 
 - URL: `--url`, else `<home>/daemon.addr` while another process holds `daemon.lock` (a stale
   one is deleted under the lock), else config `[server] bind`, else `127.0.0.1:7878`. Token:
-  `--token`, else `AGENTSUITE_TOKEN`, else `daemon.token`. Without overrides both are re-read on
+  `--token`, else `ATOMA_TOKEN`, else `daemon.token`. Without overrides both are re-read on
   every request, so a daemon started by anyone is picked up. Without `--url` nothing is sent
   unless this home's daemon holds the lock: a program now listening at a killed daemon's
   address, or at the default one, never gets the token or a request.
 - Autostart: before the first request, and after a refused connection while it holds no MCP
   session (or for `initialize`), it checks `/health` (1 s; any HTTP answer counts as up, but
   without `--url` only from this home's daemon). If that fails it starts
-  `AGENTSUITE_DAEMON_BIN` (strict), else `agentsuited` next to its own exe, else on PATH,
+  `ATOMA_DAEMON_BIN` (strict), else `atomad` next to its own exe, else on PATH,
   detached (Windows: `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`; Unix: own
-  process group), output appended to `logs/agentsuited.log`, `--bind` passed when `--url` was
+  process group), output appended to `logs/atomad.log`, `--bind` passed when `--url` was
   given, then polls `/health` for ≤ 10 s. A daemon that exits is reported at once, even with
   0 (another home's daemon holds the address). On Windows it first clears the inherit flag on
   its own std handles, or the daemon would hold the client's stdout pipe open for its whole life.
@@ -1064,23 +1136,23 @@ for replies, DELETE the session (if it still has one), exit 0.
 
 ## Tests
 
-The `agentsuite-tests` package (`tests/`):
+The `atoma-tests` package (`tests/`):
 
 | File | Covers |
 | --- | --- |
 | `tests/e2e.rs` | Definition of done (client A over HTTP writes, client B through the shim is briefed and finds it), shim autostart, auto-ended session + digest on disconnect, 4 concurrent writers × 20 memories |
-| `tests/conformance.rs` | `tools/list` = the 22 tools (`webhooks` is REST-only; `plugin_<name>` tools come and go); schemas are draft-07 and compile (`jsonschema`), reject unknown args, accept their examples; descriptions ≤ 400 chars with an example; typical replies < 2 KB on a seeded brain; briefing ≤ 6,000 chars; resources and prompts |
+| `tests/conformance.rs` | `tools/list` = the 23 tools (`webhooks` is REST-only; `plugin_<name>` tools come and go); schemas are draft-07 and compile (`jsonschema`), reject unknown args, accept their examples; descriptions ≤ 400 chars with an example; typical replies < 2 KB on a seeded brain; briefing ≤ 6,000 chars; resources and prompts |
 | `tests/auth.rs` | Credentials on a real daemon: an agent token acts only as its agent and gets 403 on `/api` and `/shutdown`; revoked, expired, near-miss and unknown tokens get one identical 401; an API key's scopes hold over MCP and `/v1`, its scope request shows in `/api/approvals`, approve, retry succeeds; 429 with `Retry-After` past a key's rate limit; the secret is never listed |
 | `tests/security.rs` | 401/403 guards, untrusted wrapping and delimiter break-out, untrusted text kept out of the core/profile/entity pages, no agent pinning, pinned → proposal, forget budget, revoked scope, hostile query/filter strings, audit log redaction, `files_*` traversal and wrapped file text over MCP (the full path matrix is in `crates/brain/tests/files.rs`). Plugin sandboxing is Phase 4 |
 | `tests/rest.rs` | `/v1` on a real daemon: the curl-demo sequence over HTTP gives the same replies as over MCP (times masked) and its event stream sees the task events; an MCP agent and an API key's implicit session on one project (scope request, approve, retry; a stale etag and a claimed task are 409s naming the holder; every write by the right agent; the key's event stream sees the other's change; ending the implicit session releases its claim); problems (unknown route, no session, wrong id kind, the route's own example as fix, a foreign session header), a 3 MB `PUT`, docs and spec without a token; `scripts/curl-demo.sh` and `.ps1` run clean (skipped without bash and curl, or PowerShell) |
 | `tests/mirror.rs` | PHASE2's mirror and watcher checks on a real daemon (5 s batches): an agent's memory appears as a note, an edit in place is a `human` version, a file dropped into the workspace and a download in a `[watcher]` folder show in the next briefing's Inbox, a deleted note forgets its memory; `mirror --rebuild` through the running daemon and on its own; `mirror` without `--rebuild` is a usage error |
 | `tests/phase2.rs` | PHASE2's done checks, one real daemon per test: an agent over MCP through the shim and one over `/v1` with an API key on one project (scope request → `/api/approvals` → approve → retry for both; six rounds of both overwriting one file with the same etag at once: exactly one wins each, every replaced content is in `file_versions` named by who replaced it, and the timeline names each writer; tasks created and claimed by both, a claimed task is a Conflict naming the holder except for a blocker note, a stale `if_version`, a simultaneous claim gives one lease; rows, events and audit lines name the right agent; ending the `/v1` session releases its claim; the next briefing has the board and the approval); the curl demo with an API key (one session, no approval, its own agent throughout); a memory written over `/v1` round-trips through its note (edit in place → `human` version 2, delete → forgotten as `human`, restore → the note is back), and a dropped file reaches each agent's next briefing once while the agents' own writes do not; every reply < 2 KB, descriptions ≤ 400 chars |
 | `tests/tools_md.rs` | Renders `docs/TOOLS.md`; fails when stale (`UPDATE_TOOLS_MD=1` rewrites) |
-| `tests/envs.rs` | PHASE4's env done check on a real daemon (venvs): env:exec and files approvals through `/api/approvals`, a Python env built, a job's output and its full log read with `files_read`; `POST /v1/envs/{name}/exec` and `GET /v1/jobs/{id}` polling, `job.ended` on `/v1/events` without output; `/api/secrets` never shows a value and the audit names only the secret; `agentsuited stop` ends a running job at once. Skipped without Python or uv |
+| `tests/envs.rs` | PHASE4's env done check on a real daemon (venvs): env:exec and files approvals through `/api/approvals`, a Python env built, a job's output and its full log read with `files_read`; `POST /v1/envs/{name}/exec` and `GET /v1/jobs/{id}` polling, `job.ended` on `/v1/events` without output; `/api/secrets` never shows a value and the audit names only the secret; `atomad stop` ends a running job at once. Skipped without Python or uv |
 | `tests/phase4.rs` | PHASE4's done checks on one real daemon (venvs, `.tools` toolchains): a model speaking raw JSON-RPC lines through the shim gets env:exec and files approved over `/api`, runs Python (head + tail reply, full log via `files_read`), a network env waits on an `env_network` approval; it writes each example plugin with `plugins_create`, the human approves over `/api`, the same connection receives `notifications/tools/list_changed`, lists `plugin_<name>` and gets the example's expected answer; `plugins/examples/install.mjs` installs with the home's token; a webhook delivery to a listener that fails once is signed, retried by the daemon's own 1-minute schedule (same delivery id and body) and shows as delivered in `/v1/.../deliveries` and the app's `/api/...`. Each part skips, printing why, without Python or a toolchain |
 | `tests/sync.rs` | Two temp homes as two devices and a local bare repo: push; a fresh device imports and finds the memory, re-embedded; both-changed refusal; `--prefer remote` with snapshot; sync/import while the daemon runs; deterministic export (tasks included), `--yes`, round trip, tampered exports; `stop` releases the lock; one daemon per home. git runs with `core.autocrlf = true` and no identity; skipped without git |
 | `tests/model.rs` | Ignored (downloads the model): the real bge model reloads after an idle unload; different facts it scores as high as paraphrases (staging vs production, Alice vs Bob, 0.93) stay separate memories and the reply names the similar one |
-| `benches/perf.rs` | The performance targets below (`cargo bench -p agentsuite-tests`) |
+| `benches/perf.rs` | The performance targets below (`cargo bench -p atoma-tests`) |
 
 Each crate also tests itself (unit tests next to the code, plus):
 
@@ -1089,29 +1161,32 @@ Each crate also tests itself (unit tests next to the code, plus):
 | `crates/brain/tests/brain.rs` | Every tool through `Brain::call` with temp homes and the `hash` embedder: dedupe within a project only, similar memories kept and named, proposals and contradiction flags, untrusted wrapping, search filters, briefing sections and cap, maintenance (snapshots and their pruning, digests, purge), audit redaction, rate limits |
 | `crates/brain/tests/perf.rs` | Ignored: `brain_search` latency at 100k memories (release, by hand) |
 | `crates/mcp/tests/mcp.rs` | The MCP surface through an rmcp client over an in-process pipe; dropping the client auto-ends the session |
-| `crates/daemon/tests/daemon.rs` | `agentsuited` as a process: startup files, `/health`, the `/mcp` guards, a real MCP client, waiting while an import holds the lock, a second daemon on the same address, bad config |
+| `crates/daemon/tests/daemon.rs` | `atomad` as a process: startup files, `/health`, the `/mcp` guards, a real MCP client, waiting while an import holds the lock, a second daemon on the same address, bad config |
 | `crates/daemon/tests/api.rs` | `/api` on a real daemon: 401/403 on every route, each route's answer and a bad input, SSE `call`/`session`/`note`/human `event` after real MCP calls and `stop` with a stream open, sync from the API pushes and refuses an import (409), `restore` (needs `--yes`, refuses bad names and a running daemon, snapshots first) |
 | `crates/brain/tests/access.rs` | Binding (session_start under another name, a session another principal opened), the scope gate filing one approval, approve → retry, live and timeline approval events, a denial not asked again, forget beyond the budget → delete approval → the human's approval forgets the items, credential audit lines without secrets. `crates/perms` unit tests: secrets, hashing, last_used throttle, revoke, expiry, validation, rate limiter, approval dedupe/denial/expiry |
-| `crates/brain/tests/files.rs` | The `files:<project>` scope and project default; no-clobber writes (create, stale and missing etags, outside edits), versions (last 10, provenance), `file.written` events live; text pages and binary base64; adversarial paths (traversal, absolute, UNC, drive letters, streams, device names, trailing dots and spaces, control chars, long paths) create nothing; a `mklink /J` junction (symlink on Unix) out of the workspace refused for read, write and list and never followed by listings, the index or a watcher's report of a path through it; globs, paging; search over text, paths and files changed outside AgentSuite; a device transfer's file list (no links, hidden folders, `node_modules` or files over 10 MB) and its import (listings through a junction or with `..` refused before anything changes, replaced and removed files kept as `human` versions, files that never travel kept, the index rebuilt) |
+| `crates/brain/tests/files.rs` | The `files:<project>` scope and project default; no-clobber writes (create, stale and missing etags, outside edits), versions (last 10, provenance), `file.written` events live; text pages and binary base64; adversarial paths (traversal, absolute, UNC, drive letters, streams, device names, trailing dots and spaces, control chars, long paths) create nothing; a `mklink /J` junction (symlink on Unix) out of the workspace refused for read, write and list and never followed by listings, the index or a watcher's report of a path through it; globs, paging; search over text, paths and files changed outside Atoma; a device transfer's file list (no links, hidden folders, `node_modules` or files over 10 MB) and its import (listings through a junction or with `..` refused before anything changes, replaced and removed files kept as `human` versions, files that never travel kept, the index rebuilt) |
 | `crates/brain/tests/tasks.rs` | Create/list/update with filters, cursors, `if_version`, history and versions; claims: conflicts naming the holder, blocker notes, renewal, release, expiry, done, session end and auto-close; task events; the briefing's Open tasks and once-only untrusted Inbox; `brain_get` of `k`, `a`, `i` ids |
 | `crates/plugins/tests/examples.rs`, `security.rs`, `versions.rs`, `containers.rs` | The example plugins (each created through `plugins_create`, approved as the human, listed as a tool, answering its `plugin.json` `expect`; summarize-folder reads as the agent and is refused without the scope; rss-digest saves an untrusted memory and refuses a host off its allowlist, and fetches a real feed when the network allows). Security: a plugin cannot read the filesystem or open a socket, exhaust memory or CPU, flood the agent with output; an undeclared import fails the build; `files-write` cannot escape its folder; `http-fetch` cannot reach the daemon, `localhost` or a private IP (SSRF); a `call()` or `describe()` that sleeps for hours stops at the 30 s wall limit. Versions: a newer version supersedes a waiting one and withdraws its approval, a waiting version outlives pruning, a different source while one builds is a Conflict and the same one waits, `plugins_list` `wait_secs`. Containers: one plugin built in Docker/Podman and run (skips without an engine; CI's Linux job requires one). Each builds with `.tools` or PATH and skips, saying why, when its language's toolchain is missing. Crate unit tests: name and manifest checks, the import classifier, the Rust compile-time-read check (and that `plugins_create`'s Rust template passes it), the build log's head/tail, public-address and allowlist checks, a timed-out container build removed (where an engine answers) |
 | `crates/webhooks/tests/deliver.rs` | The dispatcher on a real brain and a local receiver: signed bodies with the event, retries on the schedule until delivered or given up, a revoked key's hooks stop, agent tokens cannot register, the daemon itself is never a target. `crates/daemon/tests/api.rs` also checks that the sessions closed as the daemon stops and starts reach the hooks |
-| `crates/cli/tests/cli.rs` | `agentsuite` on a real daemon in a temp home (`--home` first and `AGENTSUITE_HOME`): one session reused, lines and `--json`, files through stdin, tasks, webhooks, keys, an API key's own view, live events, errors ending in `fix:`, `env exec` exit codes and `--` (a venv env; skipped without Python) |
+| `crates/cli/tests/cli.rs` | `atoma` on a real daemon in a temp home (`--home` first and `ATOMA_HOME`): one session reused, lines and `--json`, files through stdin, tasks, webhooks, keys, an API key's own view, live events, errors ending in `fix:`, `env exec` exit codes and `--` (a venv env; skipped without Python) |
 | `sdks/typescript/test`, `sdks/python/tests` | vitest and pytest against a temp daemon (debug build): the SDK surface, sessions reopened once, text replies, `unreachable`, SSE `events()` (leaving the loop closes it), webhook signatures; offline tests with a fake transport; the examples (meeting note, webhook listener, the GitHub Action; the notebook's cells). `node scripts/gen-sdks.mjs --check` keeps the generated layer current |
 | `crates/brain/tests/envs.rs` | Venvs: exit code, stdout and stderr wrapped, the log, shell strings and argv, stdin, cwd, the cleared environment; 20,000 lines cut to head and tail with the log whole; a timeout kills the job and the process it started; `wait_secs: 0` → running, polled to done, `job.output`/`job.ended` live, a lost job; scope and input errors teach; network needs an `env_network` approval (approve, deny, `env:network`), same spec `exists`, another a Conflict, `env.created`; secrets: approval, keychain (a unique test service, deleted after), redacted in the reply, log, jobs row and audit even when split, absent from other envs, missing → Forbidden; `stop_jobs`. Containers (only where an engine answers; CI's Linux job requires one): `/work` read-write and the only mount, packages installed, not root, no network, the memory limit, timeout, one labelled container per job and none after, stdin; an approved network env reaches the network. `crates/envs` unit tests: the head/tail capture (UTF-8 cuts) and the redactor across chunks |
 | `crates/api` unit tests | Query typing from tool schemas, path ids, body merging and refused keys, raw `PUT` bodies, fix translation, every route forwarding every argument of its tool, tool schemas surviving utoipa's model, one OpenAPI operation per route (a create route requiring what creating needs); `tests/openapi.rs`: `docs/openapi.json` is current (`UPDATE_OPENAPI=1` rewrites it when CHANGELOG.md has the version) |
 | `crates/watcher/tests/watcher.rs` | Real file events in temp homes (300 ms batches, polled with 30 s deadlines): the mirror's round trip (layout, frontmatter, wikilinks, footer; a human edit becomes version 2 and the note is rewritten; its own write is not read back; a deleted note forgets and lands in `.trash`); empty and new notes, a malformed note and an unknown id change nothing and are reported, an agent's change never overwrites an unread note; a rename renames the memory, a moved note keeps its place and an agent's later change (three-way merge); more than 10 deletes and a deleted `notes/` forget nothing and are written again and watched; offline edits read back at start, a replaced brain (marker) written instead, a stopped pass left unmarked; workspace drops re-indexed, `file.changed`, inbox and the next briefing, own writes and temp files ignored; a Downloads folder's finished download. Unit tests: frontmatter reading, refusals with line numbers, quoting round trips; file names; note parsing; ignored paths |
 | `crates/brain/tests/viewer.rs` | Phase 3's daemon side: ask mode (the hint once per session, the briefing, the answer and `question.answered`; only the assignee answers and the title stays the human's; questions the briefing cuts are named by id), a human task edit standing for a minute, the task board (human wins over a claim, release, labels, every-word search over title and body), the brain map's shape, filters and cap, workspace trees, previews and restore, scopes granted and revoked (a drawer grant decides the pending request), approval previews, entity history and revert, the inbox (approval echoes neither listed nor dismissable by the human), local times in the briefing, list filters by agent and entity |
 | `crates/brain/tests/human.rs` | Live events (calls, events, notes, sessions; none for a rolled-back write), human edits (version, event, audit, proposals after, clearing a flag, revert, forget/restore), human session end with digest, lists, paging and snapshots |
+| `crates/brain/tests/connectors.rs` | The `connector` tool: the list (granted, ready), typos refused before any scope request, a scope request per connector on first use, data wrapped once with one line per item (a title cannot close the block), the git connector's teaching error without repos; the terminal: one approval for the first command (granting the scope), each approval runs its command once, another folder or a spent approval asks again, a denial holds for a day |
+| `crates/connectors` unit tests | ICS: recurrences with EXDATE and a moved occurrence, IANA zones, folded lines, all-day events, durations, ranges and queries, unreadable calendars reported; browsers: Chrome-like and Firefox-like profiles (WAL left open) read from copies, folders, newest-first history, literal `%`/`_` in queries; git: a real repo (status, log with grep, diff and its paging over a 1,000-line patch, show), options refused as revisions and paths; terminal: exit code and output, a timeout ending the process tree, a missing folder |
+| `crates/daemon/tests/remote.rs` | Remote mode on a real daemon (loopback TLS): a self-signed certificate made, an API key over `/v1` and `/mcp` with the certificate trusted, `daemon.token` refused, no `/api` or `/shutdown`, a foreign Host and any Origin refused, the minimal `/health`, plain HTTP to the TLS port answered by nothing, an untrusting client refused, the loopback listener unchanged. `remote.rs` unit test: the certificate kept, and made again for new names |
 | `crates/daemon/tests/sync.rs` | `sync` on brains written in-process, through a local bare repo: daemon upkeep is not a change but agent work is, a workspace edit is a change and a pull keeps this device's keys and inbox (the removed file kept as a version), workspace files (binary too) travel both ways and one edited while no daemon ran is a change, work after a restore is never imported over, push refused with sessions open while the lock is held, symlinks in the repo checked out as plain files, `--repo` saved only once it clones, fix lines with `--home`, a mistyped import folder named before the running daemon |
-| `crates/shim/tests/proxy.rs` | The real `agentsuite-mcp` against a mock `/mcp` that checks sessions as rmcp does: proxying, wrong token, no daemon (an error, not a hang), a stopped daemon ends the session without an autostart, a restarted one ends it until a new `initialize` (nothing is sent without a session) |
+| `crates/shim/tests/proxy.rs` | The real `atoma-mcp` against a mock `/mcp` that checks sessions as rmcp does: proxying, wrong token, no daemon (an error, not a hang), a stopped daemon ends the session without an autostart, a restarted one ends it until a new `initialize` (nothing is sent without a session) |
 | `apps/desktop/src/lib/logic.test.ts` | vitest (`pnpm test`): live-stream rows, filters and the timeline cap, agent colors and formatting, the terminal (argument splitting, history, which commands stop the daemon, refusals before stopping it), API errors, config.toml edits |
 | `apps/desktop/src/lib/phase4.test.ts` | vitest: the Environments, Plugins and webhooks views' logic |
 | `apps/desktop/src/lib/phase3.test.ts`, `config.test.ts` | vitest: word and line diffs (Myers, cut-off), the palette's prefixes, ranking and merge, the task board (columns, lease countdowns, the rebase of an edit form onto an agent's newer version), file trees and previews, the brain map's graph (filters, focus, local-day date ranges, live adds and drops, cached and seeded positions); watched folders written into config.toml |
 | `apps/desktop/src-tauri` unit tests | `cargo test` there: `/api` path check (the token never reaches `/mcp` or `/shutdown`), daemon lookup, `daemon.addr` trusted only under the lock, SSE parsing, CLI and HTTP errors as what + fix, Claude Desktop config merge/remove (only this install's entry for the uninstaller) and backups, the Run value in a throwaway key |
 
-Helpers in `tests/src/lib.rs` build `agentsuited` and `agentsuite-mcp` once per run into
-`<target>/agentsuite-bins` (a separate target dir, so the different feature unification of a
+Helpers in `tests/src/lib.rs` build `atomad` and `atoma-mcp` once per run into
+`<target>/atoma-bins` (a separate target dir, so the different feature unification of a
 two-package build does not invalidate the workspace build), run daemons in temp homes with the
 `hash` embedder, and connect rmcp clients.
 
@@ -1124,7 +1199,7 @@ two-package build does not invalidate the workspace build), run daemons in temp 
 | Idle RAM < 80 MB | ONNX model (~200 MB) loaded on demand, unloaded when idle with the vector index; the mirror's record compact, SQLite caches dropped after its passes | 21.4 MB with `hash` 3 s after start; 46.8 MB with `hash` once 100k notes are mirrored (restart, settled: 30 s within 1 MB); 234.1 MB with bge + index loaded, 70.9 MB after the unload with 100k notes mirrored |
 
 The bench builds the 100k brain once by bulk SQL with `hash` vectors and caches it in
-`target/agentsuite-bench/`; the mirror's 100k notes are written anew each run (a first start
+`target/atoma-bench/`; the mirror's 100k notes are written anew each run (a first start
 takes ~2–4 min for that, in the background, and ~450 MB of disk). Known slow paths: a selective filter (e.g. a tag on 1% of rows)
 takes the join fallback (~60–75 ms at 100k; 58.3 ms for a tag on ~3%); the first search after a
 bulk load builds the vector index (~0.39 s; after a model load it is built before the model counts

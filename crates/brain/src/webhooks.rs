@@ -1,13 +1,13 @@
 //! `webhooks`: the brain's events as signed HTTP POSTs, registered per API key over
 //! `/v1/webhooks` (the owner's own programs may register them too; agent tokens may not). The
 //! hooks and their delivery queue live here; the daemon's dispatcher (crate
-//! `agentsuite-webhooks`) sends them, signed with the hook's secret and retried with backoff.
+//! `atoma-webhooks`) sends them, signed with the hook's secret and retried with backoff.
 //! MCP clients do not list this tool: they cannot receive callbacks.
 
 use std::net::{IpAddr, SocketAddr};
 
-use agentsuite_core::{Error, ErrorCode, Result, fmt_ts, now, paths};
-use agentsuite_store::{db_err, rusqlite};
+use atoma_core::{Error, ErrorCode, Result, fmt_ts, now, paths};
+use atoma_store::{db_err, rusqlite};
 use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -18,7 +18,7 @@ use crate::live::LiveEvent;
 use crate::util::{Who, resolve_entity};
 use crate::{Brain, Ctx, Reply};
 
-pub(crate) const EXAMPLE: &str = r#"webhooks({"action":"create","url":"https://example.com/agentsuite","events":["task.created"]})"#;
+pub(crate) const EXAMPLE: &str = r#"webhooks({"action":"create","url":"https://example.com/atoma","events":["task.created"]})"#;
 const LIST: &str = r#"webhooks({"action":"list"})"#;
 /// Hooks one agent (one API key) may have.
 const MAX_HOOKS: i64 = 20;
@@ -140,7 +140,7 @@ fn create(b: &Brain, ctx: &Ctx, r: Webhooks) -> Result<(Reply, String)> {
     let (id, project) = b.0.store.write(|tx| {
         if ctx.bound.is_some() && !api_key_agent(tx, &agent)? {
             return Err(Error::new(ErrorCode::Forbidden, format!("webhooks are registered per API key, and {agent} is not one"))
-                .fix("ask the human for an API key with brain:read (AgentSuite app, Settings > Agents & keys), then POST /v1/webhooks with it"));
+                .fix("ask the human for an API key with brain:read (Atoma app, Settings > Agents & keys), then POST /v1/webhooks with it"));
         }
         let project = r.project.as_deref().map(|p| resolve_entity(tx, p)).transpose()?;
         let n: i64 = tx.query_row("SELECT count(*) FROM webhooks WHERE agent_id = ?1", [&agent], |r| r.get(0)).map_err(db_err)?;
@@ -163,7 +163,7 @@ fn create(b: &Brain, ctx: &Ctx, r: Webhooks) -> Result<(Reply, String)> {
         "events": events,
         "project": project.map(|p| format!("e{}", p.0)),
         "secret": secret,
-        "note": "secret shown once: store it now. Each POST carries X-AgentSuite-Signature: sha256=<hex HMAC-SHA256 of the raw body, keyed with the secret>; check it before trusting the body.",
+        "note": "secret shown once: store it now. Each POST carries X-Atoma-Signature: sha256=<hex HMAC-SHA256 of the raw body, keyed with the secret>; check it before trusting the body.",
     });
     Ok((Reply::Json(reply), format!("webhook w{id} created: {} -> {host}", events.join(","))))
 }
@@ -217,7 +217,7 @@ fn may_receive(c: &Connection, agent: &str) -> Result<bool> {
 /// on a private network (plain HTTP would carry the brain's events across the internet in the
 /// clear), and never the daemon itself (`daemon`: its listening address, when known).
 pub fn check_url(raw: &str, daemon: Option<SocketAddr>) -> Result<url::Url> {
-    let bad = |why: String| Error::invalid(format!("webhook url '{}': {why}", agentsuite_core::truncate(raw, 200))).fix(EXAMPLE);
+    let bad = |why: String| Error::invalid(format!("webhook url '{}': {why}", atoma_core::truncate(raw, 200))).fix(EXAMPLE);
     if raw.len() > MAX_URL {
         return Err(bad(format!("longer than {MAX_URL} chars")));
     }
@@ -227,7 +227,7 @@ pub fn check_url(raw: &str, daemon: Option<SocketAddr>) -> Result<url::Url> {
     }
     if !url.username().is_empty() || url.password().is_some() {
         return Err(bad(
-            "user:password@ in a URL is stored and listed in the clear; put the secret in the path, or check X-AgentSuite-Signature instead".into()
+            "user:password@ in a URL is stored and listed in the clear; put the secret in the path, or check X-Atoma-Signature instead".into()
         ));
     }
     let port = url.port_or_known_default().unwrap_or(80);
@@ -246,7 +246,7 @@ pub fn check_url(raw: &str, daemon: Option<SocketAddr>) -> Result<url::Url> {
     if let (Some(ip), Some(d)) = (ip, daemon)
         && is_daemon(ip, port, d)
     {
-        return Err(bad(format!("that is AgentSuite's own daemon ({d}); webhooks go to other programs")));
+        return Err(bad(format!("that is Atoma's own daemon ({d}); webhooks go to other programs")));
     }
     Ok(url)
 }
@@ -403,7 +403,7 @@ fn record(c: &Connection, id: i64, o: &Outcome) -> Result<()> {
         "UPDATE webhook_deliveries SET state = ?2, attempts = attempts + 1, last_status = ?3, last_error = ?4, next_at = ?5,
                 last_attempt_at = ?6, delivered_at = ?7 WHERE id = ?1",
     )
-    .and_then(|mut st| st.execute(params![id, state, status, error.map(|e| agentsuite_core::truncate(e, 300)), next, ts, delivered]))
+    .and_then(|mut st| st.execute(params![id, state, status, error.map(|e| atoma_core::truncate(e, 300)), next, ts, delivered]))
     .map(drop)
     .map_err(db_err)
 }

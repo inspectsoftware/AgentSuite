@@ -1,10 +1,10 @@
-//! End to end: real `agentsuited` processes, real MCP clients over HTTP and through the shim.
+//! End to end: real `atomad` processes, real MCP clients over HTTP and through the shim.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use agentsuite_tests::{DaemonGuard, call_tool, health, kill_pid, ok, ok_json, shim_client, temp_home};
+use atoma_tests::{DaemonGuard, call_tool, health, kill_pid, ok, ok_json, shim_client, temp_home};
 use serde_json::{Value, json};
 
 /// `s5` from a briefing's header line `Session s5 · agent ...`.
@@ -29,7 +29,7 @@ async fn second_client_through_the_shim_finds_what_the_first_remembered() {
 
     let a = d.http_client("claude-desktop").await;
     let briefing = ok(&a, "session_start", json!({"agent_name": "claude-desktop", "model": "claude-opus-5-5", "purpose": "e2e"})).await;
-    assert!(briefing.starts_with("# AgentSuite briefing") && briefing.contains("agent claude-desktop"), "{briefing}");
+    assert!(briefing.starts_with("# Atoma briefing") && briefing.contains("agent claude-desktop"), "{briefing}");
     let saved = ok_json(
         &a,
         "brain_remember",
@@ -75,12 +75,12 @@ async fn shim_starts_the_daemon_when_none_runs() {
 
     let c = shim_client(home.path(), "autostart").await;
     let briefing = ok(&c, "session_start", json!({"agent_name": "autostart-test", "model": "m"})).await;
-    assert!(briefing.contains("# AgentSuite briefing"), "{briefing}");
+    assert!(briefing.contains("# Atoma briefing"), "{briefing}");
 
     let addr = std::fs::read_to_string(home.path().join("daemon.addr")).expect("the shim started a daemon");
     let h = health(addr.trim()).expect("/health of the started daemon");
-    assert_eq!((h["service"].as_str(), h["sessions_open"].as_i64()), (Some("agentsuited"), Some(1)), "{h}");
-    assert!(home.path().join("logs").join("agentsuited.log").exists());
+    assert_eq!((h["service"].as_str(), h["sessions_open"].as_i64()), (Some("atomad"), Some(1)), "{h}");
+    assert!(home.path().join("logs").join("atomad.log").exists());
     c.cancel().await.unwrap();
 }
 

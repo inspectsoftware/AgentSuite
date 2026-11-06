@@ -21,7 +21,7 @@ export interface Line {
 
 const MAX_LINES = 2000;
 
-/** The terminal dock: built-ins plus `agentsuited <args>` run hidden, output streamed line by line. */
+/** The terminal dock: built-ins plus `atomad <args>` run hidden, output streamed line by line. */
 class Term {
 	lines = $state.raw<Line[]>([]);
 	running = $state(false);
@@ -42,7 +42,7 @@ class Term {
 	}
 
 	private show({ line, stream }: CliLine): void {
-		this.print(line, /^agentsuited: /.test(line) ? 'error' : /^fix: /.test(line) ? 'fix' : stream);
+		this.print(line, /^atomad: /.test(line) ? 'error' : /^fix: /.test(line) ? 'fix' : stream);
 	}
 
 	print(text: string, kind: LineKind = 'info'): void {
@@ -68,7 +68,7 @@ class Term {
 		this.print(line, 'cmd');
 		this.running = true;
 		try {
-			await this.dispatch(args[0] === 'agentsuited' ? args.slice(1) : args, stopFirst);
+			await this.dispatch(args[0] === 'atomad' ? args.slice(1) : args, stopFirst);
 		} catch (e) {
 			this.print(describe(toProblem(e)), 'error');
 		} finally {
@@ -95,24 +95,24 @@ class Term {
 				suite.globalSearch(rest.join(' '));
 				return this.print(`Searching Memories for "${rest.join(' ')}"`);
 		}
-		await this.agentsuited(args, stopFirst);
+		await this.atomad(args, stopFirst);
 	}
 
 	private async status(): Promise<void> {
 		await suite.refresh();
 		const s: Status | null = suite.status;
-		if (!s) return this.print(suite.online ? describe(suite.statusProblem ?? toProblem('no status')) : 'agentsuited is not running (type start)', suite.online ? 'error' : 'out');
-		this.print(`agentsuited ${s.version} · running · ${s.addr} · pid ${s.pid}`, 'out');
+		if (!s) return this.print(suite.online ? describe(suite.statusProblem ?? toProblem('no status')) : 'atomad is not running (type start)', suite.online ? 'error' : 'out');
+		this.print(`atomad ${s.version} · running · ${s.addr} · pid ${s.pid}`, 'out');
 		this.print(`embedder ${s.embedder} (${s.model}) · ${count(s.memories)} memories · ${count(s.entities)} entities · ${count(s.sessions_open)} sessions open`, 'out');
 	}
 
-	/** `agentsuited <args>`; commands that replace brain.db stop the daemon first and start it again after. */
-	private async agentsuited(args: string[], stopFirst: boolean): Promise<void> {
+	/** `atomad <args>`; commands that replace brain.db stop the daemon first and start it again after. */
+	private async atomad(args: string[], stopFirst: boolean): Promise<void> {
 		const replaces = needsStoppedDaemon(args) && suite.online === true;
 		if (replaces && !stopFirst) {
 			const names = args[0] === 'restore' ? await api<{ snapshots: Snapshot[] }>('GET', '/api/snapshots').then((r) => r.snapshots.map((s) => s.name), () => null) : null;
 			const no = replaceRefusal(args, names);
-			if (no) return (this.print(`agentsuited: ${no[0]}`, 'error'), this.print(`fix: ${no[1]}`, 'fix'));
+			if (no) return (this.print(`atomad: ${no[0]}`, 'error'), this.print(`fix: ${no[1]}`, 'fix'));
 		}
 		// An import runs once quietly first: the CLI names a mistyped folder before it asks for
 		// the daemon to be stopped, which would end every agent's MCP session for nothing.

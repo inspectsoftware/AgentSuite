@@ -70,7 +70,7 @@ describe('plugins', () => {
 	it('explains each capability and colors each state', () => {
 		expect(capText('http-fetch')).toContain('domains it lists');
 		expect(capText('files-write')).toContain('own folder');
-		expect(capText('sockets')).toBe('Not a capability AgentSuite knows');
+		expect(capText('sockets')).toBe('Not a capability Atoma knows');
 		expect(['active', 'pending', 'building', 'failed', 'disabled'].map(pluginTone)).toEqual(['ok', 'ask', 'run', 'bad', 'bad']);
 	});
 });

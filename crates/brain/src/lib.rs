@@ -1,4 +1,4 @@
-//! The AgentSuite brain: sessions and the briefing, search, remember, link, forget, get,
+//! The Atoma brain: sessions and the briefing, search, remember, link, forget, get,
 //! timeline, embeddings, maintenance and audit. Every tool goes through [`Brain::call`], the one
 //! choke point for scope checks, rate limits, provenance, audit and the timeline; adapters (MCP,
 //! REST) only turn requests into `call(ctx, tool, args)` and render the [`Reply`]. The human's
@@ -8,6 +8,7 @@
 mod access;
 mod audit;
 mod briefing;
+mod connector;
 mod docs;
 mod embed;
 mod env;
@@ -37,12 +38,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 pub use access::{ApprovalList, ScopeChange};
-pub use agentsuite_core::{Error, ErrorCode, Result};
-pub use agentsuite_envs::Config as EnvsConfig;
-use agentsuite_core::{now, paths, truncate};
-pub use agentsuite_perms::{NewCredential, Principal};
-use agentsuite_store::rusqlite::{Connection, Transaction};
-use agentsuite_store::{Store, db_err, rusqlite};
+pub use atoma_core::{Error, ErrorCode, Result};
+pub use atoma_connectors::Config as ConnectorsConfig;
+pub use atoma_envs::Config as EnvsConfig;
+use atoma_core::{now, paths, truncate};
+pub use atoma_perms::{NewCredential, Principal};
+use atoma_store::rusqlite::{Connection, Transaction};
+use atoma_store::{Store, db_err, rusqlite};
 pub use docs::{INSTRUCTIONS, PromptDoc, ResourceDoc, ToolDoc, mcp_tools, prompts, resource_templates, resources, tools};
 pub use env::JobList;
 pub use embed::{HASH_DIMS, entity_embed_text, hash_embed, memory_embed_text};
@@ -81,7 +83,9 @@ pub struct Config {
     /// Open sessions idle longer than this are auto-closed with a digest.
     pub session_idle_minutes: u32,
     /// Containers and venvs for the `env_*` tools (`[envs]` in config.toml).
-    pub envs: agentsuite_envs::Config,
+    pub envs: atoma_envs::Config,
+    /// Calendars, git repos and browser profiles for the `connector` tool (`[connectors]`).
+    pub connectors: atoma_connectors::Config,
 }
 
 impl Default for Config {
@@ -94,7 +98,8 @@ impl Default for Config {
             snapshot_keep_days: 30,
             soft_delete_days: 30,
             session_idle_minutes: 120,
-            envs: agentsuite_envs::Config::default(),
+            envs: atoma_envs::Config::default(),
+            connectors: atoma_connectors::Config::default(),
         }
     }
 }
@@ -247,7 +252,7 @@ fn restart_fix(ctx: &Ctx) -> String {
 fn session_closed(c: &Connection, ctx: &Ctx, sid: i64) -> Error {
     let human = c.query_row("SELECT end_kind = 'human' FROM sessions WHERE id = ?1", [sid], |r| r.get(0)).unwrap_or(false);
     let why = if human {
-        format!("the human ended session s{sid} in the AgentSuite app; start a new one only if they ask you to go on")
+        format!("the human ended session s{sid} in the Atoma app; start a new one only if they ask you to go on")
     } else {
         format!("session s{sid} was closed (idle or superseded); start a new one")
     };
@@ -327,7 +332,7 @@ impl Brain {
         if self.0.embed.needs_load() {
             let weak = Arc::downgrade(&self.0);
             std::thread::Builder::new()
-                .name("agentsuite-embed".into())
+                .name("atoma-embed".into())
                 .spawn(move || {
                     if let Some(inner) = weak.upgrade() {
                         Brain(inner).load_embedder();
@@ -337,7 +342,7 @@ impl Brain {
         }
         let weak = Arc::downgrade(&self.0);
         std::thread::Builder::new()
-            .name("agentsuite-maintenance".into())
+            .name("atoma-maintenance".into())
             .spawn(move || {
                 let mut last_run: Option<Instant> = None;
                 loop {
@@ -454,7 +459,7 @@ impl Brain {
             self.require_session(ctx)?;
             ws = files::workspace_of(self, ctx, &req)?;
             if let Some(scope) = docs::scope(&req, tool, ws.as_ref()) {
-                self.require_scope(ctx, tool, &scope)?;
+                self.require_scope(ctx, &docs::label(&req, tool), &scope)?;
             }
             if docs::writes(tool) {
                 self.rate_limit(ctx.agent_id.as_deref().unwrap_or_default())?;
@@ -485,6 +490,7 @@ impl Brain {
             Req::PluginsCreate(r) => plugins::create(self, ctx, r),
             Req::PluginsList(r) => plugins::list(self, r),
             Req::Webhooks(r) => webhooks::run(self, ctx, r),
+            Req::Connector(r) => connector::run(self, ctx, r),
         }
     }
 
@@ -507,7 +513,7 @@ impl Brain {
             let open = tx
                 .execute("UPDATE sessions SET last_seen_at = ?1 WHERE id = ?2 AND ended_at IS NULL", rusqlite::params![ts, sid])
                 .map_err(db_err)?;
-            if open == 0 { Err(session_closed(tx, ctx, sid)) } else { agentsuite_perms::scopes(tx, &agent) }
+            if open == 0 { Err(session_closed(tx, ctx, sid)) } else { atoma_perms::scopes(tx, &agent) }
         });
         ctx.forget_closed(&res);
         ctx.scopes = res?;

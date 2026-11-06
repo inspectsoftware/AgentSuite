@@ -1,8 +1,8 @@
 {
-  "name": "agentsuite-desktop",
+  "name": "atoma-desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "AgentSuite desktop app: status, live activity, memories and settings for the local brain",
+  "description": "Atoma desktop app: status, live activity, memories and settings for the local brain",
   "type": "module",
   "scripts": {
     "prepare": "svelte-kit sync",
