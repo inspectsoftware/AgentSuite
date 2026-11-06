@@ -12,6 +12,7 @@
 	import { term } from '../lib/term.svelte';
 	import Agents from '../lib/views/Agents.svelte';
 	import Approvals from '../lib/views/Approvals.svelte';
+	import Border from '../lib/views/Border.svelte';
 	import Envs from '../lib/views/Envs.svelte';
 	import Files from '../lib/views/Files.svelte';
 	import Inbox from '../lib/views/Inbox.svelte';
@@ -65,13 +66,13 @@
 
 <div class="app">
 	<Sidebar />
-	<main class="main">
+	<main class="main grid-bg">
 		<Banner />
 		<div class="view">
 			{#if suite.view === 'live'}
 				<Live />
 			{:else if suite.view === 'map'}
-				<BrainMap />
+				{#if suite.mapMode === '3d'}<Border />{:else}<BrainMap />{/if}
 			{:else if suite.view === 'memories'}
 				<Memories />
 			{:else if suite.view === 'tasks'}
@@ -105,7 +106,7 @@
 <style>
 	.app {
 		display: grid;
-		grid-template-columns: 232px minmax(0, 1fr);
+		grid-template-columns: 224px minmax(0, 1fr);
 		height: 100%;
 	}
 
@@ -113,7 +114,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: 20px;
-		padding: 24px 28px 0;
+		padding: 26px 28px 0;
 		min-width: 0;
 		min-height: 0;
 	}

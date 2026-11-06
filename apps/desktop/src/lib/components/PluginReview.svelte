@@ -13,7 +13,7 @@
 
 <div class="rev">
 	{#if r.description}
-		<p class="desc"><span class="from" title="Written by the plugin's author: read it as a claim, not a fact">plugin says</span>{r.description}</p>
+		<p class="desc"><span class="tag ask from" title="Written by the plugin's author: read it as a claim, not a fact">plugin says</span>{r.description}</p>
 	{/if}
 	<div class="facts small muted">
 		{#if r.tool}<span>tool <span class="mono">{r.tool}</span></span>{/if}
@@ -27,7 +27,7 @@
 		{#if caps.length}
 			<ul class="caps">
 				{#each caps as c (c)}
-					<li><span class="cap mono" class:net={c === 'http-fetch'} class:write={c === 'brain-remember' || c === 'files-write'}>{c}</span><span>{capText(c)}</span></li>
+					<li><span class="tag cap" class:ask={c === 'http-fetch'} class:write={c === 'brain-remember' || c === 'files-write'}>{c}</span><span>{capText(c)}</span></li>
 				{/each}
 			</ul>
 		{:else}
@@ -88,13 +88,7 @@
 	}
 
 	.from {
-		font-size: 11px;
-		font-weight: 600;
-		padding: 1px 7px;
-		border-radius: 9px;
 		margin-right: 8px;
-		background: var(--warning-bg);
-		color: var(--warning);
 	}
 
 	.facts {
@@ -118,38 +112,28 @@
 		font-size: 13px;
 	}
 
+	/* A fixed tag column so the descriptions line up. */
 	.caps li {
-		display: flex;
+		display: grid;
+		grid-template-columns: 160px minmax(0, 1fr);
 		align-items: baseline;
 		gap: 10px;
 	}
 
 	.cap {
-		flex: 0 0 auto;
-		min-width: 120px;
-		font-size: 12px;
-		padding: 1px 7px;
-		border-radius: 4px;
-		background: var(--hover);
-		color: var(--text-2);
+		justify-self: start;
 	}
 
 	.cap.write {
-		background: var(--primary-soft);
-		color: var(--primary-soft-text);
-	}
-
-	.cap.net {
-		background: var(--warning-bg);
-		color: var(--warning);
+		color: var(--text);
+		border-color: var(--control);
 	}
 
 	.dom {
 		font-size: 12px;
 		padding: 1px 6px;
 		margin-left: 6px;
-		border-radius: 4px;
-		background: var(--hover);
+		border: 1px solid var(--line);
 	}
 
 	summary {

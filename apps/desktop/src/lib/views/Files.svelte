@@ -240,7 +240,7 @@
 					>
 						<span class="twist" aria-hidden="true">{node.dir ? (open.has(node.path) || filter.trim() ? '▾' : '▸') : ''}</span>
 						<span class="ellipsis nm" class:dir={node.dir}>{node.name}</span>
-						{#if !node.dir}<span class="faint sz">{bytes(node.size)}</span>{/if}
+						{#if !node.dir}<span class="faint sz num">{bytes(node.size)}</span>{/if}
 					</button>
 				{:else}
 					<div class="empty">
@@ -255,11 +255,11 @@
 			{#if file}
 				<div class="fh">
 					<h2 class="mono path">{file.path}</h2>
-					<span class="muted small">{bytes(file.size)}{file.modified ? ` · changed ${ago(file.modified, suite.now)}` : ''} · version {file.version}</span>
+					<span class="muted small num">{bytes(file.size)}{file.modified ? ` · changed ${ago(file.modified, suite.now)}` : ''} · version {file.version}</span>
 				</div>
 				{#if diff}
 					<div class="dbar">
-						<span class="small">Version {diffWith} → now</span>
+						<span class="small num">Version {diffWith} → now</span>
 						<button type="button" class="btn sm outline" onclick={() => ((diff = null), (diffWith = null))}>Close diff</button>
 					</div>
 					<div class="lines" role="table" aria-label="Line diff">
@@ -281,12 +281,12 @@
 				{/if}
 				{#if file.truncated}<div class="muted small">Showing the first 2 MB.</div>{/if}
 
-				<h3 class="sh">Versions <span class="faint">{file.versions.length} kept</span></h3>
+				<h3 class="sh label-caps">Versions <span class="faint num">{file.versions.length} kept</span></h3>
 				<ol class="versions">
 					{#each file.versions as v (v.version)}
 						<li class="vrow" class:on={diffWith === v.version}>
 							<span class="mono muted">v{v.version}</span>
-							<span class="grow small">replaced by {v.replaced_by} · {stamp(v.replaced_at)} · {bytes(v.size)}</span>
+							<span class="grow small num">replaced by {v.replaced_by} · {stamp(v.replaced_at)} · {bytes(v.size)}</span>
 							{#if file.is_text && !image}<button type="button" class="btn sm outline" onclick={() => compare(v.version)}>Diff with now</button>{/if}
 							<button type="button" class="btn sm outline" disabled={busy !== null} onclick={() => restore(v.version)}>
 								{#if busy === v.version}<span class="spin"></span>{/if}Restore
@@ -332,7 +332,6 @@
 		display: flex;
 		flex-direction: column;
 		min-height: 0;
-		padding: 8px;
 	}
 
 	.filter {
@@ -341,15 +340,18 @@
 		gap: 6px;
 		height: 34px;
 		padding: 0 10px;
-		margin-bottom: 6px;
-		border: 1px solid var(--border);
-		border-radius: 6px;
+		margin: 10px;
+		border: 1px solid var(--line);
 		background: var(--ground);
-		color: var(--muted);
+		color: var(--faint);
+	}
+
+	.filter:hover {
+		border-color: var(--control);
 	}
 
 	.filter:focus-within {
-		border-color: var(--primary);
+		border-color: var(--accent);
 	}
 
 	.filter input {
@@ -368,20 +370,26 @@
 		overflow-y: auto;
 		display: flex;
 		flex-direction: column;
+		border-top: 1px solid var(--rule);
+	}
+
+	.tree .empty {
+		margin: 12px;
 	}
 
 	.node {
 		display: flex;
 		align-items: center;
 		gap: 6px;
-		min-height: 28px;
-		padding-right: 8px;
+		min-height: 30px;
+		padding-right: 14px;
 		border: 0;
-		border-radius: 6px;
+		border-bottom: 1px solid var(--border-soft);
 		background: transparent;
 		text-align: left;
 		font-size: 13px;
 		min-width: 0;
+		flex: none;
 	}
 
 	.node:hover {
@@ -390,12 +398,13 @@
 
 	.node[aria-selected='true'] {
 		background: var(--selected);
+		box-shadow: inset 0 0 0 1px var(--selected-border);
 	}
 
 	.twist {
 		flex: 0 0 10px;
-		font-size: 10px;
-		color: var(--muted);
+		font-size: 11px;
+		color: var(--faint);
 	}
 
 	.nm {
@@ -412,7 +421,8 @@
 	}
 
 	.pad {
-		padding: 6px 8px 0;
+		padding: 8px 14px;
+		border-top: 1px solid var(--rule);
 	}
 
 	.small {
@@ -434,20 +444,22 @@
 		gap: 2px;
 	}
 
+	/* A path is a value: keep its case. */
 	.path {
-		font-size: 14px;
-		font-weight: 500;
+		font-size: 13px;
+		color: var(--text);
+		text-transform: none;
+		letter-spacing: normal;
 		overflow-wrap: anywhere;
 	}
 
 	.code-view {
 		display: flex;
 		background: var(--ground);
-		border: 1px solid var(--border);
-		border-radius: 8px;
+		border: 1px solid var(--rule);
 		max-height: 60vh;
 		overflow: auto;
-		font-family: 'JetBrains Mono', ui-monospace, monospace;
+		font-family: var(--font-mono);
 		font-size: 12px;
 		line-height: 1.55;
 	}
@@ -461,7 +473,7 @@
 		color: var(--faint);
 		text-align: right;
 		user-select: none;
-		border-right: 1px solid var(--border);
+		border-right: 1px solid var(--rule);
 		position: sticky;
 		left: 0;
 		background: var(--ground);
@@ -475,8 +487,7 @@
 
 	.img {
 		background: var(--ground);
-		border: 1px solid var(--border);
-		border-radius: 8px;
+		border: 1px solid var(--rule);
 		padding: 12px;
 		display: grid;
 		place-items: center;
@@ -495,11 +506,10 @@
 
 	.lines {
 		background: var(--ground);
-		border: 1px solid var(--border);
-		border-radius: 8px;
+		border: 1px solid var(--rule);
 		max-height: 60vh;
 		overflow: auto;
-		font-family: 'JetBrains Mono', ui-monospace, monospace;
+		font-family: var(--font-mono);
 		font-size: 12px;
 		line-height: 1.55;
 		padding: 6px 0;
@@ -511,11 +521,11 @@
 	}
 
 	.dl-row.add {
-		background: color-mix(in srgb, var(--running) 16%, transparent);
+		background: var(--diff-add);
 	}
 
 	.dl-row.del {
-		background: color-mix(in srgb, var(--danger) 16%, transparent);
+		background: var(--diff-del);
 	}
 
 	.ln {
@@ -536,16 +546,11 @@
 	}
 
 	.sh {
-		font-size: 13px;
-		font-weight: 600;
-		display: flex;
-		gap: 8px;
-		align-items: baseline;
+		margin: 4px 0 0;
 	}
 
 	.sh .faint {
-		font-size: 12px;
-		font-weight: 400;
+		margin-left: 6px;
 	}
 
 	.versions {
@@ -554,7 +559,7 @@
 		padding: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 6px;
+		border-top: 1px solid var(--rule);
 	}
 
 	.vrow {
@@ -562,14 +567,16 @@
 		align-items: center;
 		gap: 10px;
 		padding: 8px 10px;
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		background: var(--raised);
+		border-bottom: 1px solid var(--border-soft);
 	}
 
 	.vrow.on {
-		border-color: var(--selected-border);
 		background: var(--selected);
+		box-shadow: inset 0 0 0 1px var(--selected-border);
+	}
+
+	.versions > li:not(.vrow) {
+		padding: 10px 0;
 	}
 
 	.grow {

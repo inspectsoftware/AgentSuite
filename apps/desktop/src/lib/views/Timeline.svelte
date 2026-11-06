@@ -152,60 +152,69 @@
 	.filters {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 8px;
+		gap: 6px;
 		align-items: center;
 	}
 
 	.sep {
 		width: 1px;
 		height: 20px;
-		background: var(--border);
+		background: var(--line);
 		margin: 0 4px;
 	}
 
+	/* The agent picker reads as one more filter chip. */
 	.agent-pick .input {
-		height: 32px;
+		height: 28px;
 		width: auto;
 		min-width: 150px;
-		border-radius: 16px;
-		font-size: 12px;
-		font-weight: 600;
+		padding: 0 10px;
 		background: transparent;
-		border-color: var(--line);
 		color: var(--muted);
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 500;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+	}
+
+	.agent-pick .input:hover {
+		color: var(--text);
 	}
 
 	.list {
 		flex: 1;
 		min-height: 260px;
 		overflow-y: auto;
-		padding: 8px 10px 12px;
 		display: flex;
 		flex-direction: column;
-		gap: 2px;
+	}
+
+	.list .empty {
+		margin: 16px;
 	}
 
 	.day {
-		font-size: 12px;
-		font-weight: 600;
-		color: var(--muted);
-		padding: 12px 10px 6px;
+		flex: none;
+		padding: 14px 16px 8px;
 		position: sticky;
-		top: -8px;
+		top: 0;
 		background: var(--panel);
+		border-bottom: 1px solid var(--rule);
 		z-index: 1;
 	}
 
 	.row {
 		display: flex;
+		flex: none;
 		align-items: center;
 		gap: 12px;
-		padding: 7px 10px;
-		border-radius: 8px;
+		padding: 7px 16px;
+		border-bottom: 1px solid var(--border-soft);
 		font-size: 13px;
-		min-height: 36px;
+		min-height: 38px;
 		content-visibility: auto;
-		contain-intrinsic-size: auto 36px;
+		contain-intrinsic-size: auto 38px;
 	}
 
 	.row:hover {
@@ -216,12 +225,13 @@
 		flex: 0 0 64px;
 		font-size: 12px;
 		color: var(--faint);
+		font-variant-numeric: tabular-nums;
 	}
 
 	.agent {
 		flex: 0 0 104px;
 		font-size: 12px;
-		font-weight: 600;
+		font-weight: 500;
 	}
 
 	.type {
@@ -247,24 +257,28 @@
 	.item {
 		border: 1px solid var(--line);
 		background: transparent;
-		color: var(--primary);
-		border-radius: 6px;
+		color: var(--text-2);
 		height: 26px;
 		padding: 0 8px;
 		font-size: 12px;
 	}
 
+	/* Neutral on every row (the accent is for what is selected or acted on), green when pointed at. */
 	.item:hover {
 		background: var(--hover);
+		border-color: var(--accent-2);
+		color: var(--accent);
 	}
 
 	.sess {
 		flex: 0 0 48px;
 		text-align: right;
 		font-size: 12px;
+		font-variant-numeric: tabular-nums;
 	}
 
 	.more {
-		margin: 10px auto 0;
+		flex: none;
+		margin: 12px auto;
 	}
 </style>

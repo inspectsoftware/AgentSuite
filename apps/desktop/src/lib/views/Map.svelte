@@ -18,7 +18,9 @@
 	import type { NodeDisplayData, EdgeDisplayData } from 'sigma/types';
 	import { onMount, untrack } from 'svelte';
 	import { api, qs, toProblem, type Problem } from '../api';
+	import Header from '../components/Header.svelte';
 	import Icon from '../components/Icon.svelte';
+	import ModeToggle from '../components/ModeToggle.svelte';
 	import { agentColor, count, plural } from '../format';
 	import {
 		applyPositions,
@@ -44,7 +46,7 @@
 
 	const LIMIT = 5000;
 	const MAX = 50000;
-	const KIND_VAR: Record<string, string> = { project: '--primary', person: '--agent-0', topic: '--agent-2', file: '--agent-3', tool: '--agent-5', environment: '--agent-6' };
+	const KIND_VAR: Record<string, string> = { project: '--k-project', person: '--k-person', topic: '--k-topic', file: '--k-file', tool: '--k-tool', environment: '--k-environment' };
 	const MEMORY_VAR: Record<string, string> = {
 		decision: '--kind-decision-text',
 		fact: '--kind-fact-text',
@@ -75,7 +77,7 @@
 	let shown: Set<string> | null = null;
 	let lit: Set<string> | null = null;
 	let hovered: string | null = null;
-	let colors = new Map<string, string>();
+	const colors = new Map<string, string>();
 	let reloadTimer: ReturnType<typeof setTimeout> | undefined;
 	let searchTimer: ReturnType<typeof setTimeout> | undefined;
 	let loadSeq = 0;
@@ -141,7 +143,7 @@
 		ctx.stroke();
 		if (!label) return;
 		ctx.beginPath();
-		ctx.roundRect(d.x + d.size + 6, d.y - h / 2, w, h, 6);
+		ctx.rect(Math.round(d.x + d.size + 6) + 0.5, Math.round(d.y - h / 2) + 0.5, Math.round(w), Math.round(h));
 		ctx.fill();
 		ctx.stroke();
 		ctx.fillStyle = css('--text');
@@ -166,10 +168,10 @@
 			edgeReducer,
 			renderEdgeLabels: true,
 			hideEdgesOnMove: big,
-			labelFont: 'Inter, system-ui, sans-serif',
-			labelSize: 12,
-			labelWeight: '500',
-			edgeLabelFont: 'Inter, system-ui, sans-serif',
+			labelFont: "'JetBrains Mono', ui-monospace, monospace",
+			labelSize: 11,
+			labelWeight: '400',
+			edgeLabelFont: "'JetBrains Mono', ui-monospace, monospace",
 			edgeLabelSize: 11,
 			labelRenderedSizeThreshold: 7,
 			zIndex: false
@@ -311,6 +313,8 @@
 		placeNew(g, (id) => added.has(id));
 		applyFilters();
 		if (!added.size) return;
+		// New nodes grow in, unless motion is reduced.
+		if (matchMedia('(prefers-reduced-motion: reduce)').matches) return persist();
 		const target = new Map([...added].map((id) => [id, g.getNodeAttribute(id, 'size')]));
 		const t0 = performance.now();
 		const grow = () => {
@@ -440,22 +444,11 @@
 		if (suite.mapFocus) untrack(() => takeFocus(false));
 	});
 
-	// The theme changed: every color is read again.
-	$effect(() => {
-		void suite.dark;
-		untrack(() => {
-			colors = new Map();
-			if (!graph) return;
-			graph.updateEachNodeAttributes((_id, a) => ({ ...a, color: colorOf(a.kind, a.memory) }));
-			sigma?.setSettings(themed());
-		});
-	});
-
 	// Agents keep writing: new entities, links and memories grow in, at most every 1.2 s from the
 	// first change (a steady stream of writes cannot postpone it).
 	$effect(() =>
 		suite.onEventAny((e) => {
-			if (e.type !== 'event' || !/^(memory|entity|link)\./.test(e.event) || reloadTimer) return;
+			if (e.type !== 'event' || !/^(memory|decision|entity|link)\./.test(e.event) || reloadTimer) return;
 			reloadTimer = setTimeout(() => {
 				reloadTimer = undefined;
 				load(true);
@@ -465,17 +458,13 @@
 </script>
 
 <div class="view">
-	<header class="head">
-		<div class="titles">
-			<h1>Brain map</h1>
-			<div class="sub" aria-live="polite">
-				{#if data}
-					{plural(data.nodes.length, 'node', 'nodes')} · {plural(data.edges.length, 'link', 'links')}{filtered && graph ? ` · ${count(shownCount)} shown` : ''}
-				{:else}
-					Entities, memories and how they link
-				{/if}
-			</div>
-		</div>
+	<Header
+		title="The Border"
+		search={false}
+		subtitle={data
+			? `${plural(data.nodes.length, 'node', 'nodes')} · ${plural(data.edges.length, 'link', 'links')}${filtered && graph ? ` · ${count(shownCount)} shown` : ''}`
+			: 'Entities, memories and how they link'}
+	>
 		<div class="search" role="search">
 			<Icon name="search" stroke={2} />
 			<label class="sr-only" for="map-search">Find on the map</label>
@@ -512,13 +501,14 @@
 				</div>
 			{/if}
 		</div>
-		<button type="button" class="btn" aria-pressed={memories} onclick={toggleMemories} title="Show memories as small nodes around their entity">
-			<Icon name="memories" />{memories ? 'Hide memories' : 'Show memories'}
+		<button type="button" class="btn" aria-pressed={memories} aria-label="Show memories" onclick={toggleMemories} title="Show memories as small nodes around their entity">
+			<Icon name="memories" /><span class="lbl">{memories ? 'Hide memories' : 'Show memories'}</span>
 		</button>
-		<button type="button" class="btn" disabled={!graph} onclick={() => (layoutRunning ? stopLayout() : runLayout())}>
-			{#if layoutRunning}<span class="spin"></span>Stop layout{:else}<Icon name="refresh" />Lay out again{/if}
+		<button type="button" class="btn" disabled={!graph} aria-label={layoutRunning ? 'Stop layout' : 'Lay out again'} title="Run the layout again" onclick={() => (layoutRunning ? stopLayout() : runLayout())}>
+			{#if layoutRunning}<span class="spin"></span><span class="lbl">Stop layout</span>{:else}<Icon name="refresh" /><span class="lbl">Lay out again</span>{/if}
 		</button>
-	</header>
+		<ModeToggle />
+	</Header>
 
 	<div class="filters" role="group" aria-label="Filters">
 		{#each kinds as k (k)}
@@ -572,7 +562,7 @@
 		</div>
 	{/if}
 
-	<section class="panel stage" aria-label="Brain map">
+	<section class="stage grid-bg" aria-label="The Border as a graph">
 		<!-- The canvas is mouse-first; the keys below and the search box make it usable without one. -->
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 		<div
@@ -580,12 +570,12 @@
 			bind:this={container}
 			tabindex="0"
 			role="application"
-			aria-label="Brain map. Arrow keys pan, plus and minus zoom, 0 resets, Enter opens the selected node, F focuses on it, Escape clears. Use Find on the map to pick a node."
+			aria-label="The Border as a graph. Arrow keys pan, plus and minus zoom, 0 resets, Enter opens the selected node, F focuses on it, Escape clears. Use Find on the map to pick a node."
 			onkeydown={onkey}
 		></div>
 		{#if !data || !data.nodes.length}
 			<div class="empty overlay">
-				{#if problem}{problem.offline ? 'Start the daemon to see the brain map.' : problem.message}{:else if suite.online === false}Start the daemon to see the brain map.{:else if loading || !data}Loading the map…{:else}Nothing to map yet: agents add entities and links as they work.{/if}
+				{#if problem}{problem.offline ? 'Start the daemon to see The Border.' : problem.message}{:else if suite.online === false}Start the daemon to see The Border.{:else if loading || !data}Loading the map…{:else}Nothing to map yet: agents add entities and links as they work.{/if}
 			</div>
 		{/if}
 		<div class="corner">
@@ -613,47 +603,29 @@
 		min-height: 0;
 	}
 
-	.head {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 12px;
-	}
-
-	.titles {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		margin-right: auto;
-	}
-
-	h1 {
-		font-size: 22px;
-		font-weight: 700;
-		letter-spacing: -0.01em;
-	}
-
-	.sub {
-		color: var(--muted);
-		font-size: 13px;
-	}
-
 	.search {
 		position: relative;
 		display: flex;
 		align-items: center;
 		gap: 8px;
 		background: var(--panel);
-		border: 1px solid var(--border);
-		border-radius: 8px;
+		border: 1px solid var(--line);
 		padding: 0 10px;
-		height: 40px;
-		min-width: 280px;
-		color: var(--muted);
+		height: 36px;
+		flex: 0 1 260px;
+		min-width: 160px;
+		color: var(--faint);
+	}
+
+	/* Below ~1100px of header the two map buttons keep only their icons (their titles say the rest). */
+	@container (max-width: 1100px) {
+		.lbl {
+			display: none;
+		}
 	}
 
 	.search:focus-within {
-		border-color: var(--primary);
+		border-color: var(--accent);
 	}
 
 	.search input {
@@ -667,21 +639,21 @@
 	}
 
 	.n {
+		font-family: var(--font-mono);
 		font-size: 11px;
 		color: var(--faint);
 	}
 
 	.hits {
 		position: absolute;
-		top: 44px;
-		left: 0;
-		right: 0;
+		top: 40px;
+		left: -1px;
+		right: -1px;
 		z-index: 5;
 		background: var(--raised);
-		border: 1px solid var(--border);
-		border-radius: 8px;
+		border: 1px solid var(--line);
 		box-shadow: var(--shadow);
-		padding: 4px;
+		padding: 4px 0;
 		display: flex;
 		flex-direction: column;
 	}
@@ -691,9 +663,8 @@
 		align-items: center;
 		gap: 8px;
 		min-height: 32px;
-		padding: 0 8px;
+		padding: 0 10px;
 		border: 0;
-		border-radius: 6px;
 		background: transparent;
 		text-align: left;
 		font-size: 13px;
@@ -710,42 +681,34 @@
 		font-size: 11px;
 	}
 
-	.btn[aria-pressed='true'] {
-		border-color: var(--primary);
-		background: var(--primary-soft);
-		color: var(--primary-soft-text);
-	}
-
 	.filters {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 8px;
+		gap: 6px;
 		align-items: center;
 	}
 
-	.kchip {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
+	/* A kind chip's marker is the kind's own colour, not the chip's default square. */
+	.kchip::before {
+		display: none;
 	}
 
 	.sw {
-		flex: 0 0 8px;
-		width: 8px;
-		height: 8px;
-		border-radius: 4px;
+		flex: 0 0 7px;
+		width: 7px;
+		height: 7px;
 	}
 
 	.sep {
 		width: 1px;
 		height: 20px;
-		background: var(--border);
+		background: var(--line);
 		margin: 0 4px;
 	}
 
 	.sel .input,
 	.date .input {
-		height: 32px;
+		height: 28px;
 		font-size: 12px;
 	}
 
@@ -758,8 +721,11 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
-		font-size: 12px;
-		color: var(--muted);
+		font-family: var(--font-mono);
+		font-size: 11px;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		color: var(--faint);
 	}
 
 	.date .input {
@@ -775,8 +741,7 @@
 		color: var(--warning);
 		background: var(--warning-bg);
 		border: 1px solid var(--warning-border);
-		border-radius: 8px;
-		padding: 8px 12px;
+		padding: 7px 12px;
 	}
 
 	.note .btn {
@@ -789,7 +754,7 @@
 		/* Small enough that the head, filters and note leave it room above the dock at 960×640. */
 		min-height: 120px;
 		overflow: hidden;
-		background: var(--panel);
+		border: 1px solid var(--rule);
 	}
 
 	.sigma {
@@ -798,14 +763,14 @@
 	}
 
 	.sigma:focus-visible {
-		outline-offset: -3px;
+		outline-offset: -2px;
 	}
 
 	.overlay {
 		position: absolute;
-		inset: 0;
-		display: grid;
-		place-items: center;
+		inset: 50% auto auto 50%;
+		translate: -50% -50%;
+		background: var(--panel);
 		pointer-events: none;
 	}
 
@@ -820,17 +785,15 @@
 	}
 
 	.corner .btn {
-		background: var(--raised);
-		min-width: 32px;
+		background: var(--panel);
+		min-width: 28px;
 	}
 
 	.sel-name {
 		font-size: 12px;
-		font-weight: 600;
-		background: var(--raised);
-		border: 1px solid var(--border);
-		border-radius: 6px;
-		padding: 6px 10px;
+		background: var(--panel);
+		border: 1px solid var(--line);
+		padding: 5px 10px;
 		max-width: 260px;
 	}
 
@@ -840,12 +803,15 @@
 		bottom: 12px;
 		display: flex;
 		align-items: center;
-		gap: 6px;
+		gap: 8px;
 		font-size: 12px;
 		color: var(--muted);
-		background: var(--raised);
-		border: 1px solid var(--border);
-		border-radius: 6px;
-		padding: 6px 10px;
+		background: var(--panel);
+		border: 1px solid var(--line);
+		padding: 5px 10px;
+	}
+
+	.agentnote .sw {
+		border-radius: 50%;
 	}
 </style>

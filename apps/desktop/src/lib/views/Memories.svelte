@@ -18,8 +18,10 @@
 	import { tick, untrack } from 'svelte';
 	import { api, qs, toProblem, type MemoryItem, type Problem, type Ref } from '../api';
 	import Dialog from '../components/Dialog.svelte';
+	import Header from '../components/Header.svelte';
 	import History from '../components/History.svelte';
 	import Icon from '../components/Icon.svelte';
+	import ImportanceHandle from '../components/ImportanceHandle.svelte';
 	import { ago, count, sid, stamp } from '../format';
 	import { arrowNav } from '../keys';
 	import { WRITE_TOOLS } from '../live';
@@ -263,13 +265,11 @@
 </script>
 
 <div class="view">
-	<header class="head">
-		<div class="titles">
-			<h1>Memories</h1>
-			<div class="sub">
-				{suite.status ? `${count(suite.status.memories)} memories · ${count(suite.status.entities)} entities · every change versioned` : 'Every change versioned'}
-			</div>
-		</div>
+	<Header
+		title="Memories"
+		subtitle={suite.status ? `${count(suite.status.memories)} memories · ${count(suite.status.entities)} entities · every change versioned` : 'Every change versioned'}
+		search={false}
+	>
 		<form class="search" role="search" onsubmit={(e) => (e.preventDefault(), clearTimeout(timer), load())}>
 			<Icon name="search" stroke={2} />
 			<label class="sr-only" for="memory-search">Search memories</label>
@@ -286,7 +286,7 @@
 					timer = setTimeout(() => load(), 220);
 				}}
 			/>
-			{#if query.trim() && mode}<span class="mode" class:kw={mode !== 'hybrid'}>{mode}</span>{/if}
+			{#if query.trim() && mode}<span class="tag mode" class:ok={mode === 'hybrid'}>{mode}</span>{/if}
 		</form>
 		<button
 			type="button"
@@ -297,7 +297,7 @@
 				creating = true;
 			}}><Icon name="plus" stroke={2.2} />New memory</button
 		>
-	</header>
+	</Header>
 
 	<div class="chips" role="group" aria-label="Filters">
 		{#each KINDS as [id, label] (id)}
@@ -324,11 +324,11 @@
 						<div class="r1">
 							<span class="mono faint">{m.id}</span>
 							<span class="kind {m.kind}">{m.kind}</span>
-							{#if m.pinned}<span class="flag pin">pinned</span>{/if}
-							{#if m.review}<span class="flag review">needs review</span>{/if}
-							{#if m.source === 'untrusted'}<span class="flag review">untrusted</span>{/if}
-							{#if m.deleted_at}<span class="flag faint">forgotten</span>{/if}
-							<span class="when">{ago(m.updated_at, suite.now)}</span>
+							{#if m.pinned}<span class="tag">pinned</span>{/if}
+							{#if m.review}<span class="tag ask">needs review</span>{/if}
+							{#if m.source === 'untrusted'}<span class="tag bad">untrusted</span>{/if}
+							{#if m.deleted_at}<span class="tag">forgotten</span>{/if}
+							<span class="when mono">{ago(m.updated_at, suite.now)}</span>
 						</div>
 						<div class="title">{m.title || m.snippet}</div>
 						{#if query.trim() && m.snippet && m.snippet !== m.title}<div class="snip">{m.snippet}</div>{/if}
@@ -351,7 +351,7 @@
 				<div class="dh">
 					<span class="mono muted">{m.id}</span>
 					<span class="kind {m.kind}">{m.kind}</span>
-					<span class="muted small">version {m.version}</span>
+					<span class="hud">version {m.version}</span>
 					<div class="acts">
 						{#if m.deleted_at}
 							<button type="button" class="btn md raised-btn" onclick={() => act('POST', `${path(m.id)}/restore`, null, `Restored ${m.id}`)}>Restore</button>
@@ -414,7 +414,7 @@
 					</form>
 				{:else if tab === 'details'}
 					<p class="text">{m.text}</p>
-					<dl class="grid">
+					<dl class="dl">
 						<div><dt>Written by</dt><dd>{m.created_by}{m.session ? ` · ${sid(m.session)}` : ''}</dd></div>
 						<div>
 							<dt>Entity</dt>
@@ -477,12 +477,7 @@
 				{#each EDITABLE as k (k)}<option value={k}>{k}</option>{/each}
 			</select>
 		</label>
-		<label class="field"
-			>Importance
-			<select class="input" bind:value={f.importance}>
-				{#each [1, 2, 3, 4, 5] as n (n)}<option value={n}>{n} of 5</option>{/each}
-			</select>
-		</label>
+		<div class="field">Importance <ImportanceHandle bind:value={f.importance} /></div>
 		<label class="field">Tags <input class="input" bind:value={f.tags} placeholder="sync, setup" /></label>
 		<label class="field">Entity <input class="input" bind:value={f.entity} placeholder="Project or topic name" /></label>
 	</div>
@@ -516,46 +511,26 @@
 		overflow-y: auto;
 	}
 
-	.head {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 12px;
-	}
-
-	.titles {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		margin-right: auto;
-	}
-
-	h1 {
-		font-size: 22px;
-		font-weight: 700;
-		letter-spacing: -0.01em;
-	}
-
-	.sub {
-		color: var(--muted);
-		font-size: 13px;
-	}
-
 	.search {
 		display: flex;
 		align-items: center;
-		gap: 8px;
+		gap: 9px;
 		background: var(--panel);
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		padding: 0 10px;
-		height: 40px;
-		min-width: 320px;
-		color: var(--muted);
+		border: 1px solid var(--line);
+		padding: 0 6px 0 10px;
+		height: 36px;
+		flex: 0 1 340px;
+		min-width: 220px;
+		color: var(--faint);
+		transition: border-color 0.12s;
+	}
+
+	.search:hover {
+		border-color: var(--control);
 	}
 
 	.search:focus-within {
-		border-color: var(--primary);
+		border-color: var(--accent);
 	}
 
 	.search input {
@@ -568,26 +543,17 @@
 		min-width: 0;
 	}
 
-	.mode {
-		font-size: 11px;
-		color: var(--running);
-	}
-
-	.mode.kw {
-		color: var(--warning);
-	}
-
 	.chips {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 8px;
+		gap: 6px;
 		align-items: center;
 	}
 
 	.sep {
 		width: 1px;
 		height: 20px;
-		background: var(--border);
+		background: var(--line);
 		margin: 0 4px;
 	}
 
@@ -606,7 +572,6 @@
 	.results {
 		flex: 1 1 420px;
 		min-width: 0;
-		padding: 6px;
 		display: flex;
 		flex-direction: column;
 	}
@@ -614,22 +579,28 @@
 	.list {
 		display: flex;
 		flex-direction: column;
-		gap: 2px;
+	}
+
+	.list .empty {
+		margin: 16px;
 	}
 
 	.stale {
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		gap: 6px;
+		gap: 8px;
+		flex: none;
 		height: 32px;
-		margin: 4px 4px 6px;
-		border-radius: 6px;
-		border: 1px solid var(--selected-border);
-		background: var(--selected);
-		color: var(--primary-soft-text);
-		font-size: 12px;
-		font-weight: 600;
+		border: 0;
+		border-bottom: 1px solid var(--rule);
+		background: var(--accent-tint);
+		color: var(--accent);
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 500;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
 	}
 
 	.mrow {
@@ -637,9 +608,10 @@
 		flex-direction: column;
 		gap: 4px;
 		width: 100%;
-		padding: 12px;
-		border-radius: 8px;
-		border: 1px solid transparent;
+		flex: none;
+		padding: 12px 16px;
+		border: 0;
+		border-bottom: 1px solid var(--border-soft);
 		background: transparent;
 		color: inherit;
 		text-align: left;
@@ -650,8 +622,8 @@
 	}
 
 	.mrow[aria-current='true'] {
-		border-color: var(--selected-border);
 		background: var(--selected);
+		box-shadow: inset 0 0 0 1px var(--selected-border);
 	}
 
 	.r1 {
@@ -662,28 +634,16 @@
 		font-size: 12px;
 	}
 
-	.flag {
-		font-size: 11px;
-		font-weight: 600;
-	}
-
-	.flag.pin {
-		color: var(--warning);
-	}
-
-	.flag.review {
-		color: var(--danger);
-	}
-
 	.when {
 		margin-left: auto;
-		font-size: 12px;
+		font-size: 11px;
 		color: var(--faint);
 		white-space: nowrap;
+		font-variant-numeric: tabular-nums;
 	}
 
 	.title {
-		font-weight: 600;
+		font-weight: 500;
 		font-size: 14px;
 		color: var(--text);
 		overflow-wrap: anywhere;
@@ -735,19 +695,27 @@
 		font-size: 12px;
 	}
 
+	/* The memory's own title reads as a title, not as a section label. */
 	.mtitle {
+		font-family: var(--font);
 		font-size: 18px;
-		font-weight: 600;
+		font-weight: 400;
 		line-height: 1.35;
+		letter-spacing: -0.01em;
+		text-transform: none;
+		color: var(--text);
 		overflow-wrap: anywhere;
+	}
+
+	.mtitle::before {
+		display: none;
 	}
 
 	.note {
 		font-size: 12px;
 		color: var(--text-2);
 		background: var(--raised);
-		border: 1px solid var(--border);
-		border-radius: 8px;
+		border: 1px solid var(--rule);
 		padding: 10px 12px;
 		display: flex;
 		flex-wrap: wrap;
@@ -780,47 +748,9 @@
 		overflow-wrap: anywhere;
 	}
 
-	.grid {
-		display: grid;
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 10px 20px;
-		font-size: 13px;
-		margin: 0;
-	}
-
-	.grid div {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		min-width: 0;
-	}
-
-	dt {
-		font-size: 12px;
-		color: var(--muted);
-	}
-
-	dd {
-		margin: 0;
-		overflow-wrap: anywhere;
-	}
-
-	.link {
-		border: 0;
-		background: none;
-		padding: 0;
-		color: var(--primary);
-		font-size: inherit;
-		text-align: left;
-		text-decoration: underline;
-		text-underline-offset: 2px;
-		min-width: 0;
-	}
-
 	.links {
 		display: flex;
 		flex-direction: column;
-		gap: 8px;
 	}
 
 	.lrow {
@@ -829,6 +759,8 @@
 		align-items: center;
 		font-size: 13px;
 		min-width: 0;
+		padding: 8px 0;
+		border-bottom: 1px solid var(--border-soft);
 	}
 
 	.form {
@@ -854,7 +786,6 @@
 	.check input {
 		width: 18px;
 		height: 18px;
-		accent-color: var(--running);
 	}
 
 	.row-end {

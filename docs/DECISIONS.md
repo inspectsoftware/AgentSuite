@@ -1579,3 +1579,49 @@ them for the repository's artifact retention, 90 days by default); a newer push 
 request cancels its older run, while `main` and tags build every commit. A tag also attaches its
 installers to the release. macOS runner minutes cost more than the others on private
 repositories; dropping `pull_request` from the triggers keeps installers to `main` and tags.
+
+## 2026-11-06 — The redesign and The Border
+
+**One dark look, taken from the human's references.** The app follows four example videos the
+human gave (a technical product site, a 3D portfolio with HUD overlays, a contour-line data
+piece, an X-ray butterfly with section boxes): a charcoal ground with a faint blueprint grid,
+tiles that share 1 px hairlines, square corners, mono uppercase labels with square markers,
+bracketed status tags, and one green accent, with red kept for failures and amber for what
+waits on the human. The light theme, its Settings switch and its palette actions went: every
+reference is dark, and one theme done properly beats two done halfway. The token names stayed,
+so every view kept working while it was restyled.
+
+**"Brain map" became The Border, a terrain of the agents; the graph is its 2D mode.** The human
+named the place: where the models live and keep their memories. Each agent is a peak, the
+projects sit on the ridges between the agents that worked on them, and the borders are drawn
+where one agent's ground meets another's. The view id stays `map`, so Ctrl+2, the palette and
+"On the map" links still land there; an entity that is not on the terrain (a person, a topic)
+switches to the graph.
+
+**Canvas 2D with an orthographic camera, not three.js.** The look is line art: 1 and 2 px lines
+and dashes, drawn see-through. WebGL ignores line width on Windows, so three.js would need its
+fat-line helpers for the selected outline, and nothing here needs a depth buffer. With an
+orthographic camera every contour level projects by one affine matrix, so each level is a
+world-space `Path2D` placed with `addPath(path, matrix)`: a few strokes per frame, no
+per-vertex work for contours, and nothing drawn while nothing moves. No new dependency.
+
+**Peaks keep their places.** Each agent takes a sunflower slot stored per data folder, so a new
+agent never moves the others; heights are the log of memory counts (the tallest is 1, every
+agent with memories at least 0.22 so it shows two rings beside a giant), from `/api/agents`
+when the agent is registered and from the sample otherwise (`human`, shown as "≥ n" when the
+sample is cut). A share handle on a peak (`▲ 0.30 ▼`) steps between peaks; dragging it would
+misstate the data, so it does not reshape anything.
+
+**The terrain asks for projects only on the entity side.** `/api/graph` fills its limit with
+entities first, so on a big brain a plain `memories=true` request returns no memories at all;
+`kinds=project` keeps the entity side small and leaves the limit to memories.
+
+**Live writes land before the reload.** A `memory.created` or `decision.made` drops a point where
+the reload will put it (importance 3, the daemon's default, so it does not jump) with a ripple,
+and the terrain reloads at most every 1.2 s. The graph's reload now also listens for
+`decision.made`, which it missed.
+
+**Importance is a handle, not a select.** `◀ 3 ▶` with the scale as ticks, a `spinbutton` for
+the keys, in Memories and the entity drawer. The installer's wizard images and the app icon
+were redrawn from the new mark (`installer/images/make.py`, `tauri icon`), so all three
+installers ship it.

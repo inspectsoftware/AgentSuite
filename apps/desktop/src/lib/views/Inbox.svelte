@@ -86,15 +86,15 @@
 		{#each items as i (i.id)}
 			{@const fs = files(i)}
 			{@const w = workspace(i)}
-			<article class="panel item" aria-labelledby="in-{i.id}">
+			<article class="item" aria-labelledby="in-{i.id}">
 				<div class="r1">
-					<span class="tag t-{i.kind}">{LABEL[i.kind] ?? i.kind}</span>
+					<span class="tag t-{i.kind}" class:bad={i.kind === 'note_invalid'} class:ask={i.kind === 'approval'}>{LABEL[i.kind] ?? i.kind}</span>
 					{#if i.project}
 						<button type="button" class="link small" onclick={() => i.project && suite.openDrawer({ kind: 'entity', id: i.project.id, label: i.project.name ?? undefined })}>{i.project.name ?? i.project.id}</button>
 					{:else if folder(i)}
 						<span class="mono small muted ellipsis" title={folder(i)}>{folder(i)}</span>
 					{/if}
-					<span class="when" title={stamp(i.created_at)}>{ago(i.created_at, suite.now)}</span>
+					<span class="when num" title={stamp(i.created_at)}>{ago(i.created_at, suite.now)}</span>
 					{#if tab === 'new'}
 						<button type="button" class="btn sm outline" onclick={() => dismiss(i)}>Dismiss</button>
 					{/if}
@@ -104,7 +104,7 @@
 					<ul class="files">
 						{#each fs.slice(0, 12) as f (f.path)}
 							<li>
-								<span class="ch ch-{f.change}">{f.change}</span>
+								<span class="ch hud ch-{f.change}">{f.change}</span>
 								{#if w}
 									<button type="button" class="link mono ellipsis" onclick={() => w && suite.showFile(w, f.path)}>{f.path}</button>
 								{:else}
@@ -112,17 +112,17 @@
 								{/if}
 							</li>
 						{/each}
-						{#if total(i) > Math.min(12, fs.length)}<li class="muted small">and {total(i) - Math.min(12, fs.length)} more</li>{/if}
+						{#if total(i) > Math.min(12, fs.length)}<li class="muted small num">and {total(i) - Math.min(12, fs.length)} more</li>{/if}
 					</ul>
 				{/if}
 			</article>
 		{:else}
-			<div class="empty panel">
+			<div class="empty">
 				{#if problem}{problem.offline ? 'Start the daemon to see the inbox.' : problem.message}{:else if suite.online === false}Start the daemon to see the inbox.{:else if loading}Loading…{:else if tab === 'new'}Nothing new. Add folders to watch in Settings.{:else}Nothing dismissed.{/if}
 			</div>
 		{/each}
-		{#if next}<button type="button" class="btn md outline more" disabled={loading} onclick={() => load(true)}>Load more</button>{/if}
 	</div>
+	{#if next}<button type="button" class="btn md outline more" disabled={loading} onclick={() => load(true)}>Load more</button>{/if}
 </div>
 
 <style>
@@ -136,10 +136,16 @@
 		padding-bottom: 16px;
 	}
 
+	/* One tile, items as ruled rows. */
 	.list {
 		display: flex;
 		flex-direction: column;
-		gap: 10px;
+		background: var(--panel);
+		border: 1px solid var(--rule);
+	}
+
+	.list .empty {
+		margin: 16px;
 	}
 
 	.item {
@@ -147,6 +153,15 @@
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
+		border-bottom: 1px solid var(--border-soft);
+	}
+
+	.item:last-child {
+		border-bottom: 0;
+	}
+
+	.item:hover {
+		background: var(--raised);
 	}
 
 	.r1 {
@@ -154,31 +169,6 @@
 		align-items: center;
 		gap: 10px;
 		min-width: 0;
-	}
-
-	.tag {
-		font-size: 11px;
-		font-weight: 600;
-		padding: 1px 8px;
-		border-radius: 9px;
-		background: var(--kind-other);
-		color: var(--kind-other-text);
-		white-space: nowrap;
-	}
-
-	.t-download {
-		background: var(--kind-fact);
-		color: var(--kind-fact-text);
-	}
-
-	.t-note_invalid {
-		background: var(--danger-bg);
-		color: var(--danger);
-	}
-
-	.t-approval {
-		background: var(--warning-bg);
-		color: var(--warning);
 	}
 
 	.small {
@@ -192,9 +182,12 @@
 		white-space: nowrap;
 	}
 
+	/* The summary is content, not a label: keep its case. */
 	.sum {
-		font-size: 14px;
-		font-weight: 500;
+		font-size: 13px;
+		color: var(--text);
+		text-transform: none;
+		letter-spacing: normal;
 		overflow-wrap: anywhere;
 	}
 
@@ -216,9 +209,7 @@
 	}
 
 	.ch {
-		flex: 0 0 56px;
-		font-size: 11px;
-		color: var(--muted);
+		flex: 0 0 64px;
 	}
 
 	.ch-new {

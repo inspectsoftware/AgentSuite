@@ -40,18 +40,29 @@
 		display: flex;
 		align-items: center;
 		gap: 10px;
-		padding: 10px 10px 10px 14px;
+		padding: 10px 10px 10px 12px;
 		background: var(--raised);
-		border: 1px solid var(--border);
-		border-left: 3px solid var(--running);
-		border-radius: 10px;
+		border: 1px solid var(--line);
 		box-shadow: var(--shadow);
 		font-size: 13px;
 		animation: in 0.16s ease-out;
 	}
 
+	/* A square marker says what kind of note it is (the accent, or red for a failure). */
+	.toast::before {
+		content: '';
+		flex: none;
+		width: 7px;
+		height: 7px;
+		background: var(--accent);
+	}
+
 	.toast.error {
-		border-left-color: var(--danger);
+		border-color: var(--danger-border);
+	}
+
+	.toast.error::before {
+		background: var(--danger);
 	}
 
 	@keyframes in {
@@ -72,7 +83,6 @@
 		display: grid;
 		place-items: center;
 		border: 0;
-		border-radius: 6px;
 		background: transparent;
 		color: var(--muted);
 	}

@@ -1,20 +1,5 @@
 <script lang="ts" module>
-	import type { Credential, Session, TimelineEvent } from '../api';
-
-	/** An agent as `/api/agents` lists it. */
-	export interface Agent {
-		id: string;
-		name: string;
-		model: string | null;
-		models: string[];
-		created_at: string;
-		last_seen_at: string;
-		scopes: string[];
-		sessions_open: number;
-		sessions_total: number;
-		credentials: number;
-		memories: number;
-	}
+	import type { Agent, Credential, Session, TimelineEvent } from '../api';
 
 	type Data = { agent: Agent | null; available: string[]; creds: Credential[]; sessions: Session[]; calls: TimelineEvent[]; wrote: TimelineEvent[] };
 	const cache = new Map<string, Data>();
@@ -85,6 +70,20 @@
 		const t = (e.data as { tool?: unknown } | null)?.tool;
 		return typeof t === 'string' ? t : 'call';
 	};
+
+	/** The harness: the tools of its recent calls, most used first, and whether any call failed. */
+	const tools = $derived.by(() => {
+		const by = new Map<string, { name: string; n: number; failed: number }>();
+		for (const e of d?.calls ?? []) {
+			const name = tool(e);
+			const t = by.get(name) ?? { name, n: 0, failed: 0 };
+			t.n++;
+			// The daemon records a failure as "<tool> failed: <code>".
+			if (e.summary.startsWith(`${name} failed:`)) t.failed++;
+			by.set(name, t);
+		}
+		return [...by.values()].sort((a, b) => b.n - a.n || a.name.localeCompare(b.name)).slice(0, 6);
+	});
 </script>
 
 <div class="top">
@@ -100,6 +99,29 @@
 			{id === 'human' ? 'You: edits made in this app.' : 'Not a registered agent.'}
 		{/if}
 	</p>
+
+	{#if a || tools.length}
+		<!-- The agent's harness: what it may do on the left, what it has been doing on the right. -->
+		<section class="harness" aria-label="{id}'s harness: its scopes and the tools of its recent calls">
+			<ul class="scopes" aria-label="Scopes">
+				{#each a?.scopes ?? [] as s (s)}<li><span class="tick" aria-hidden="true"></span>{s}</li>{:else}<li class="none">No scopes</li>{/each}
+			</ul>
+			<div class="core">
+				<span class="hud">Agent</span>
+				<span class="cname ellipsis">{id}</span>
+				<span class="hud cmodel ellipsis">{a?.model ?? (id === 'human' ? 'you' : 'unknown')}</span>
+			</div>
+			<ul class="tools" aria-label="Recent tools">
+				{#each tools as t (t.name)}
+					<li class:bad={t.failed}>
+						<span class="tbox mono ellipsis">{t.name}</span><span class="tn hud">×{t.n}{#if t.failed}<span class="fails"> · {t.failed} failed</span>{/if}</span>
+					</li>
+				{:else}
+					<li class="none">No calls yet</li>
+				{/each}
+			</ul>
+		</section>
+	{/if}
 
 	<h3 class="sh">Sessions <span class="n">{open.length} open · {a?.sessions_total ?? d.sessions.length} total</span></h3>
 	{#each open as s (s.id)}
@@ -175,16 +197,25 @@
 	}
 
 	.adot {
-		flex: 0 0 12px;
-		height: 12px;
-		border-radius: 6px;
+		flex: 0 0 10px;
+		height: 10px;
+		border-radius: 50%;
 	}
 
+	/* The drawer's title reads as a title, not as a section label. */
 	.title {
-		font-size: 18px;
-		font-weight: 600;
+		font-family: var(--font);
+		font-size: 22px;
+		font-weight: 400;
+		letter-spacing: -0.01em;
+		text-transform: none;
+		color: var(--text);
 		overflow-wrap: anywhere;
 		outline: none;
+	}
+
+	.title::before {
+		display: none;
 	}
 
 	.line {
@@ -195,25 +226,187 @@
 	.sh {
 		display: flex;
 		align-items: baseline;
-		gap: 8px;
-		font-size: 13px;
-		font-weight: 600;
-		margin: 20px 0 8px;
+		gap: 10px;
+		margin: 24px 0 8px;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 500;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		color: var(--muted);
+	}
+
+	.sh::before {
+		content: '';
+		width: 6px;
+		height: 6px;
+		background: currentColor;
+		align-self: center;
 	}
 
 	.n {
-		font-size: 12px;
 		font-weight: 400;
 		color: var(--faint);
+	}
+
+	/* The harness (scopes | agent | tools), joined by hairline connectors. */
+	.harness {
+		display: grid;
+		grid-template-columns: minmax(0, 0.75fr) 136px minmax(0, 1.5fr);
+		align-items: center;
+		margin-top: 18px;
+		padding: 16px 0;
+		border-top: 1px solid var(--rule);
+		border-bottom: 1px solid var(--rule);
+	}
+
+	.scopes,
+	.tools {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		position: relative;
+	}
+
+	.scopes {
+		padding-right: 18px;
+		border-right: 1px solid var(--line);
+	}
+
+	.tools {
+		padding-left: 18px;
+		border-left: 1px solid var(--line);
+	}
+
+	.scopes li,
+	.tools li {
+		position: relative;
+		display: flex;
+		align-items: center;
+		gap: 7px;
+		min-height: 24px;
+		min-width: 0;
+	}
+
+	.scopes li {
+		justify-content: flex-end;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		letter-spacing: 0.04em;
+		color: var(--text-2);
+	}
+
+	/* Each item's connector to its spine. */
+	.scopes li::after,
+	.tools li::before {
+		content: '';
+		position: absolute;
+		top: 50%;
+		width: 12px;
+		height: 1px;
+		background: var(--line);
+	}
+
+	.scopes li::after {
+		right: -18px;
+	}
+
+	.tools li::before {
+		left: -18px;
+	}
+
+	.tick {
+		flex: none;
+		width: 7px;
+		height: 7px;
+		background: var(--accent-2);
+	}
+
+	.none {
+		color: var(--faint);
+		font-size: 12px;
+	}
+
+	.core {
+		position: relative;
+		margin: 0 12px;
+		padding: 10px 10px 9px;
+		border: 1px solid var(--accent-2);
+		background: var(--accent-tint);
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+		min-width: 0;
+	}
+
+	/* The links from the agent to both spines. */
+	.core::before,
+	.core::after {
+		content: '';
+		position: absolute;
+		top: 50%;
+		width: 13px;
+		height: 1px;
+		background: var(--line);
+	}
+
+	.core::before {
+		left: -13px;
+	}
+
+	.core::after {
+		right: -13px;
+	}
+
+	.cname {
+		font-size: 15px;
+		color: var(--accent);
+	}
+
+	.cmodel {
+		text-transform: none;
+	}
+
+	/* A tool keeps its whole name; its readout wraps under it when the row is short. */
+	.tools li {
+		flex-wrap: wrap;
+		row-gap: 2px;
+	}
+
+	.tbox {
+		flex: 0 1 auto;
+		max-width: 100%;
+		padding: 2px 7px;
+		border: 1px solid var(--line);
+		font-size: 11.5px;
+		color: var(--text-2);
+	}
+
+	.tools li.bad .tbox {
+		border-color: var(--danger-border);
+		color: var(--danger);
+	}
+
+	.tn {
+		flex: none;
+		white-space: nowrap;
+	}
+
+	.fails {
+		color: var(--danger);
 	}
 
 	.srow {
 		display: flex;
 		align-items: center;
 		gap: 10px;
-		min-height: 34px;
+		min-height: 36px;
 		font-size: 13px;
 		min-width: 0;
+		border-bottom: 1px solid var(--border-soft);
 	}
 
 	.grow {
@@ -226,7 +419,7 @@
 	}
 
 	.live {
-		color: var(--running);
+		color: var(--accent);
 	}
 
 	.calls {
@@ -235,19 +428,20 @@
 		padding: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 4px;
 	}
 
 	.calls li {
 		display: flex;
-		gap: 10px;
+		gap: 12px;
+		min-height: 28px;
 		font-size: 12px;
 		min-width: 0;
-		align-items: baseline;
+		align-items: center;
+		border-bottom: 1px solid var(--border-soft);
 	}
 
 	.calls .t {
-		color: var(--primary);
+		color: var(--text-2);
 		white-space: nowrap;
 	}
 
@@ -256,10 +450,10 @@
 		align-items: center;
 		gap: 10px;
 		width: 100%;
-		min-height: 32px;
-		padding: 4px 8px;
+		min-height: 34px;
+		padding: 4px 6px;
 		border: 0;
-		border-radius: 6px;
+		border-bottom: 1px solid var(--border-soft);
 		background: transparent;
 		text-align: left;
 		font-size: 13px;

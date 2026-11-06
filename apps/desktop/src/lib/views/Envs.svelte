@@ -228,18 +228,18 @@
 
 	<section class="envs" aria-label="Environments">
 		{#each list?.envs ?? [] as e (e.name)}
-			<article class="panel env" class:on={envFilter === e.name} aria-labelledby="env-{e.name}">
+			<article class="env" class:on={envFilter === e.name} class:creating={e.state === 'creating'} aria-labelledby="env-{e.name}">
 				<div class="r1">
 					<h2 id="env-{e.name}" class="mono nm">{e.name}</h2>
-					<span class="st st-{e.state}">{#if e.state === 'creating'}<span class="spin"></span>{/if}{e.state}</span>
-					<span class="sc mono">{e.runtime}</span>
+					<span class="tag" class:ok={e.state !== 'failed'} class:bad={e.state === 'failed'}>{#if e.state === 'creating'}<span class="spin"></span>{/if}{e.state}</span>
+					<span class="tag">{e.runtime}</span>
 				</div>
 				<div class="mono small base">{envBase(e)}</div>
 				<div class="chips">
-					{#each e.packages.slice(0, 6) as p (p)}<span class="sc mono">{p}</span>{/each}
-					{#if e.packages.length > 6}<span class="sc" title={e.packages.join(', ')}>+{e.packages.length - 6}</span>{/if}
-					{#if e.network}<span class="sc net">network</span>{:else if e.runtime === 'docker' || e.runtime === 'podman'}<span class="sc">no network</span>{/if}
-					{#each e.secrets ?? [] as s (s)}<span class="sc mono key" title="Secret from the OS keychain">{s}</span>{/each}
+					{#each e.packages.slice(0, 6) as p (p)}<span class="tag val">{p}</span>{/each}
+					{#if e.packages.length > 6}<span class="tag num" title={e.packages.join(', ')}>+{e.packages.length - 6}</span>{/if}
+					{#if e.network}<span class="tag ask">network</span>{:else if e.runtime === 'docker' || e.runtime === 'podman'}<span class="tag">no network</span>{/if}
+					{#each e.secrets ?? [] as s (s)}<span class="tag val" title="Secret from the OS keychain">{s}</span>{/each}
 				</div>
 				{#if e.error}<p class="err small">{e.error}</p>{/if}
 				<div class="muted small meta">
@@ -253,7 +253,7 @@
 				</div>
 			</article>
 		{:else}
-			<div class="empty panel wide">
+			<div class="empty wide">
 				{#if problem}{problem.offline ? 'Start the daemon to see environments.' : problem.message}{:else if suite.online === false}Start the daemon to see environments.{:else if !list}Loading…{:else}No environments yet. Agents make them with env_create, or press New environment.{/if}
 			</div>
 		{/each}
@@ -275,7 +275,7 @@
 						<span class="dot t-{jobTone(j)}" aria-label={TONE[jobTone(j)]}></span>
 						<span class="mono jid">{j.id}</span>
 						<span class="ellipsis mono cmd">{jobCmd(j)}</span>
-						<span class="small faint when">{ago(j.started_at, suite.now)}</span>
+						<span class="small faint when num">{ago(j.started_at, suite.now)}</span>
 						<span class="small sub2 ellipsis"><span style:color={agentColor(j.agent)}>{j.agent}</span> · {j.env} · {jobState(j)}</span>
 					</button>
 				{:else}
@@ -289,14 +289,14 @@
 			{#if job}
 				<div class="dh">
 					<div class="titles">
-						<h2 class="mono">{job.id} <span class="st t-{jobTone(job)}">{jobState(job)}</span></h2>
+						<h2 class="mono">{job.id} <span class="tag t-{jobTone(job)}" class:ok={jobTone(job) !== 'bad'} class:bad={jobTone(job) === 'bad'}>{jobState(job)}</span></h2>
 						<div class="mono cmdfull">{job.kind === 'create' ? jobCmd(job) : `$ ${job.cmd}`}</div>
 					</div>
 					{#if job.state === 'running'}
 						<button type="button" class="btn md danger" disabled={busy === job.id} onclick={() => job && stop(job)}><Icon name="stop" size={12} />Stop</button>
 					{/if}
 				</div>
-				<div class="muted small meta">
+				<div class="muted small meta num">
 					env {job.env}{job.project ? ` · workspace ${job.project}` : ''} · <span style:color={agentColor(job.agent)}>{job.agent}</span>{job.session ? ` (${job.session})` : ''} · started
 					{stamp(job.started_at)}{job.ms !== null ? ` · took ${took(job.ms)}` : ''} · {bytes(job.bytes)} of output
 				</div>
@@ -402,17 +402,26 @@
 		color: var(--warning);
 	}
 
+	/* Env tiles sharing hairlines: the gap shows the rule behind them. */
 	.envs {
 		display: grid;
 		grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-		gap: 12px;
+		gap: 1px;
+		background: var(--rule);
+		border: 1px solid var(--rule);
 	}
 
 	.wide {
 		grid-column: 1 / -1;
 	}
 
+	.envs .empty {
+		background: var(--panel);
+		border: 0;
+	}
+
 	.env {
+		background: var(--panel);
 		padding: 14px 16px;
 		display: flex;
 		flex-direction: column;
@@ -421,8 +430,14 @@
 	}
 
 	.env.on {
-		border-color: var(--selected-border);
 		background: var(--selected);
+		box-shadow: inset 0 0 0 1px var(--selected-border);
+	}
+
+	/* Not there yet: a dashed slot while it builds. */
+	.env.creating {
+		outline: 1px dashed var(--line);
+		outline-offset: -1px;
 	}
 
 	.r1 {
@@ -431,48 +446,20 @@
 		gap: 8px;
 	}
 
+	/* Names are values: keep their case. */
 	.nm {
-		font-size: 15px;
-		font-weight: 600;
+		font-size: 13px;
+		color: var(--text);
+		text-transform: none;
+		letter-spacing: normal;
 		margin-right: auto;
 		overflow-wrap: anywhere;
 	}
 
-	.st {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		font-size: 11px;
-		font-weight: 600;
-		padding: 1px 8px;
-		border-radius: 9px;
-		background: var(--hover);
-		color: var(--muted);
-		white-space: nowrap;
-		font-family: Inter, system-ui, sans-serif;
-	}
-
-	.st .spin {
+	.tag .spin {
 		width: 10px;
 		height: 10px;
-	}
-
-	.st-ready,
-	.st.t-ok {
-		background: color-mix(in srgb, var(--running) 16%, transparent);
-		color: var(--running);
-	}
-
-	.st-creating,
-	.st.t-run {
-		background: var(--primary-soft);
-		color: var(--primary-soft-text);
-	}
-
-	.st-failed,
-	.st.t-bad {
-		background: var(--danger-bg);
-		color: var(--danger);
+		margin-right: 6px;
 	}
 
 	.base {
@@ -490,23 +477,10 @@
 		display: none;
 	}
 
-	.sc {
-		font-size: 11px;
-		padding: 1px 6px;
-		border-radius: 4px;
-		background: var(--hover);
+	/* Package and secret names are values: keep their case. */
+	.val {
+		text-transform: none;
 		color: var(--text-2);
-		white-space: nowrap;
-	}
-
-	.sc.net {
-		background: var(--warning-bg);
-		color: var(--warning);
-	}
-
-	.sc.key {
-		background: var(--primary-soft);
-		color: var(--primary-soft-text);
 	}
 
 	.small {
@@ -529,12 +503,6 @@
 		margin-top: auto;
 	}
 
-	.acts .btn[aria-pressed='true'] {
-		border-color: var(--primary);
-		color: var(--primary-soft-text);
-		background: var(--primary-soft);
-	}
-
 	.cols {
 		display: grid;
 		grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
@@ -546,7 +514,6 @@
 		display: flex;
 		flex-direction: column;
 		min-height: 0;
-		padding: 12px 8px 8px;
 		max-height: 640px;
 	}
 
@@ -554,12 +521,8 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		padding: 0 6px 8px;
-	}
-
-	h2 {
-		font-size: 15px;
-		font-weight: 600;
+		padding: 10px 14px;
+		border-bottom: 1px solid var(--rule);
 	}
 
 	.jh h2 {
@@ -579,17 +542,20 @@
 		overflow-y: auto;
 		display: flex;
 		flex-direction: column;
-		gap: 2px;
+	}
+
+	.jl .empty {
+		margin: 12px;
 	}
 
 	.job {
 		display: grid;
-		grid-template-columns: 10px auto minmax(0, 1fr) auto;
+		grid-template-columns: 8px auto minmax(0, 1fr) auto;
 		align-items: center;
-		gap: 2px 8px;
-		padding: 8px 10px;
+		gap: 4px 10px;
+		padding: 9px 14px;
 		border: 0;
-		border-radius: 6px;
+		border-bottom: 1px solid var(--border-soft);
 		background: transparent;
 		text-align: left;
 		font-size: 13px;
@@ -602,6 +568,7 @@
 
 	.job[aria-selected='true'] {
 		background: var(--selected);
+		box-shadow: inset 0 0 0 1px var(--selected-border);
 	}
 
 	.jid {
@@ -636,7 +603,7 @@
 
 	.more {
 		align-self: center;
-		margin-top: 6px;
+		margin: 8px 0;
 	}
 
 	.detail {
@@ -661,10 +628,15 @@
 		gap: 4px;
 	}
 
+	/* The job id is a value: keep its case. */
 	.titles h2 {
 		display: flex;
 		align-items: center;
 		gap: 10px;
+		font-size: 13px;
+		color: var(--text);
+		text-transform: none;
+		letter-spacing: normal;
 	}
 
 	.cmdfull {
@@ -696,10 +668,9 @@
 	.out {
 		margin: 0;
 		background: var(--ground);
-		border: 1px solid var(--border);
-		border-radius: 8px;
+		border: 1px solid var(--rule);
 		padding: 10px 12px;
-		font-family: 'JetBrains Mono', ui-monospace, monospace;
+		font-family: var(--font-mono);
 		font-size: 12px;
 		line-height: 1.5;
 		color: var(--text-2);
@@ -724,34 +695,39 @@
 	.form .check input {
 		width: 18px;
 		height: 18px;
-		accent-color: var(--running);
 	}
 
+	/* Square segments sharing edges; the picked one lights up. */
 	.seg {
 		display: inline-flex;
 		align-self: flex-start;
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		padding: 3px;
-		gap: 3px;
-		background: var(--ground);
 	}
 
 	.segbtn {
+		position: relative;
 		height: 32px;
 		padding: 0 12px;
 		display: inline-flex;
 		align-items: center;
-		border-radius: 6px;
-		font-size: 13px;
+		border: 1px solid var(--line);
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 500;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
 		color: var(--muted);
 		cursor: pointer;
 	}
 
+	.segbtn + .segbtn {
+		margin-left: -1px;
+	}
+
 	.segbtn.on {
-		background: var(--hover);
-		color: var(--text);
-		font-weight: 600;
+		z-index: 1;
+		background: var(--accent-tint);
+		color: var(--accent);
+		border-color: var(--accent-2);
 	}
 
 	.segbtn input {

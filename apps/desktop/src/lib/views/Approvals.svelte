@@ -93,15 +93,16 @@
 	<div class="list">
 		{#each items as a (a.id)}
 			{@const t = left(a)}
-			<article class="panel card" aria-labelledby="ap-{a.id}">
+			<article class="card" aria-labelledby="ap-{a.id}">
 				<div class="r1">
-					<span class="kindtag k-{a.kind}">{KIND[a.kind] ?? a.kind}</span>
+					<span class="tag k-{a.kind}" class:ask={a.status === 'pending'}>{KIND[a.kind] ?? a.kind}</span>
 					<h2 id="ap-{a.id}" class="subject mono">{a.subject}</h2>
 					<span class="mono faint">{a.id}</span>
 					{#if a.status === 'pending' && t !== null}
-						<span class="exp" class:soon={t < 3600} title="Expires {stamp(a.expires_at)}; then it counts as denied">{t > 0 ? `expires in ${span(t, true)}` : 'expiring'}</span>
+						<span class="exp num" class:soon={t < 3600} title="Expires {stamp(a.expires_at)}; then it counts as denied">{t > 0 ? `expires in ${span(t, true)}` : 'expiring'}</span>
 					{:else if a.status !== 'pending'}
-						<span class="st st-{a.status}">{a.status}{a.decided_by ? ` by ${a.decided_by}` : ''} · {ago(a.decided_at ?? a.created_at, suite.now)}</span>
+						{@const tone = a.status === 'approved' ? 'ok' : a.status === 'denied' || a.status === 'expired' ? 'bad' : ''}
+						<span class="st num"><span class="tag {tone}">{a.status}</span>{a.decided_by ? ` by ${a.decided_by}` : ''} · {ago(a.decided_at ?? a.created_at, suite.now)}</span>
 					{/if}
 				</div>
 				<div class="who">
@@ -184,12 +185,12 @@
 				{/if}
 			</article>
 		{:else}
-			<div class="empty panel">
+			<div class="empty">
 				{#if problem}{problem.offline ? 'Start the daemon to see approvals.' : problem.message}{:else if suite.online === false}Start the daemon to see approvals.{:else if loading}Loading…{:else if tab === 'pending'}Nothing is waiting for you. Agents ask here when they need a scope, want to delete many items, add a plugin, or give an environment network access or secrets.{:else}No decisions yet.{/if}
 			</div>
 		{/each}
-		{#if next}<button type="button" class="btn md outline more" disabled={loading} onclick={() => load(true)}>Load more</button>{/if}
 	</div>
+	{#if next}<button type="button" class="btn md outline more" disabled={loading} onclick={() => load(true)}>Load more</button>{/if}
 </div>
 
 <style>
@@ -203,13 +204,22 @@
 		padding-bottom: 16px;
 	}
 
+	/* Approval tiles sharing hairlines: the gap shows the rule behind them. */
 	.list {
 		display: flex;
 		flex-direction: column;
-		gap: 12px;
+		gap: 1px;
+		background: var(--rule);
+		border: 1px solid var(--rule);
+	}
+
+	.list .empty {
+		background: var(--panel);
+		border: 0;
 	}
 
 	.card {
+		background: var(--panel);
 		padding: 16px 18px;
 		display: flex;
 		flex-direction: column;
@@ -223,25 +233,12 @@
 		flex-wrap: wrap;
 	}
 
-	.kindtag {
-		font-size: 11px;
-		font-weight: 600;
-		padding: 2px 8px;
-		border-radius: 9px;
-		background: var(--warning-bg);
-		color: var(--warning);
-		white-space: nowrap;
-	}
-
-	.k-delete,
-	.k-terminal {
-		background: var(--danger-bg);
-		color: var(--danger);
-	}
-
+	/* The subject is a value: keep its case. */
 	.subject {
-		font-size: 14px;
-		font-weight: 600;
+		font-size: 13px;
+		color: var(--text);
+		text-transform: none;
+		letter-spacing: normal;
 		overflow-wrap: anywhere;
 	}
 
@@ -258,16 +255,11 @@
 	.st {
 		margin-left: auto;
 		font-size: 12px;
-		font-weight: 600;
+		color: var(--muted);
 	}
 
-	.st-approved {
-		color: var(--running);
-	}
-
-	.st-denied,
-	.st-expired {
-		color: var(--danger);
+	.st .tag {
+		margin-right: 2px;
 	}
 
 	.who {
@@ -312,13 +304,11 @@
 	.items {
 		list-style: none;
 		margin: 0;
-		padding: 8px 10px;
-		background: var(--raised);
-		border: 1px solid var(--border);
-		border-radius: 8px;
+		padding: 0;
+		background: var(--ground);
+		border: 1px solid var(--rule);
 		display: flex;
 		flex-direction: column;
-		gap: 6px;
 		max-height: 240px;
 		overflow-y: auto;
 	}
@@ -328,22 +318,27 @@
 		align-items: center;
 		gap: 8px;
 		min-width: 0;
+		padding: 6px 10px;
+		border-bottom: 1px solid var(--border-soft);
+	}
+
+	.items li:last-child {
+		border-bottom: 0;
 	}
 
 	.diff {
 		white-space: pre-wrap;
 		background: var(--ground);
-		border: 1px solid var(--border);
-		border-radius: 6px;
+		border: 1px solid var(--rule);
 		padding: 10px;
 	}
 
 	.add {
-		background: color-mix(in srgb, var(--running) 22%, transparent);
+		background: var(--diff-add);
 	}
 
 	.del {
-		background: color-mix(in srgb, var(--danger) 22%, transparent);
+		background: var(--diff-del);
 		text-decoration: line-through;
 	}
 

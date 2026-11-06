@@ -198,6 +198,32 @@ export function capTimeline(events: TimelineEvent[], max: number): { events: Tim
 	return { events: events.slice(0, max), next: cut && `b${Number(cut.id.slice(1)) + 1}` };
 }
 
+/** Activity in one time slot of a barcode. */
+export interface Bucket {
+	calls: number;
+	writes: number;
+	failed: number;
+}
+
+/**
+ * Activity per time slot, oldest first: `n` slots of `spanMs / n` ending at `now`, from the rows
+ * held (notes and session ends are not activity). With `agent`, only that agent's rows.
+ */
+export function buckets(rows: readonly Row[], now: number, spanMs: number, n: number, agent?: string): Bucket[] {
+	const out = Array.from({ length: n }, () => ({ calls: 0, writes: 0, failed: 0 }));
+	const start = now - spanMs;
+	for (const r of rows) {
+		if (r.note || r.tool === 'session' || (agent !== undefined && r.agent !== agent)) continue;
+		const t = Date.parse(r.ts);
+		if (!(t >= start && t <= now)) continue;
+		const b = out[Math.min(n - 1, Math.floor(((t - start) * n) / spanMs))];
+		b.calls++;
+		if (r.write) b.writes++;
+		if (r.failed) b.failed++;
+	}
+	return out;
+}
+
 /** Stream filter: `all`, `writes`, or an agent id. */
 export function shown(r: Row, filter: string): boolean {
 	return filter === 'all' || (filter === 'writes' ? r.write : r.agent === filter);

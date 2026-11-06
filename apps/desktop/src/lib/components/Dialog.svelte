@@ -42,8 +42,7 @@
 <style>
 	dialog {
 		padding: 0;
-		border: 1px solid var(--border);
-		border-radius: 12px;
+		border: 1px solid var(--line);
 		background: var(--panel);
 		color: var(--text);
 		width: min(480px, calc(100vw - 48px));
@@ -55,7 +54,7 @@
 	}
 
 	dialog::backdrop {
-		background: rgb(0 0 0 / 0.5);
+		background: var(--scrim);
 	}
 
 	dialog[open] {
@@ -76,15 +75,26 @@
 		gap: 14px;
 	}
 
+	/* The title reads as a title here, not as a section label. */
 	h2 {
-		font-size: 16px;
-		font-weight: 600;
+		font-family: var(--font);
+		font-size: 18px;
+		font-weight: 400;
+		letter-spacing: -0.01em;
+		text-transform: none;
+		color: var(--text);
+	}
+
+	h2::before {
+		display: none;
 	}
 
 	.actions {
 		display: flex;
 		justify-content: flex-end;
 		gap: 8px;
-		margin-top: 4px;
+		margin: 6px -20px -20px;
+		padding: 12px 20px;
+		border-top: 1px solid var(--rule);
 	}
 </style>

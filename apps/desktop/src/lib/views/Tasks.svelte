@@ -247,7 +247,7 @@
 	<div class="board" aria-busy={loading}>
 		{#each COLUMNS as c (c.id)}
 			<section
-				class="col panel"
+				class="col"
 				class:over={over === c.id}
 				aria-labelledby="col-{c.id}"
 				ondragover={(e) => {
@@ -264,6 +264,7 @@
 						<article
 							class="card"
 							class:dragging={dragging === t.id}
+							class:free={t.status !== 'done' && !t.assignee && (!t.claim || (left !== null && left <= 0))}
 							draggable="true"
 							ondragstart={(e) => {
 								dragging = t.id;
@@ -273,8 +274,8 @@
 						>
 							<div class="r1">
 								<span class="mono faint">{t.id}</span>
-								<span class="prio {prio(t.priority)}" title="Priority {t.priority} of 5 (1 is most urgent)">P{t.priority}</span>
-								{#each t.labels as l (l)}<span class="lbl">{l}</span>{/each}
+								<span class="tag prio {prio(t.priority)}" title="Priority {t.priority} of 5 (1 is most urgent)">P{t.priority}</span>
+								{#each t.labels as l (l)}<span class="tag lbl">{l}</span>{/each}
 								{#if !project && t.project}<span class="proj-name ellipsis">{t.project.name}</span>{/if}
 							</div>
 							<button type="button" class="title" data-task={t.id} aria-keyshortcuts="[ ] Alt+ArrowLeft Alt+ArrowRight" title="Open (Enter) · move with [ and ]" onclick={() => edit(t)} onkeydown={(e) => cardKey(e, t)}
@@ -387,53 +388,54 @@
 		min-width: 180px;
 	}
 
+	/* Four columns sharing hairlines: the gap shows the rule behind them. */
 	.board {
 		flex: 1;
 		min-height: 0;
 		display: grid;
 		grid-template-columns: repeat(4, minmax(200px, 1fr));
-		gap: 12px;
+		gap: 1px;
+		background: var(--rule);
+		border: 1px solid var(--rule);
 		overflow-x: auto;
-		padding-bottom: 12px;
 	}
 
 	.col {
 		display: flex;
 		flex-direction: column;
 		min-height: 0;
-		padding: 12px 10px;
-		gap: 10px;
-		transition: border-color 0.12s;
+		padding: 14px 12px;
+		gap: 12px;
+		background: var(--panel);
 	}
 
 	.col.over {
-		border-color: var(--primary);
 		background: var(--selected);
+		box-shadow: inset 0 0 0 1px var(--selected-border);
 	}
 
 	.ch {
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		font-size: 13px;
-		font-weight: 600;
-		padding: 0 4px;
+		padding: 0 2px;
+	}
+
+	/* The column's status square stands in for the heading's own marker. */
+	.ch::before {
+		display: none;
 	}
 
 	.n {
 		margin-left: auto;
-		font-size: 12px;
-		font-weight: 500;
-		color: var(--muted);
-		background: var(--hover);
-		border-radius: 10px;
-		padding: 0 8px;
+		color: var(--faint);
+		font-variant-numeric: tabular-nums;
 	}
 
 	.cdot {
-		width: 8px;
-		height: 8px;
-		border-radius: 4px;
+		flex: none;
+		width: 7px;
+		height: 7px;
 		background: var(--faint);
 	}
 
@@ -461,12 +463,16 @@
 	.card {
 		background: var(--raised);
 		border: 1px solid var(--border);
-		border-radius: 10px;
 		padding: 10px 12px;
 		display: flex;
 		flex-direction: column;
 		gap: 6px;
 		cursor: grab;
+	}
+
+	/* Nobody has it yet: the not-yet dashed edge. */
+	.card.free {
+		border: 1px dashed var(--line);
 	}
 
 	.card.dragging {
@@ -476,41 +482,26 @@
 	.r1 {
 		display: flex;
 		align-items: center;
+		flex-wrap: wrap;
 		gap: 6px;
 		font-size: 11px;
 		min-width: 0;
 	}
 
-	.prio {
-		font-weight: 700;
-		font-size: 10px;
-		padding: 0 5px;
-		border-radius: 4px;
-		background: var(--hover);
-		color: var(--muted);
-	}
-
 	.prio.p1 {
-		background: var(--danger-bg);
 		color: var(--danger);
+		border-color: var(--danger-border);
+		background: var(--danger-bg);
 	}
 
 	.prio.p2 {
-		background: var(--warning-bg);
 		color: var(--warning);
+		border-color: var(--warning-border);
+		background: var(--warning-bg);
 	}
 
 	.prio.p4 {
 		color: var(--faint);
-	}
-
-	.lbl {
-		font-size: 10px;
-		font-weight: 600;
-		color: var(--primary-soft-text);
-		background: var(--primary-soft);
-		border-radius: 4px;
-		padding: 0 5px;
 	}
 
 	.proj-name {
@@ -525,14 +516,14 @@
 		padding: 0;
 		text-align: left;
 		font-size: 13px;
-		font-weight: 600;
+		font-weight: 500;
 		color: var(--text);
 		overflow-wrap: anywhere;
 		line-height: 1.4;
 	}
 
 	.title:hover {
-		color: var(--primary);
+		color: var(--accent);
 	}
 
 	.meta {
@@ -545,9 +536,10 @@
 	}
 
 	.adot {
+		flex: none;
 		width: 8px;
 		height: 8px;
-		border-radius: 4px;
+		border-radius: 50%;
 	}
 
 	.claim {
@@ -564,10 +556,13 @@
 		color: var(--faint);
 	}
 
+	/* An empty column is an empty slot. */
 	.none {
 		font-size: 12px;
 		color: var(--faint);
-		padding: 8px 4px;
+		padding: 14px 8px;
+		text-align: center;
+		border: 1px dashed var(--line);
 	}
 
 	.form {

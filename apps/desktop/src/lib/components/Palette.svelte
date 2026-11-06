@@ -22,7 +22,7 @@
 		['h-remote', 'Remote access'],
 		['h-engine', 'Search engine and limits'],
 		['h-data', 'Data and snapshots'],
-		['h-look', 'Appearance']
+		['h-look', 'Keyboard']
 	];
 
 	let el = $state<HTMLDialogElement>();
@@ -82,9 +82,10 @@
 			{ kind: 'action', id: 'ask', label: 'Ask an agent…', keywords: 'question', run: () => {} },
 			...VIEWS.map(view),
 			...SECTIONS.map(([id, label]): Row => ({ kind: 'action', id: `settings:${id}`, label: `Settings: ${label}`, keywords: 'preferences', run: () => suite.showSettings(id) })),
-			{ kind: 'action', id: 'theme-dark', label: 'Theme: dark', keywords: 'appearance colors', run: () => suite.setTheme('dark') },
-			{ kind: 'action', id: 'theme-light', label: 'Theme: light', keywords: 'appearance colors', run: () => suite.setTheme('light') },
-			{ kind: 'action', id: 'theme-system', label: 'Theme: match Windows', keywords: 'appearance colors system', run: () => suite.setTheme('system') },
+			{ kind: 'action', id: 'map-mode', label: suite.mapMode === '3d' ? 'The Border: show the 2D graph' : 'The Border: show the 3D terrain', keywords: 'map graph terrain toggle', run: () => {
+					suite.setMapMode(suite.mapMode === '3d' ? '2d' : '3d');
+					suite.view = 'map';
+				} },
 			{ kind: 'action', id: 'terminal', label: 'Toggle the terminal', keywords: 'cli console log', run: () => suite.setDock(!suite.dockOpen, 'terminal') }
 		];
 	}
@@ -368,8 +369,7 @@
 		padding: 0;
 		width: min(680px, calc(100vw - 48px));
 		max-height: 72vh;
-		border: 1px solid var(--border);
-		border-radius: 12px;
+		border: 1px solid var(--line);
 		background: var(--panel);
 		color: var(--text);
 		box-shadow: var(--shadow);
@@ -379,10 +379,18 @@
 	.pal[open] {
 		display: flex;
 		flex-direction: column;
+		animation: rise 0.14s ease-out;
 	}
 
 	.pal::backdrop {
-		background: rgb(0 0 0 / 0.45);
+		background: var(--scrim);
+	}
+
+	@keyframes rise {
+		from {
+			opacity: 0;
+			transform: translateY(6px);
+		}
 	}
 
 	.top {
@@ -390,7 +398,7 @@
 		align-items: center;
 		gap: 10px;
 		padding: 12px 14px;
-		border-bottom: 1px solid var(--border-soft);
+		border-bottom: 1px solid var(--rule);
 		color: var(--muted);
 	}
 
@@ -406,12 +414,6 @@
 
 	.q::placeholder {
 		color: var(--faint);
-	}
-
-	.btn[aria-pressed='true'] {
-		border-color: var(--primary);
-		background: var(--primary-soft);
-		color: var(--primary-soft-text);
 	}
 
 	.list {
@@ -430,7 +432,6 @@
 		gap: 10px;
 		min-height: 38px;
 		padding: 0 10px;
-		border-radius: 8px;
 		cursor: pointer;
 		min-width: 0;
 	}
@@ -438,6 +439,10 @@
 	.row[aria-selected='true'] {
 		background: var(--selected);
 		box-shadow: inset 0 0 0 1px var(--selected-border);
+	}
+
+	.row[aria-selected='true'] .ic {
+		color: var(--accent);
 	}
 
 	.ic {
@@ -468,11 +473,11 @@
 
 	.badge {
 		margin-left: auto;
+		font-family: var(--font-mono);
 		font-size: 11px;
-		color: var(--muted);
-		background: var(--hover);
-		border-radius: 9px;
-		padding: 1px 8px;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		color: var(--faint);
 		white-space: nowrap;
 	}
 
@@ -487,8 +492,11 @@
 		display: flex;
 		gap: 14px;
 		padding: 8px 14px;
-		border-top: 1px solid var(--border-soft);
+		border-top: 1px solid var(--rule);
+		font-family: var(--font-mono);
 		font-size: 11px;
+		letter-spacing: 0.04em;
+		text-transform: uppercase;
 	}
 
 	.sp {
@@ -498,7 +506,6 @@
 	kbd {
 		font: inherit;
 		border: 1px solid var(--line);
-		border-radius: 4px;
 		padding: 0 4px;
 		margin-right: 3px;
 	}
@@ -536,8 +543,7 @@
 
 	.qrow {
 		background: var(--raised);
-		border: 1px solid var(--border);
-		border-radius: 8px;
+		border: 1px solid var(--rule);
 		padding: 10px 12px;
 		display: flex;
 		flex-direction: column;
@@ -573,7 +579,7 @@
 		color: var(--text-2);
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
-		border-left: 2px solid var(--running);
+		border-left: 1px solid var(--accent);
 		padding-left: 10px;
 	}
 </style>

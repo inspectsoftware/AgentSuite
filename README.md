@@ -9,7 +9,7 @@ timeline, sessions, MCP over HTTP and stdio) with the Windows desktop app and it
 Phase 2 adds shared project workspaces (files), a task board with claims, agent tokens and API
 keys with scopes the human approves, the REST API `/v1`, a watcher that tells agents what changed
 on disk, and a Markdown mirror of the brain you can open in Obsidian. Phase 3 completes the app:
-a brain map, drawers with version diffs, approvals, the task board, files, the inbox, and a
+The Border (the brain as a map), drawers with version diffs, approvals, the task board, files, the inbox, and a
 command palette that can ask an agent a question. Phase 4 lets agents run code in sandboxed
 environments and write their own tools as WebAssembly plugins you approve once, and adds webhooks,
 TypeScript and Python SDKs and the `atoma` CLI. Phase 5 adds connectors to this computer
@@ -32,9 +32,14 @@ Atoma (`Atoma.exe`) shows what your agents do with the brain, as they do it:
   agent or writes, or pause the stream.
 - **Memories**: hybrid search, kinds, flagged and forgotten; each memory with its history and
   links; edit, pin, forget, restore, revert to an older version, or write a new one.
-- **Brain map**: every entity, and with a switch every memory, as a graph (WebGL, smooth at
-  50,000 nodes) with links between them; filter by kind, agent, dates or a project's
-  neighbourhood, search to highlight, focus on one node. It stays live while agents write.
+- **The Border**: the brain as a terrain where your agents live. Each agent is a peak, as tall
+  as the memories it wrote; its memories are points on its slopes (the more important, the
+  higher), the projects sit on the ridges between the agents that worked on them, and dashed
+  borders run where one agent's ground meets another's. Select a peak for its model, sessions,
+  calls and projects; new writes land as you watch. **Graph** switches to every entity, and
+  with a switch every memory, as a graph (WebGL, smooth at 50,000 nodes) with links between
+  them; filter by kind, agent, dates or a project's neighbourhood, search to highlight, focus
+  on one node. Both stay live while agents write.
 - **Tasks**: the board by status and project, with assignee, claim and lease countdown,
   priority and dependencies; create, edit, reassign, cancel (with Undo) or release a stale claim.
 - **Files**: each project's workspace as a tree, with a preview, versions with a diff and restore.
@@ -44,7 +49,7 @@ Atoma (`Atoma.exe`) shows what your agents do with the brain, as they do it:
 - **Timeline** of everything that happened, **Agents** (open and recent sessions) and
   **Settings** (connect Claude Desktop and Claude Code, agents and keys with their scopes,
   watched folders, connectors (calendars, git repos, the browsers found), remote access, sync
-  repo, export and import, snapshots and restore, engine and limits, start at sign-in, theme).
+  repo, export and import, snapshots and restore, engine and limits, start at sign-in).
 - A **drawer** opens over any view for an entity, an agent or a memory: its memories, files,
   tasks, links and every version with a word diff and one-click restore; an agent's scopes,
   keys and sessions.
@@ -53,9 +58,11 @@ Atoma (`Atoma.exe`) shows what your agents do with the brain, as they do it:
 
 ![Memories: search, kinds, a memory with its details and history](docs/screenshots/memories.png)
 
-![Brain map: entities and their links, coloured by kind](docs/screenshots/map.png)
+![The Border: each agent a peak, its memories on the slopes, one agent selected](docs/screenshots/border.png)
 
 ![Approvals: a scope request with its preview, and a note for the agent](docs/screenshots/approvals.png)
+
+![An agent's drawer: its harness (scopes, the agent, the tools of its recent calls), sessions and scopes](docs/screenshots/agent-drawer.png)
 
 **Ctrl+K** opens the command palette over everything: memories, entities, agents, tasks, files,
 approvals and actions (`>` actions, `@` agents, `#` entities). `?` asks a connected agent a

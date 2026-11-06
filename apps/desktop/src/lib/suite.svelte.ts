@@ -1,5 +1,4 @@
 import { listen } from '@tauri-apps/api/event';
-import { getCurrentWindow } from '@tauri-apps/api/window';
 import { api, call, describe, qs, toProblem, type Problem, type Session, type Status, type TimelineEvent } from './api';
 import { sid } from './format';
 import { fromTimeline, toRow, WRITE_TOOLS, type LiveEvent, type Row } from './live';
@@ -7,12 +6,13 @@ import { store } from './store';
 import { term } from './term.svelte';
 
 export type View = 'live' | 'map' | 'memories' | 'tasks' | 'files' | 'timeline' | 'agents' | 'approvals' | 'inbox' | 'envs' | 'plugins' | 'settings';
-export type Theme = 'dark' | 'light' | 'system';
+/** The Border: the 3D terrain of agents, or the 2D graph of entities and links. */
+export type MapMode = '3d' | '2d';
 
 /** The sidebar, in order. */
 export const VIEWS: { id: View; label: string }[] = [
 	{ id: 'live', label: 'Live' },
-	{ id: 'map', label: 'Brain map' },
+	{ id: 'map', label: 'The Border' },
 	{ id: 'memories', label: 'Memories' },
 	{ id: 'tasks', label: 'Tasks' },
 	{ id: 'files', label: 'Files' },
@@ -114,11 +114,9 @@ class Suite {
 	mapFocus = $state<string | null>(null);
 	/** A Settings section to scroll to (its heading id). */
 	settingsAt = $state<string | null>(null);
-	/** The theme on screen (`system` resolved), for what reads colors in script (the map). */
-	dark = $state(true);
 	dockOpen = $state(store.get('dock.open') !== '0');
 	dockTab = $state<'terminal' | 'log'>('terminal');
-	theme = $state<Theme>((store.get('theme') as Theme) || 'dark');
+	mapMode = $state<MapMode>(store.get('map.mode') === '2d' ? '2d' : '3d');
 	/** Ticks every second, for ages and uptimes. */
 	now = $state(Date.now());
 
@@ -130,8 +128,6 @@ class Suite {
 	private countsSoon = false;
 
 	async init(): Promise<void> {
-		this.applyTheme();
-		matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => this.applyTheme());
 		const info = await call<{ home: string; version: string }>('app_info').catch(() => null);
 		this.home = info?.home ?? '';
 		this.version = info?.version ?? '';
@@ -525,20 +521,9 @@ class Suite {
 		this.toast(describe(p), { error: true });
 	}
 
-	setTheme(t: Theme): void {
-		this.theme = t;
-		store.set('theme', t);
-		this.applyTheme();
-	}
-
-	private applyTheme(): void {
-		const dark = this.theme === 'system' ? matchMedia('(prefers-color-scheme: dark)').matches : this.theme === 'dark';
-		document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-		this.dark = dark;
-		// The native title bar follows too.
-		getCurrentWindow()
-			.setTheme(this.theme === 'system' ? null : this.theme)
-			.catch(() => {});
+	setMapMode(m: MapMode): void {
+		this.mapMode = m;
+		store.set('map.mode', m);
 	}
 
 	setDock(open: boolean, tab?: 'terminal' | 'log'): void {

@@ -5,7 +5,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 import { describe as describeProblem, qs, toProblem } from './api';
 import { readKey, parseValue, setKey, tomlValue } from './config';
 import { agentColor, ago, bytes, clock, sid, span } from './format';
-import { bare, capTimeline, fromTimeline, outcome, shown, toRow, type LiveEvent } from './live';
+import { bare, buckets, capTimeline, fromTimeline, outcome, shown, toRow, type LiveEvent } from './live';
 import { History, daemonInTheWay, needsStoppedDaemon, replaceRefusal, splitArgs } from './terminal';
 
 const call = (over: Partial<Extract<LiveEvent, { type: 'call' }>> = {}): LiveEvent => ({
@@ -22,6 +22,32 @@ const call = (over: Partial<Extract<LiveEvent, { type: 'call' }>> = {}): LiveEve
 	summary: 'brain_search "sync" -> 2 results',
 	preview: '{"results":[{"id":"m1"},{"id":"m2"}],"mode":"hybrid"}',
 	...over
+});
+
+describe('activity barcode', () => {
+	const now = Date.parse('2026-10-22T14:40:00.000Z');
+	const at = (s: number, over: Partial<Extract<LiveEvent, { type: 'call' }>> = {}, key = `k${s}`) => toRow(call({ ts: new Date(now - s * 1000).toISOString(), ...over }), key)!;
+
+	it('puts each row in its slot, oldest first, and leaves notes and old rows out', () => {
+		const rows = [
+			at(5),
+			at(5, { tool: 'brain_remember', summary: 'brain_remember m9' }, 'w'),
+			at(65, { ok: false, error: 'rate_limited' }, 'f'),
+			at(700),
+			{ ...at(5), note: true, key: 'n' }
+		];
+		const b = buckets(rows, now, 600_000, 10);
+		expect(b).toHaveLength(10);
+		expect(b[9]).toEqual({ calls: 2, writes: 1, failed: 0 });
+		expect(b[8]).toEqual({ calls: 1, writes: 0, failed: 1 });
+		expect(b.slice(0, 8).every((x) => x.calls === 0)).toBe(true);
+	});
+
+	it('counts one agent only when asked', () => {
+		const rows = [at(5), at(6, { agent: 'codex' }, 'c')];
+		expect(buckets(rows, now, 600_000, 4, 'codex')[3].calls).toBe(1);
+		expect(buckets(rows, now, 600_000, 4)[3].calls).toBe(2);
+	});
 });
 
 describe('live stream rows', () => {

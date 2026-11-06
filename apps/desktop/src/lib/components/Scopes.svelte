@@ -75,7 +75,16 @@
 		padding: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 2px;
+		border-top: 1px solid var(--rule);
+	}
+
+	/* Ruled rows; --hover shows on the raised rows Settings puts this in as well. */
+	.scopes > li {
+		border-bottom: 1px solid var(--border-soft);
+	}
+
+	.scopes > li.muted {
+		padding: 8px;
 	}
 
 	.sw {
@@ -83,16 +92,20 @@
 		align-items: center;
 		gap: 10px;
 		min-height: 32px;
+		padding: 0 8px;
 		font-size: 13px;
 		min-width: 0;
 		cursor: pointer;
+	}
+
+	.sw:hover {
+		background: var(--hover);
 	}
 
 	.sw input {
 		width: 18px;
 		height: 18px;
 		flex: 0 0 18px;
-		accent-color: var(--running);
 	}
 
 	.mono {

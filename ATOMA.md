@@ -174,7 +174,7 @@ The viewer lets the human open any part of the brain and see what's inside in tw
 
 | View | What the human sees and can do |
 | --- | --- |
-| Brain map | WebGL graph of entities and links, colored by type, sized by importance; click a node to open its drawer; filter by agent, type, or date |
+| The Border | The brain as a 3D terrain: each agent a peak as tall as its memories, its memories as points on its slopes, projects on the ridges between the agents that worked on them, borders where their ground meets; click to open an agent, project or memory. A 2D mode is the WebGL graph of entities and links, colored by type, sized by importance, filtered by agent, type, or date |
 | Drawers | Each project, person, topic, or agent opens as a panel with summary, memories, files, decisions, linked items, and version history |
 | Timeline | Scrollable feed of events, grouped by session and tagged by model; jump to any moment |
 | Live activity | Connected agents, what each is doing now, and a stop button per agent |
@@ -184,7 +184,7 @@ The viewer lets the human open any part of the brain and see what's inside in tw
 
 Editing rules: the human can edit, pin, re-tag, link, or delete anything. Human edits are recorded with author `human` and win over agent edits made in the same minute. Every item has a history tab with diff and one-click restore.
 
-Design: dark and light themes, keyboard-first, and fast. Opening a drawer should take under 100 ms. Agent colors stay consistent across every view.
+Design: one dark "instrument panel" look (charcoal ground, tiles split by hairlines, square corners, mono labels, one green accent, red only for failures), keyboard-first, and fast. Opening a drawer should take under 100 ms. Agent colors stay consistent across every view.
 
 ## Security and permissions
 

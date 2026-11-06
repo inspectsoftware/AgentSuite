@@ -68,6 +68,8 @@
 	);
 
 	const TONE: Record<string, string> = { ok: 'running', ask: 'waits for you', run: 'building', bad: 'off' };
+	/** The global tag modifier of a tone: building reads as running. */
+	const TAG: Record<string, string> = { ok: 'ok', ask: 'ask', run: 'ok', bad: 'bad' };
 	const review = () => (suite.view = 'approvals');
 </script>
 
@@ -83,8 +85,8 @@
 					<button type="button" role="option" class="row" aria-selected={picked === p.name} onclick={() => pick(p.name)}>
 						<span class="dot t-{pluginTone(p.state)}" aria-label={TONE[pluginTone(p.state)]}></span>
 						<span class="mono nm ellipsis">{p.name}</span>
-						<span class="st t-{pluginTone(p.state)}">{p.state}</span>
-						<span class="small sub2 ellipsis">v{p.version} · {p.language} · {plural(p.calls, 'call', 'calls')}{p.latest ? ` · v${p.latest.version} ${p.latest.state}` : ''}</span>
+						<span class="tag {TAG[pluginTone(p.state)]} t-{pluginTone(p.state)}">{p.state}</span>
+						<span class="small sub2 num ellipsis">v{p.version} · {p.language} · {plural(p.calls, 'call', 'calls')}{p.latest ? ` · v${p.latest.version} ${p.latest.state}` : ''}</span>
 					</button>
 				{:else}
 					<div class="empty">
@@ -99,20 +101,20 @@
 				{@const latest = detail.latest}
 				<div class="dh">
 					<h2 class="mono">{detail.name}</h2>
-					<span class="st t-{pluginTone(detail.state)}">{detail.state}</span>
-					<span class="muted small">v{detail.version} · {detail.language} · tool <span class="mono">{detail.tool}</span> · {plural(detail.calls, 'call', 'calls')}</span>
+					<span class="tag {TAG[pluginTone(detail.state)]} t-{pluginTone(detail.state)}">{detail.state}</span>
+					<span class="muted small num">v{detail.version} · {detail.language} · tool <span class="mono">{detail.tool}</span> · {plural(detail.calls, 'call', 'calls')}</span>
 				</div>
 				<div class="chips">
-					{#each detail.capabilities as c (c)}<span class="sc mono" title={capText(c)}>{c}</span>{:else}<span class="faint small">no capabilities: it only computes on its input</span>{/each}
-					{#each detail.http_allow ?? [] as d (d)}<span class="sc mono net" title="http-fetch may reach it">{d}</span>{/each}
+					{#each detail.capabilities as c (c)}<span class="tag" title={capText(c)}>{c}</span>{:else}<span class="faint small">no capabilities: it only computes on its input</span>{/each}
+					{#each detail.http_allow ?? [] as d (d)}<span class="tag dom" title="http-fetch may reach it">{d}</span>{/each}
 				</div>
 				{#if detail.state === 'pending'}
-					<div class="ask"><span>This version waits for your approval{detail.approval ? ` (${detail.approval})` : ''}.</span><button type="button" class="btn sm primary" onclick={review}>Review in Approvals</button></div>
+					<div class="note"><span>This version waits for your approval{detail.approval ? ` (${detail.approval})` : ''}.</span><button type="button" class="btn sm primary" onclick={review}>Review in Approvals</button></div>
 				{:else if detail.note}
 					<p class="small muted">{detail.note}</p>
 				{/if}
 				{#if latest}
-					<div class="ask">
+					<div class="note">
 						<span>v{latest.version} is {latest.state}{latest.note ? `: ${latest.note}` : ''}{latest.errors?.length ? `: ${latest.errors.join('; ')}` : ''}</span>
 						{#if latest.state === 'pending'}<button type="button" class="btn sm primary" onclick={review}>Review in Approvals</button>{/if}
 					</div>
@@ -143,7 +145,7 @@
 						<tbody>
 							{#each calls ?? [] as e (e.id)}
 								<tr>
-									<td class="small nowrap" title={stamp(e.ts)}>{ago(e.ts, suite.now)}</td>
+									<td class="small nowrap num" title={stamp(e.ts)}>{ago(e.ts, suite.now)}</td>
 									<td class="small"><span style:color={agentColor(e.agent ?? '')}>{e.agent}</span>{e.session ? ` · ${e.session}` : ''}</td>
 									<td class="small" class:bad={e.summary.includes('failed')}>{bare(detail.tool, e.summary)}</td>
 								</tr>
@@ -182,7 +184,6 @@
 
 	.listp {
 		min-height: 0;
-		padding: 8px;
 		display: flex;
 		flex-direction: column;
 	}
@@ -193,17 +194,20 @@
 		overflow-y: auto;
 		display: flex;
 		flex-direction: column;
-		gap: 2px;
+	}
+
+	.pl .empty {
+		margin: 12px;
 	}
 
 	.row {
 		display: grid;
-		grid-template-columns: 10px minmax(0, 1fr) auto;
+		grid-template-columns: 8px minmax(0, 1fr) auto;
 		align-items: center;
-		gap: 2px 8px;
-		padding: 8px 10px;
+		gap: 4px 10px;
+		padding: 10px 14px;
 		border: 0;
-		border-radius: 6px;
+		border-bottom: 1px solid var(--border-soft);
 		background: transparent;
 		text-align: left;
 		font-size: 13px;
@@ -216,10 +220,11 @@
 
 	.row[aria-selected='true'] {
 		background: var(--selected);
+		box-shadow: inset 0 0 0 1px var(--selected-border);
 	}
 
 	.nm {
-		font-weight: 600;
+		font-weight: 500;
 	}
 
 	.sub2 {
@@ -229,36 +234,6 @@
 
 	.small {
 		font-size: 12px;
-	}
-
-	.st {
-		font-size: 11px;
-		font-weight: 600;
-		padding: 1px 8px;
-		border-radius: 9px;
-		background: var(--hover);
-		color: var(--muted);
-		white-space: nowrap;
-	}
-
-	.st.t-ok {
-		background: color-mix(in srgb, var(--running) 16%, transparent);
-		color: var(--running);
-	}
-
-	.st.t-ask {
-		background: var(--warning-bg);
-		color: var(--warning);
-	}
-
-	.st.t-run {
-		background: var(--primary-soft);
-		color: var(--primary-soft-text);
-	}
-
-	.st.t-bad {
-		background: var(--danger-bg);
-		color: var(--danger);
 	}
 
 	.dot.t-ok {
@@ -294,9 +269,12 @@
 		flex-wrap: wrap;
 	}
 
-	h2 {
-		font-size: 16px;
-		font-weight: 600;
+	/* The plugin's name is a value: keep its case. */
+	.dh h2 {
+		font-size: 13px;
+		color: var(--text);
+		text-transform: none;
+		letter-spacing: normal;
 	}
 
 	.chips {
@@ -305,33 +283,22 @@
 		gap: 4px;
 	}
 
-	.sc {
-		font-size: 11px;
-		padding: 1px 6px;
-		border-radius: 4px;
-		background: var(--hover);
-		color: var(--text-2);
-		white-space: nowrap;
+	.dom {
+		text-transform: none;
 	}
 
-	.sc.net {
-		background: var(--warning-bg);
-		color: var(--warning);
-	}
-
-	.ask {
+	.note {
 		display: flex;
 		align-items: center;
 		gap: 12px;
 		padding: 8px 12px;
-		border-radius: 8px;
 		background: var(--warning-bg);
 		border: 1px solid var(--warning-border);
 		color: var(--warning);
 		font-size: 13px;
 	}
 
-	.ask span {
+	.note span {
 		flex: 1;
 		overflow-wrap: anywhere;
 	}
@@ -342,7 +309,7 @@
 		margin: 0;
 	}
 
-	.bad {
+	td.bad {
 		color: var(--danger);
 	}
 
@@ -354,24 +321,20 @@
 
 	.tbl th {
 		text-align: left;
+		font-family: var(--font-mono);
 		font-size: 11px;
-		font-weight: 600;
-		letter-spacing: 0.04em;
+		font-weight: 500;
+		letter-spacing: 0.06em;
 		text-transform: uppercase;
-		color: var(--muted);
+		color: var(--faint);
 		padding: 0 10px 8px;
-		border-bottom: 1px solid var(--border);
+		border-bottom: 1px solid var(--rule);
 	}
 
 	.tbl td {
 		padding: 8px 10px;
 		border-bottom: 1px solid var(--border-soft);
 		overflow-wrap: anywhere;
-	}
-
-	.num {
-		text-align: right;
-		white-space: nowrap;
 	}
 
 	.nowrap {

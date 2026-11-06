@@ -15,10 +15,9 @@
 	.code {
 		display: flex;
 		background: var(--ground);
-		border: 1px solid var(--border);
-		border-radius: 8px;
+		border: 1px solid var(--rule);
 		overflow: auto;
-		font-family: 'JetBrains Mono', ui-monospace, monospace;
+		font-family: var(--font-mono);
 		font-size: 12px;
 		line-height: 1.55;
 	}
@@ -32,7 +31,7 @@
 		color: var(--faint);
 		text-align: right;
 		user-select: none;
-		border-right: 1px solid var(--border);
+		border-right: 1px solid var(--rule);
 		position: sticky;
 		left: 0;
 		background: var(--ground);

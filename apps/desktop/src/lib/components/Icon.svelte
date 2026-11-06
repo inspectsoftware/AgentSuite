@@ -25,7 +25,15 @@
 		close: [{ d: 'M6 6l12 12M18 6L6 18' }],
 		copy: [{ r: [9, 9, 11, 11, 2] }, { d: 'M5 15V5a2 2 0 0 1 2-2h10' }],
 		refresh: [{ d: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7' }],
-		map: [{ c: [5, 6, 2] }, { c: [18, 6, 2] }, { c: [12, 13, 2.5] }, { c: [6, 19, 2] }, { c: [18, 18, 2] }, { d: 'M6.4 7.6l3.8 3.8M16.6 7.5l-3 3.6M10.4 14.8l-3 2.6M13.9 14.6l2.6 2.1' }],
+		// The Border: a peak's contour rings and the stem to its handle.
+		map: [
+			{ d: 'M3 17.5a9 3 0 1 0 18 0a9 3 0 1 0-18 0' },
+			{ d: 'M6.5 14a5.5 2 0 1 0 11 0a5.5 2 0 1 0-11 0' },
+			{ d: 'M10 10.8a2 .8 0 1 0 4 0a2 .8 0 1 0-4 0' },
+			{ d: 'M12 10V5.5' },
+			{ r: [10.5, 2.5, 3, 3, 0], fill: true }
+		],
+		graph: [{ c: [5, 6, 2] }, { c: [18, 6, 2] }, { c: [12, 13, 2.5] }, { c: [6, 19, 2] }, { c: [18, 18, 2] }, { d: 'M6.4 7.6l3.8 3.8M16.6 7.5l-3 3.6M10.4 14.8l-3 2.6M13.9 14.6l2.6 2.1' }],
 		tasks: [{ r: [3, 4, 5, 16, 1.5] }, { r: [9.5, 4, 5, 10, 1.5] }, { r: [16, 4, 5, 13, 1.5] }],
 		files: [{ d: 'M6 3h8l4 4v14H6z' }, { d: 'M14 3v4h4' }],
 		approvals: [{ d: 'M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z' }, { d: 'M9 12l2 2 4-4' }],
@@ -42,18 +50,19 @@
 </script>
 
 <script lang="ts">
-	let { name, size = 16, stroke = 1.8 }: { name: keyof typeof ICONS | string; size?: number; stroke?: number } = $props();
+	let { name, size = 16, stroke = 1.6 }: { name: keyof typeof ICONS | string; size?: number; stroke?: number } = $props();
 	const shapes = $derived(ICONS[name] ?? []);
 </script>
 
-<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={stroke} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<!-- Square caps and corners: the instrument look. -->
+<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={stroke} stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true">
 	{#each shapes as s, i (i)}
 		{#if 'd' in s}
 			<path d={s.d} fill={name === 'play' ? 'currentColor' : 'none'} />
 		{:else if 'c' in s}
 			<circle cx={s.c[0]} cy={s.c[1]} r={s.c[2]} />
 		{:else}
-			<rect x={s.r[0]} y={s.r[1]} width={s.r[2]} height={s.r[3]} rx={s.r[4]} fill={s.fill ? 'currentColor' : 'none'} stroke={s.fill ? 'none' : 'currentColor'} />
+			<rect x={s.r[0]} y={s.r[1]} width={s.r[2]} height={s.r[3]} fill={s.fill ? 'currentColor' : 'none'} stroke={s.fill ? 'none' : 'currentColor'} />
 		{/if}
 	{/each}
 </svg>

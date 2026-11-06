@@ -126,24 +126,28 @@
 		min-height: 260px;
 	}
 
-	h2 {
-		font-size: 14px;
-		font-weight: 600;
-		display: flex;
-		align-items: center;
-		gap: 8px;
-	}
-
 	.n {
-		font-size: 12px;
-		color: var(--muted);
-		font-weight: 500;
+		margin-left: 6px;
+		color: var(--faint);
+		font-variant-numeric: tabular-nums;
 	}
 
+	/* Hairline tiles. Each card's outline fills the 1px gap (and the 1px padding at the edge),
+	   so the empty tracks beside a short row stay ground, not rule colour. */
 	.cards {
 		display: grid;
 		grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-		gap: 12px;
+		gap: 1px;
+		padding: 1px;
+	}
+
+	.cards > :global(*) {
+		outline: 1px solid var(--rule);
+	}
+
+	.cards .empty {
+		grid-column: 1 / -1;
+		border: 0;
 	}
 
 	.table {
@@ -151,7 +155,6 @@
 		flex-direction: column;
 		min-height: 0;
 		flex: 1;
-		padding: 6px;
 	}
 
 	.thead,
@@ -161,16 +164,18 @@
 		grid-template-columns: minmax(48px, 64px) minmax(96px, 130px) minmax(120px, 1fr) minmax(72px, 96px) minmax(104px, 170px) 48px 48px;
 		gap: 12px;
 		align-items: center;
-		padding: 8px 10px;
+		padding: 8px 16px;
 	}
 
 	.thead {
-		font-size: 12px;
-		color: var(--muted);
-		font-weight: 600;
-		border-bottom: 1px solid var(--border-soft);
-		padding-bottom: 10px;
-		margin-bottom: 4px;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 500;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		color: var(--faint);
+		border-bottom: 1px solid var(--rule);
+		padding-block: 10px;
 	}
 
 	.tbody {
@@ -178,11 +183,10 @@
 		min-height: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 2px;
 	}
 
 	.srow {
-		border-radius: 8px;
+		border-bottom: 1px solid var(--border-soft);
 	}
 
 	.srow.open {
@@ -192,7 +196,6 @@
 	.line {
 		width: 100%;
 		border: 0;
-		border-radius: 8px;
 		background: transparent;
 		color: inherit;
 		text-align: left;
@@ -205,7 +208,7 @@
 	}
 
 	.agent {
-		font-weight: 600;
+		font-weight: 500;
 		font-size: 12px;
 	}
 
@@ -222,7 +225,7 @@
 		display: grid;
 		grid-template-columns: repeat(4, minmax(0, 1fr));
 		gap: 12px 20px;
-		padding: 4px 10px 14px 86px;
+		padding: 4px 16px 14px 92px;
 		font-size: 13px;
 	}
 
@@ -252,6 +255,10 @@
 		margin: 0;
 		padding-left: 18px;
 		color: var(--text-2);
+	}
+
+	.tbody .empty {
+		margin: 16px;
 	}
 
 	.loadmore {

@@ -79,11 +79,11 @@
 {#if m}
 	<div class="top">
 		<span class="kind {m.kind}">{m.kind}</span>
-		<span class="muted small">version {m.version}</span>
-		{#if m.pinned}<span class="flag pin">pinned</span>{/if}
-		{#if m.review}<span class="flag review">needs review</span>{/if}
-		{#if m.source === 'untrusted'}<span class="flag review">untrusted</span>{/if}
-		{#if m.deleted_at}<span class="flag faint">forgotten</span>{/if}
+		<span class="hud">version {m.version}</span>
+		{#if m.pinned}<span class="tag">pinned</span>{/if}
+		{#if m.review}<span class="tag ask">needs review</span>{/if}
+		{#if m.source === 'untrusted'}<span class="tag bad">untrusted</span>{/if}
+		{#if m.deleted_at}<span class="tag">forgotten</span>{/if}
 	</div>
 	<h2 class="title" tabindex="-1" data-drawer-title>{m.title || label || m.id}</h2>
 	<div class="acts">
@@ -168,30 +168,22 @@
 		flex-wrap: wrap;
 	}
 
-	.small {
-		font-size: 12px;
-	}
-
-	.flag {
-		font-size: 11px;
-		font-weight: 600;
-	}
-
-	.flag.pin {
-		color: var(--warning);
-	}
-
-	.flag.review {
-		color: var(--danger);
-	}
-
+	/* The memory's own title reads as a title, not as a section label. */
 	.title {
 		margin: 10px 0 12px;
+		font-family: var(--font);
 		font-size: 18px;
-		font-weight: 600;
+		font-weight: 400;
 		line-height: 1.35;
+		letter-spacing: -0.01em;
+		text-transform: none;
+		color: var(--text);
 		overflow-wrap: anywhere;
 		outline: none;
+	}
+
+	.title::before {
+		display: none;
 	}
 
 	.acts {
@@ -205,8 +197,7 @@
 		font-size: 12px;
 		color: var(--text-2);
 		background: var(--raised);
-		border: 1px solid var(--border);
-		border-radius: 8px;
+		border: 1px solid var(--rule);
 		padding: 10px 12px;
 		margin-bottom: 12px;
 		overflow-wrap: anywhere;
@@ -241,7 +232,6 @@
 		padding: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 8px;
 	}
 
 	.links li {
@@ -250,5 +240,10 @@
 		align-items: center;
 		font-size: 13px;
 		min-width: 0;
+	}
+
+	.links li:not(.empty) {
+		padding: 8px 0;
+		border-bottom: 1px solid var(--border-soft);
 	}
 </style>

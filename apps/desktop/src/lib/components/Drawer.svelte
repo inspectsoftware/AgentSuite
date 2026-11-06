@@ -3,6 +3,7 @@
 	import AgentDrawer from '../drawers/AgentDrawer.svelte';
 	import EntityDrawer from '../drawers/EntityDrawer.svelte';
 	import MemoryDrawer from '../drawers/MemoryDrawer.svelte';
+	import { mosaic } from '../mosaic';
 	import { suite } from '../suite.svelte';
 	import Icon from './Icon.svelte';
 
@@ -44,13 +45,16 @@
 		</div>
 		<div class="body">
 			{#key `${top.kind}:${top.id}`}
-				{#if top.kind === 'entity'}
-					<EntityDrawer id={top.id} label={top.label} />
-				{:else if top.kind === 'agent'}
-					<AgentDrawer id={top.id} />
-				{:else}
-					<MemoryDrawer id={top.id} label={top.label} />
-				{/if}
+				<!-- Each item arrives from under a pixel mosaic. -->
+				<div class="content" use:mosaic>
+					{#if top.kind === 'entity'}
+						<EntityDrawer id={top.id} label={top.label} />
+					{:else if top.kind === 'agent'}
+						<AgentDrawer id={top.id} />
+					{:else}
+						<MemoryDrawer id={top.id} label={top.label} />
+					{/if}
+				</div>
 			{/key}
 		</div>
 	</div>
@@ -68,24 +72,24 @@
 		display: flex;
 		flex-direction: column;
 		background: var(--panel);
-		border-left: 1px solid var(--border);
+		border-left: 1px solid var(--line);
 		box-shadow: var(--shadow);
-		animation: slide 0.12s ease-out;
+		animation: slide 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
 	}
 
 	@keyframes slide {
 		from {
-			transform: translateX(16px);
-			opacity: 0.6;
+			transform: translateX(20px);
+			opacity: 0.4;
 		}
 	}
 
 	.bar {
 		display: flex;
 		align-items: center;
-		gap: 8px;
-		padding: 12px 14px 12px 20px;
-		border-bottom: 1px solid var(--border-soft);
+		gap: 10px;
+		padding: 8px 10px 8px 20px;
+		border-bottom: 1px solid var(--rule);
 		font-size: 12px;
 	}
 
@@ -95,7 +99,6 @@
 		display: grid;
 		place-items: center;
 		border: 0;
-		border-radius: 6px;
 		background: transparent;
 		color: var(--muted);
 	}
@@ -107,6 +110,10 @@
 
 	.close {
 		margin-left: auto;
+	}
+
+	.content {
+		position: relative;
 	}
 
 	.body {

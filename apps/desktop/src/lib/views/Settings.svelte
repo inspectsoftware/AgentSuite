@@ -3,12 +3,13 @@
 	import { api, call, qs, toProblem, type Connectors, type Credential, type Delivery, type Secret, type Snapshot, type Webhook } from '../api';
 	import { parseValue, readArray, readKey, setArray, setKey, tomlValue } from '../config';
 	import Dialog from '../components/Dialog.svelte';
+	import Header from '../components/Header.svelte';
 	import Icon from '../components/Icon.svelte';
 	import Scopes, { scopeText } from '../components/Scopes.svelte';
-	import type { Agent } from '../drawers/AgentDrawer.svelte';
+	import type { Agent } from '../api';
 	import { ago, agentColor, bytes, plural, repoName, stamp } from '../format';
 	import { byKey, eventList, outcome } from '../hooks';
-	import { suite, type Theme } from '../suite.svelte';
+	import { suite } from '../suite.svelte';
 	import { term } from '../term.svelte';
 
 	type DesktopStatus = { installed: boolean; connected: string[] };
@@ -564,72 +565,66 @@
 	}
 
 	const kindLabel = (k: string) => (k === 'pre-import' ? 'before import' : k);
-	const THEMES: [Theme, string][] = [
-		['dark', 'Dark'],
-		['light', 'Light'],
-		['system', `Match ${os}`]
-	];
 </script>
 
 <div class="view">
-	<header class="head">
-		<h1>Settings</h1>
-		<div class="sub">Changes are written to config.toml and apply after a daemon restart.</div>
-	</header>
+	<Header title="Settings" subtitle="Changes are written to config.toml and apply after a daemon restart." search={false} />
 
 	<div class="grid">
-		<section aria-labelledby="h-conn" class="panel sec">
+		<section aria-labelledby="h-conn" class="sec">
 			<h2 id="h-conn">Connected apps</h2>
-			<div class="app">
-				<div class="who">
-					<span class="name">Claude Desktop</span>
-					<span class="sub2">
-						{#if !desktop}Checking…{:else if desktop.connected.length}Registered in claude_desktop_config.json{desktop.connected.length > 1 ? ` (${desktop.connected.length} copies)` : ''}{:else if desktop.installed}Not registered yet{:else}Not found on this PC; Connect prepares its config{/if}
-					</span>
+			<div class="apps">
+				<div class="app">
+					<div class="who">
+						<span class="name">Claude Desktop</span>
+						<span class="sub2">
+							{#if !desktop}Checking…{:else if desktop.connected.length}Registered in claude_desktop_config.json{desktop.connected.length > 1 ? ` (${desktop.connected.length} copies)` : ''}{:else if desktop.installed}Not registered yet{:else}Not found on this PC; Connect prepares its config{/if}
+						</span>
+					</div>
+					{#if desktop?.connected.length}
+						<span class="tag ok">Connected</span>
+						<button type="button" class="btn md outline" disabled={busy !== null} onclick={() => run('desktop', 'claude_desktop_disconnect')}>
+							{#if busy === 'desktop'}<span class="spin"></span>{/if}Remove
+						</button>
+					{:else}
+						<button type="button" class="btn md primary" disabled={!desktop || busy !== null} onclick={() => run('desktop', 'claude_desktop_connect')}>
+							{#if busy === 'desktop'}<span class="spin"></span>{/if}Connect
+						</button>
+					{/if}
 				</div>
-				{#if desktop?.connected.length}
-					<span class="ok">Connected</span>
-					<button type="button" class="btn md outline" disabled={busy !== null} onclick={() => run('desktop', 'claude_desktop_disconnect')}>
-						{#if busy === 'desktop'}<span class="spin"></span>{/if}Remove
-					</button>
-				{:else}
-					<button type="button" class="btn md primary" disabled={!desktop || busy !== null} onclick={() => run('desktop', 'claude_desktop_connect')}>
-						{#if busy === 'desktop'}<span class="spin"></span>{/if}Connect
-					</button>
-				{/if}
-			</div>
-			<div class="app">
-				<div class="who">
-					<span class="name">Claude Code</span>
-					<span class="sub2" class:mono={code?.installed}>
-						{#if !code}Checking…{:else if !code.installed}Claude Code (claude) is not on PATH{:else}claude mcp add --scope user atoma{/if}
-					</span>
+				<div class="app">
+					<div class="who">
+						<span class="name">Claude Code</span>
+						<span class="sub2" class:mono={code?.installed}>
+							{#if !code}Checking…{:else if !code.installed}Claude Code (claude) is not on PATH{:else}claude mcp add --scope user atoma{/if}
+						</span>
+					</div>
+					{#if code?.connected}
+						<span class="tag ok">Connected</span>
+						<button type="button" class="btn md outline" disabled={busy !== null} onclick={() => run('code', 'claude_code_disconnect')}>
+							{#if busy === 'code'}<span class="spin"></span>{/if}Remove
+						</button>
+					{:else}
+						<button type="button" class="btn md primary" disabled={!code?.installed || busy !== null} onclick={() => run('code', 'claude_code_connect')}>
+							{#if busy === 'code'}<span class="spin"></span>{/if}Connect
+						</button>
+					{/if}
 				</div>
-				{#if code?.connected}
-					<span class="ok">Connected</span>
-					<button type="button" class="btn md outline" disabled={busy !== null} onclick={() => run('code', 'claude_code_disconnect')}>
-						{#if busy === 'code'}<span class="spin"></span>{/if}Remove
-					</button>
-				{:else}
-					<button type="button" class="btn md primary" disabled={!code?.installed || busy !== null} onclick={() => run('code', 'claude_code_connect')}>
-						{#if busy === 'code'}<span class="spin"></span>{/if}Connect
-					</button>
-				{/if}
-			</div>
-			<div class="app col">
-				<span class="name">Any HTTP MCP client</span>
-				<div class="copyrow mono">
-					<span class="ellipsis">http://{addr}/mcp</span>
-					<button type="button" class="btn sm outline sans" onclick={() => copy(`http://${addr}/mcp`, 'URL')}><Icon name="copy" size={14} />Copy URL</button>
-				</div>
-				<div class="copyrow mono">
-					<span class="ellipsis">Authorization: Bearer ••••••••••••••••</span>
-					<button type="button" class="btn sm outline sans" onclick={copyHeader}><Icon name="copy" size={14} />Copy header</button>
+				<div class="app col">
+					<span class="name">Any HTTP MCP client</span>
+					<div class="copyrow mono">
+						<span class="ellipsis">http://{addr}/mcp</span>
+						<button type="button" class="btn sm outline" onclick={() => copy(`http://${addr}/mcp`, 'URL')}><Icon name="copy" size={14} />Copy URL</button>
+					</div>
+					<div class="copyrow mono">
+						<span class="ellipsis">Authorization: Bearer ••••••••••••••••</span>
+						<button type="button" class="btn sm outline" onclick={copyHeader}><Icon name="copy" size={14} />Copy header</button>
+					</div>
 				</div>
 			</div>
 		</section>
 
-		<section aria-labelledby="h-sync" class="panel sec">
+		<section aria-labelledby="h-sync" class="sec">
 			<h2 id="h-sync">Sync and backup</h2>
 			<label class="field"
 				>Brain data repo
@@ -654,7 +649,7 @@
 			<div class="info">Sync moves the brain between devices. It stops and asks which side wins when both changed, and snapshots this device first.</div>
 		</section>
 
-		<section aria-labelledby="h-engine" class="panel sec">
+		<section aria-labelledby="h-engine" class="sec">
 			<h2 id="h-engine">Search engine and limits</h2>
 			{#if configText === null}
 				<div class="muted line">{on ? 'Loading config.toml…' : 'Start the daemon to change these settings.'}</div>
@@ -681,11 +676,11 @@
 			</button>
 		</section>
 
-		<section aria-labelledby="h-data" class="panel sec">
+		<section aria-labelledby="h-data" class="sec">
 			<h2 id="h-data">Data and snapshots</h2>
 			<div class="copyrow mono">
 				<span class="ellipsis" title={suite.home}>{suite.home}</span>
-				<button type="button" class="btn md outline sans" onclick={openFolder}>Open folder</button>
+				<button type="button" class="btn md outline" onclick={openFolder}>Open folder</button>
 			</div>
 			<div class="snaps">
 				{#if snapshots === null}
@@ -711,20 +706,12 @@
 			</label>
 		</section>
 
-		<section aria-labelledby="h-look" class="panel sec">
-			<h2 id="h-look">Appearance</h2>
-			<div class="seg" role="radiogroup" aria-labelledby="h-look">
-				{#each THEMES as [id, label] (id)}
-					<label class="segbtn" class:on={suite.theme === id}>
-						<input type="radio" name="theme" value={id} checked={suite.theme === id} onchange={() => suite.setTheme(id)} />
-						{label}
-					</label>
-				{/each}
-			</div>
+		<section aria-labelledby="h-look" class="sec">
+			<h2 id="h-look">Keyboard</h2>
 			<div class="muted line">Shortcuts: Ctrl+K search and commands · Ctrl+1–9, Ctrl+0 views · Ctrl+` terminal · Esc closes a drawer · ↑↓ in lists and the terminal history.</div>
 		</section>
 
-		<section aria-labelledby="h-watch" class="panel sec">
+		<section aria-labelledby="h-watch" class="sec">
 			<h2 id="h-watch">Watched folders</h2>
 			<div class="muted line">The project workspaces are always watched. New and changed files in these folders show up in agents' briefings and the Inbox.</div>
 			<ul class="folders">
@@ -756,7 +743,7 @@
 			</button>
 		</section>
 
-		<section aria-labelledby="h-connectors" class="panel sec">
+		<section aria-labelledby="h-connectors" class="sec">
 			<h2 id="h-connectors">Connectors</h2>
 			<div class="muted line">
 				Agents reach this computer through connectors. Each is a scope you grant per agent (in Agents and keys, or when you approve its request), and every terminal command
@@ -831,7 +818,7 @@
 			</button>
 		</section>
 
-		<section aria-labelledby="h-remote" class="panel sec">
+		<section aria-labelledby="h-remote" class="sec">
 			<h2 id="h-remote">Remote access</h2>
 			<div class="muted line">
 				Lets programs on other computers use this brain over TLS, with an agent token or API key from Agents and keys (and only its scopes). daemon.token and this app's API
@@ -862,7 +849,7 @@
 			</button>
 		</section>
 
-		<section aria-labelledby="h-keys" class="panel sec wide">
+		<section aria-labelledby="h-keys" class="sec wide">
 			<div class="shead">
 				<h2 id="h-keys">Agents and keys</h2>
 				<button type="button" class="btn md outline" disabled={!on} onclick={() => startCredential('agent')}><Icon name="plus" size={14} />Agent token</button>
@@ -899,7 +886,7 @@
 				</table>
 
 				<div class="shead">
-					<h3>Tokens and API keys</h3>
+					<h3 class="label-caps">Tokens and API keys</h3>
 					<label class="check small"><input type="checkbox" bind:checked={showRevoked} />Show revoked and expired</label>
 				</div>
 				<table class="tbl">
@@ -908,13 +895,13 @@
 						{#each shownCreds as c (c.id)}
 							<tr class:off={c.status !== 'active'}>
 								<td><span class="nm">{c.name}</span><div class="faint small mono">{c.prefix}… · {c.kind === 'api_key' ? 'API key' : 'agent token'}</div></td>
-								<td class="small">{c.agent}</td>
+								<td class="small mono">{c.agent}</td>
 								<td><span class="chips">{#each c.scopes as s (s)}<span class="sc mono">{s}</span>{/each}</span></td>
 								<td class="small">{c.rate_limit_per_min ? `${c.rate_limit_per_min}/min` : '—'}</td>
 								<td class="small">{c.expires_at ? stamp(c.expires_at) : 'never'}</td>
 								<td class="small">{c.last_used_at ? ago(c.last_used_at, suite.now) : 'never'}</td>
 								<td class="end">
-									{#if c.status === 'active'}<button type="button" class="btn sm danger-text" onclick={() => revoke(c)}>Revoke</button>{:else}<span class="small faint">{c.status}</span>{/if}
+									{#if c.status === 'active'}<button type="button" class="btn sm danger-text" onclick={() => revoke(c)}>Revoke</button>{:else}<span class="tag">{c.status}</span>{/if}
 								</td>
 							</tr>
 						{:else}
@@ -925,7 +912,7 @@
 			{/if}
 		</section>
 
-		<section aria-labelledby="h-hooks" class="panel sec wide">
+		<section aria-labelledby="h-hooks" class="sec wide">
 			<div class="shead">
 				<h2 id="h-hooks">Webhooks</h2>
 				<button type="button" class="btn sm outline" disabled={!on} onclick={loadHooks}>Refresh</button>
@@ -940,7 +927,7 @@
 			{:else}
 				{#each hookGroups as g (g.agent)}
 					<div class="keyhead">
-						<h3 class="nm">{g.key?.name ?? g.agent}</h3>
+						<h3 class="nm mono">{g.key?.name ?? g.agent}</h3>
 						<span class="faint small mono">{g.agent}{g.key ? ` · API key ${g.key.prefix}…` : ' · its key was revoked: these hooks get nothing'}</span>
 						{#if g.key}<button type="button" class="btn sm outline" onclick={() => startHook(g.agent)}><Icon name="plus" size={14} />Add webhook</button>{/if}
 					</div>
@@ -982,7 +969,7 @@
 															<tr>
 																<td class="mono small">{d.id}</td>
 																<td class="small nowrap"><span class="mono">{d.event}</span> {d.type}</td>
-																<td class="small" class:bad={d.state === 'failed'}>{d.state}</td>
+																<td><span class="tag" class:ok={d.state === 'delivered'} class:bad={d.state === 'failed'}>{d.state}</span></td>
 																<td class="num small">{d.attempts}</td>
 																<td class="small"><div class="ellipsis why" title={d.attempts ? outcome(d) : ''}>{d.attempts ? outcome(d) : '—'}</div></td>
 																<td class="small nowrap" title={stamp(d.created_at)}>
@@ -1014,7 +1001,7 @@
 			{/if}
 		</section>
 
-		<section aria-labelledby="h-secrets" class="panel sec">
+		<section aria-labelledby="h-secrets" class="sec">
 			<h2 id="h-secrets">Secrets</h2>
 			<div class="muted line">
 				Values environments ask for (env_create "secrets"), kept in this computer's OS keychain{secrets?.service ? ` (service ${secrets.service})` : ''}. Atoma never shows
@@ -1025,7 +1012,7 @@
 					<li class="snap">
 						<span class="mono sname ellipsis" title={x.envs.length ? `Asked for by ${x.envs.join(', ')}` : ''}>{x.name}</span>
 						<span class="small faint ellipsis">{x.envs.join(', ')}</span>
-						<span class="small" class:new={!x.set} class:ok={x.set}>{x.set ? 'set' : 'not set'}</span>
+						<span class="tag" class:ask={!x.set} class:ok={x.set}>{x.set ? 'set' : 'not set'}</span>
 						<button type="button" class="btn sm outline" onclick={() => openSecret(x.name)}>{x.set ? 'Replace…' : 'Set…'}</button>
 						{#if x.set}<button type="button" class="btn sm danger-text" onclick={() => clearSecret(x)}>Clear</button>{/if}
 					</li>
@@ -1189,38 +1176,25 @@
 	.view {
 		display: flex;
 		flex-direction: column;
-		gap: 16px;
+		gap: 20px;
 		height: 100%;
 		min-height: 0;
 		overflow-y: auto;
 		padding-bottom: 16px;
 	}
 
-	.head {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-	}
-
-	h1 {
-		font-size: 22px;
-		font-weight: 700;
-		letter-spacing: -0.01em;
-	}
-
-	.sub {
-		color: var(--muted);
-		font-size: 13px;
-	}
-
+	/* Tiles on hairlines. Each tile's outline fills the 1px gap (and the 1px padding at the edge),
+	   so a short last row leaves the ground showing, not a block of rule colour. */
 	.grid {
 		display: grid;
 		grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
-		gap: 16px;
-		align-items: start;
+		gap: 1px;
+		padding: 1px;
 	}
 
 	.sec {
+		background: var(--panel);
+		outline: 1px solid var(--rule);
 		padding: 20px;
 		display: flex;
 		flex-direction: column;
@@ -1228,19 +1202,38 @@
 		min-width: 0;
 	}
 
-	h2 {
-		font-size: 15px;
-		font-weight: 600;
+	/* Ruled lists: rows on hairlines under a rule. */
+	.apps,
+	.snaps,
+	.folders {
+		display: flex;
+		flex-direction: column;
+		border-top: 1px solid var(--rule);
 	}
 
-	.app {
+	.app,
+	.snap,
+	.snaps > .line,
+	.folders > .line {
+		padding: 10px 8px;
+		border-bottom: 1px solid var(--border-soft);
+	}
+
+	.app,
+	.snap {
 		display: flex;
 		align-items: center;
 		gap: 12px;
-		padding: 12px;
+		min-height: 40px;
+	}
+
+	.app:hover,
+	.snap:hover {
 		background: var(--raised);
-		border: 1px solid var(--border);
-		border-radius: 10px;
+	}
+
+	.app {
+		padding-block: 12px;
 	}
 
 	.app.col {
@@ -1258,18 +1251,12 @@
 	}
 
 	.name {
-		font-weight: 600;
+		font-weight: 500;
 	}
 
 	.sub2 {
 		font-size: 12px;
 		color: var(--muted);
-	}
-
-	.ok {
-		font-size: 12px;
-		font-weight: 600;
-		color: var(--running);
 	}
 
 	.copyrow {
@@ -1280,12 +1267,12 @@
 		color: var(--text-2);
 	}
 
+	/* The value itself: a mono readout in a square well. */
 	.copyrow > span {
 		flex: 1;
-	}
-
-	.sans {
-		font-family: Inter, system-ui, sans-serif;
+		padding: 5px 10px;
+		background: var(--ground);
+		border: 1px solid var(--rule);
 	}
 
 	.line {
@@ -1302,8 +1289,7 @@
 		font-size: 12px;
 		color: var(--muted);
 		background: var(--raised);
-		border: 1px solid var(--border);
-		border-radius: 8px;
+		border: 1px solid var(--rule);
 		padding: 10px 12px;
 	}
 
@@ -1323,6 +1309,9 @@
 	.err {
 		font-size: 12px;
 		color: var(--danger);
+		background: var(--danger-bg);
+		border: 1px solid var(--danger-border);
+		padding: 8px 12px;
 	}
 
 	.start {
@@ -1330,21 +1319,12 @@
 	}
 
 	.snaps {
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
 		max-height: 260px;
 		overflow-y: auto;
 	}
 
 	.snap {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-		padding: 8px 10px 8px 12px;
-		background: var(--raised);
-		border: 1px solid var(--border);
-		border-radius: 8px;
+		padding-block: 6px;
 		font-size: 13px;
 	}
 
@@ -1356,7 +1336,7 @@
 	.cname {
 		width: 72px;
 		flex: none;
-		font-weight: 600;
+		font-weight: 500;
 		font-size: 13px;
 	}
 
@@ -1381,47 +1361,6 @@
 	.check input {
 		width: 18px;
 		height: 18px;
-		accent-color: var(--running);
-	}
-
-	.seg {
-		display: inline-flex;
-		align-self: flex-start;
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		padding: 3px;
-		gap: 3px;
-		background: var(--ground);
-	}
-
-	.segbtn {
-		height: 34px;
-		padding: 0 14px;
-		display: inline-flex;
-		align-items: center;
-		border-radius: 6px;
-		font-size: 13px;
-		font-weight: 500;
-		color: var(--muted);
-		cursor: pointer;
-	}
-
-	.segbtn.on {
-		background: var(--hover);
-		color: var(--text);
-		font-weight: 600;
-	}
-
-	.segbtn:focus-within {
-		outline: 2px solid var(--focus);
-		outline-offset: 1px;
-	}
-
-	.segbtn input {
-		position: absolute;
-		opacity: 0;
-		width: 1px;
-		height: 1px;
 	}
 
 	.wide {
@@ -1441,8 +1380,6 @@
 	}
 
 	h3 {
-		font-size: 14px;
-		font-weight: 600;
 		margin-top: 6px;
 	}
 
@@ -1454,13 +1391,14 @@
 
 	.tbl th {
 		text-align: left;
+		font-family: var(--font-mono);
 		font-size: 11px;
-		font-weight: 600;
-		letter-spacing: 0.04em;
+		font-weight: 500;
+		letter-spacing: 0.06em;
 		text-transform: uppercase;
-		color: var(--muted);
+		color: var(--faint);
 		padding: 0 10px 8px;
-		border-bottom: 1px solid var(--border);
+		border-bottom: 1px solid var(--rule);
 	}
 
 	.tbl td {
@@ -1494,6 +1432,7 @@
 	.num {
 		text-align: right;
 		white-space: nowrap;
+		font-variant-numeric: tabular-nums;
 	}
 
 	.end {
@@ -1502,7 +1441,7 @@
 	}
 
 	.nm {
-		font-weight: 600;
+		font-weight: 500;
 		text-decoration: none;
 	}
 
@@ -1515,8 +1454,7 @@
 	.sc {
 		font-size: 11px;
 		padding: 1px 6px;
-		border-radius: 4px;
-		background: var(--hover);
+		border: 1px solid var(--line);
 		color: var(--text-2);
 		white-space: nowrap;
 	}
@@ -1525,9 +1463,6 @@
 		list-style: none;
 		margin: 0;
 		padding: 0;
-		display: flex;
-		flex-direction: column;
-		gap: 6px;
 	}
 
 	.new {
@@ -1571,6 +1506,10 @@
 		margin-top: 4px;
 	}
 
+	.keyhead h3 {
+		font-size: 13px;
+	}
+
 	.keyhead .faint {
 		margin-right: auto;
 	}
@@ -1581,17 +1520,10 @@
 		gap: 4px;
 	}
 
-	.quick .chip {
-		height: 26px;
-		padding: 0 10px;
-		font-size: 11px;
-	}
-
 	.secret {
 		user-select: all;
 		background: var(--ground);
-		border: 1px solid var(--border);
-		border-radius: 8px;
+		border: 1px solid var(--rule);
 		padding: 12px;
 		font-size: 13px;
 		word-break: break-all;

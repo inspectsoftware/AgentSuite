@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import { describe, toProblem } from '../api';
+	import { bytes, span } from '../format';
 	import { store } from '../store';
 	import { suite } from '../suite.svelte';
 	import { readLog, term } from '../term.svelte';
@@ -17,6 +18,7 @@
 
 	const open = $derived(suite.dockOpen);
 	const tab = $derived(suite.dockTab);
+	const s = $derived(suite.status);
 	const max = () => Math.round(window.innerHeight * 0.7);
 
 	// Keep the newest output in view.
@@ -114,7 +116,20 @@
 			</button>
 			<button type="button" role="tab" class="dtab" aria-selected={open && tab === 'log'} onclick={() => suite.setDock(true, 'log')}>Daemon log</button>
 		</div>
-		<span class="hint">atomad commands · history ↑↓</span>
+		<!-- The daemon's readouts, like the corner of an instrument. -->
+		<div class="hud readouts" aria-label="Daemon">
+			{#if s && suite.online}
+				<span>atomad v{s.version}</span>
+				<span class="ellipsis">{s.addr}</span>
+				<span>pid {s.pid}</span>
+				<span>up {span(s.uptime_secs, true)}</span>
+				<span class="wide">rss {bytes(s.rss_bytes)}</span>
+				<span class="wide">db {bytes(s.db_bytes)}</span>
+				<span class:on={suite.live}>{suite.live ? 'stream live' : 'stream down'}</span>
+			{:else}
+				<span class:off={suite.online === false}>{suite.online === false ? 'daemon stopped' : 'checking'}</span>
+			{/if}
+		</div>
 		<button type="button" class="toggle" aria-expanded={open} aria-label={open ? 'Hide the console' : 'Show the console'} title="Ctrl+`" onclick={() => suite.setDock(!open)}>
 			<span class="chev" class:down={open}><Icon name="chevron" size={16} /></span>
 		</button>
@@ -173,10 +188,9 @@
 	.dock {
 		position: relative;
 		flex: none;
-		background: var(--sidebar);
-		border: 1px solid var(--border);
+		background: var(--panel);
+		border: 1px solid var(--rule);
 		border-bottom: 0;
-		border-radius: 12px 12px 0 0;
 		display: flex;
 		flex-direction: column;
 		min-height: 0;
@@ -184,50 +198,53 @@
 
 	.grip {
 		position: absolute;
-		top: -5px;
-		left: 12px;
-		right: 12px;
-		height: 10px;
+		top: -4px;
+		left: 0;
+		right: 0;
+		height: 7px;
 		cursor: ns-resize;
 		z-index: 2;
-		border-radius: 5px;
 	}
 
 	.grip:hover,
 	.grip:focus-visible {
-		background: color-mix(in srgb, var(--primary) 35%, transparent);
+		background: var(--accent-dim);
 	}
 
 	.bar {
 		display: flex;
 		align-items: center;
 		gap: 4px;
-		padding: 6px 6px 0 10px;
-		border-bottom: 1px solid var(--border-soft);
+		padding: 0 4px 0 6px;
+		border-bottom: 1px solid var(--rule);
+		min-width: 0;
 	}
 
 	.closed .bar {
 		border-bottom: 0;
-		padding-bottom: 4px;
 	}
 
 	.tablist {
 		display: flex;
-		gap: 4px;
+		gap: 2px;
+		flex: none;
 	}
 
 	.dtab {
-		height: 34px;
-		padding: 0 14px;
+		height: 36px;
+		padding: 0 12px;
 		border: 0;
 		border-bottom: 2px solid transparent;
 		background: transparent;
-		color: var(--muted);
-		font-size: 12px;
-		font-weight: 600;
+		color: var(--faint);
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 500;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
 		display: inline-flex;
 		align-items: center;
-		gap: 6px;
+		gap: 7px;
 	}
 
 	.dtab:hover {
@@ -236,23 +253,40 @@
 
 	.dtab[aria-selected='true'] {
 		color: var(--text);
-		border-bottom-color: var(--running);
+		border-bottom-color: var(--accent);
 	}
 
-	.hint {
+	.readouts {
 		margin-left: auto;
-		font-size: 12px;
-		color: var(--faint);
-		padding-right: 6px;
+		display: flex;
+		gap: 16px;
+		min-width: 0;
+		overflow: hidden;
+		white-space: nowrap;
+		padding: 0 10px;
+	}
+
+	.readouts .on {
+		color: var(--accent);
+	}
+
+	.readouts .off {
+		color: var(--danger);
+	}
+
+	@media (max-width: 1180px) {
+		.readouts .wide {
+			display: none;
+		}
 	}
 
 	.toggle {
 		width: 32px;
 		height: 32px;
+		flex: none;
 		display: grid;
 		place-items: center;
 		border: 0;
-		border-radius: 6px;
 		background: transparent;
 		color: var(--muted);
 	}
@@ -302,7 +336,7 @@
 	}
 
 	.p {
-		color: var(--running);
+		color: var(--accent);
 	}
 
 	.err,

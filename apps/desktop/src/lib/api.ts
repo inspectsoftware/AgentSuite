@@ -104,6 +104,21 @@ export interface Ref {
 	name: string | null;
 }
 
+/** An agent as `/api/agents` lists it. */
+export interface Agent {
+	id: string;
+	name: string;
+	model: string | null;
+	models: string[];
+	created_at: string;
+	last_seen_at: string;
+	scopes: string[];
+	sessions_open: number;
+	sessions_total: number;
+	credentials: number;
+	memories: number;
+}
+
 export interface Session {
 	id: Id;
 	agent: string;

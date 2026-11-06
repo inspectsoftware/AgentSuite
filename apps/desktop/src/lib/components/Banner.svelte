@@ -5,6 +5,7 @@
 
 {#if suite.online === false}
 	<div class="banner" role="alert">
+		<span class="tag bad">Offline</span>
 		<div class="text">
 			<strong>Atoma is not running</strong>
 			<span>Agents cannot reach the brain, and this view needs the daemon.</span>
@@ -23,8 +24,7 @@
 		display: flex;
 		align-items: center;
 		gap: 16px;
-		padding: 12px 14px 12px 16px;
-		border-radius: 12px;
+		padding: 12px 14px;
 		background: var(--danger-bg);
 		border: 1px solid var(--danger-border);
 	}
@@ -40,13 +40,14 @@
 	}
 
 	strong {
-		color: var(--danger);
+		color: var(--text);
 		font-size: 14px;
+		font-weight: 500;
 	}
 
 	.problem {
 		color: var(--danger);
-		font-family: 'JetBrains Mono', ui-monospace, monospace;
+		font-family: var(--font-mono);
 		font-size: 12px;
 		word-break: break-word;
 	}

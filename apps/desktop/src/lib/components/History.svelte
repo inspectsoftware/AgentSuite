@@ -138,40 +138,53 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
-		font-size: 12px;
-		color: var(--muted);
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 500;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+		color: var(--faint);
 	}
 
 	.pick .input {
 		height: 32px;
 		width: auto;
+		font-family: var(--font-mono);
 		font-size: 12px;
 	}
 
+	/* Square segments on one line; the chosen one takes the accent. */
 	.seg {
 		display: inline-flex;
 		margin-left: auto;
-		border: 1px solid var(--border);
-		border-radius: 8px;
-		padding: 2px;
-		gap: 2px;
-		background: var(--ground);
 	}
 
 	.seg button {
 		height: 28px;
 		padding: 0 10px;
-		border: 0;
-		border-radius: 6px;
+		border: 1px solid var(--line);
 		background: transparent;
 		color: var(--muted);
-		font-size: 12px;
-		font-weight: 600;
+		font-family: var(--font-mono);
+		font-size: 11px;
+		font-weight: 500;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+	}
+
+	.seg button + button {
+		margin-left: -1px;
+	}
+
+	.seg button:hover {
+		color: var(--text);
 	}
 
 	.seg button[aria-checked='true'] {
-		background: var(--hover);
-		color: var(--text);
+		position: relative;
+		background: var(--accent-tint);
+		color: var(--accent);
+		border-color: var(--accent-2);
 	}
 
 	.diff {
@@ -179,8 +192,7 @@
 		flex-direction: column;
 		gap: 10px;
 		background: var(--ground);
-		border: 1px solid var(--border);
-		border-radius: 8px;
+		border: 1px solid var(--rule);
 		padding: 12px;
 	}
 
@@ -205,7 +217,7 @@
 	}
 
 	.two .text + .text {
-		border-left: 1px solid var(--border);
+		border-left: 1px solid var(--rule);
 		padding-left: 12px;
 	}
 
@@ -213,43 +225,44 @@
 	.add,
 	.del {
 		color: var(--text);
-		border-radius: 3px;
 		padding: 0 2px;
 		margin: 0 1px;
 	}
 
 	.add {
-		background: color-mix(in srgb, var(--running) 24%, transparent);
+		background: var(--diff-add);
 	}
 
 	.del {
-		background: color-mix(in srgb, var(--danger) 24%, transparent);
+		background: var(--diff-del);
 		text-decoration: line-through;
 		text-decoration-color: color-mix(in srgb, var(--danger) 80%, transparent);
 	}
 
+	/* Versions sharing hairlines: the gap shows the rule behind them. */
 	.rows {
 		list-style: none;
 		margin: 0;
 		padding: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 8px;
+		gap: 1px;
+		background: var(--rule);
+		border: 1px solid var(--rule);
 	}
 
 	.hrow {
 		display: flex;
 		align-items: center;
 		gap: 10px;
-		background: var(--raised);
-		border: 1px solid var(--border);
-		border-radius: 8px;
+		background: var(--panel);
 		padding: 10px 12px;
 	}
 
 	.hrow .v {
 		flex: 0 0 32px;
 		font-size: 12px;
+		font-variant-numeric: tabular-nums;
 	}
 
 	.hw {

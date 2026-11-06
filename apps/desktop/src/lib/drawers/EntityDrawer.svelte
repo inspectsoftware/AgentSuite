@@ -13,6 +13,7 @@
 	import { normTask, type Task } from '../board';
 	import History from '../components/History.svelte';
 	import Icon from '../components/Icon.svelte';
+	import ImportanceHandle from '../components/ImportanceHandle.svelte';
 	import { agentColor, ago, bytes, plural, stamp } from '../format';
 	import { fileUrl, type Entry } from '../files';
 	import { suite } from '../suite.svelte';
@@ -146,10 +147,10 @@
 {#if e}
 	<div class="top">
 		<span class="kind">{e.kind}</span>
-		{#if e.status}<span class="status">{e.status}</span>{/if}
-		<span class="muted small">version {e.version}</span>
-		{#if e.pinned}<span class="flag pin">pinned</span>{/if}
-		{#if e.source === 'untrusted'}<span class="flag review">untrusted</span>{/if}
+		{#if e.status}<span class="tag">{e.status}</span>{/if}
+		<span class="hud">version {e.version}</span>
+		{#if e.pinned}<span class="tag">pinned</span>{/if}
+		{#if e.source === 'untrusted'}<span class="tag bad">untrusted</span>{/if}
 	</div>
 	<h2 class="title" tabindex="-1" data-drawer-title>{e.name}</h2>
 	<div class="acts">
@@ -187,12 +188,7 @@
 				<label class="field">Summary <textarea class="input" bind:value={form.summary} placeholder="What it is, in a few lines"></textarea></label>
 				<div class="two">
 					<label class="field">Status <input class="input" bind:value={form.status} placeholder="active, paused, done…" /></label>
-					<label class="field"
-						>Importance
-						<select class="input" bind:value={form.importance}>
-							{#each [1, 2, 3, 4, 5] as n (n)}<option value={n}>{n} of 5</option>{/each}
-						</select>
-					</label>
+					<div class="field">Importance <ImportanceHandle bind:value={form.importance} /></div>
 				</div>
 				<div class="row-end">
 					<button type="button" class="btn md outline" onclick={() => (editing = false)}>Cancel</button>
@@ -210,7 +206,7 @@
 		{/if}
 
 		{#if groups.length}
-			<h3 class="sh">Decisions and memories</h3>
+			<h3 class="sh label-caps">Decisions and memories</h3>
 			{#each groups.slice(0, 2) as [kind, list] (kind)}
 				<div class="group">
 					<span class="kind {kind}">{kind}</span>
@@ -224,7 +220,7 @@
 
 		{#if project}
 			<div class="shrow">
-				<h3 class="sh">Open tasks</h3>
+				<h3 class="sh label-caps">Open tasks</h3>
 				<button
 					type="button"
 					class="btn sm outline"
@@ -240,14 +236,14 @@
 					<span class="mono faint">{t.id}</span>
 					<span class="ellipsis grow">{t.title}</span>
 					{#if t.assignee}<span class="small" style:color={agentColor(t.assignee)}>{t.assignee}</span>{/if}
-					<span class="badge">{t.status.replace('_', ' ')}</span>
+					<span class="tag">{t.status.replace('_', ' ')}</span>
 				</div>
 			{:else}
 				<div class="muted small">{tasks === null ? 'Loading tasks…' : 'No open tasks.'}</div>
 			{/each}
 
 			<div class="shrow">
-				<h3 class="sh">Files</h3>
+				<h3 class="sh label-caps">Files</h3>
 				<button type="button" class="btn sm outline" onclick={() => e && suite.showFile(e.id)}>Browse</button>
 				{#if root}<button type="button" class="btn sm outline" onclick={() => root && openFolder(root)}><Icon name="folder" size={14} />Open folder</button>{/if}
 			</div>
@@ -309,36 +305,26 @@
 		flex-wrap: wrap;
 	}
 
-	.status {
-		font-size: 11px;
-		font-weight: 600;
-		color: var(--running);
-	}
-
 	.small {
 		font-size: 12px;
 	}
 
-	.flag {
-		font-size: 11px;
-		font-weight: 600;
-	}
-
-	.flag.pin {
-		color: var(--warning);
-	}
-
-	.flag.review {
-		color: var(--danger);
-	}
-
+	/* The entity's own name reads as a title, not as a section label. */
 	.title {
 		margin: 10px 0 12px;
+		font-family: var(--font);
 		font-size: 18px;
-		font-weight: 600;
+		font-weight: 400;
 		line-height: 1.35;
+		letter-spacing: -0.01em;
+		text-transform: none;
+		color: var(--text);
 		overflow-wrap: anywhere;
 		outline: none;
+	}
+
+	.title::before {
+		display: none;
 	}
 
 	.acts {
@@ -360,8 +346,6 @@
 	}
 
 	.sh {
-		font-size: 13px;
-		font-weight: 600;
 		margin: 18px 0 8px;
 	}
 
@@ -379,12 +363,11 @@
 		display: flex;
 		flex-direction: column;
 		align-items: flex-start;
-		gap: 2px;
-		margin-bottom: 10px;
+		margin-bottom: 12px;
 	}
 
 	.group .kind {
-		margin-bottom: 4px;
+		margin-bottom: 6px;
 	}
 
 	.item {
@@ -392,10 +375,10 @@
 		align-items: center;
 		gap: 10px;
 		width: 100%;
-		min-height: 32px;
+		min-height: 34px;
 		padding: 4px 8px;
 		border: 0;
-		border-radius: 6px;
+		border-bottom: 1px solid var(--border-soft);
 		background: transparent;
 		text-align: left;
 		font-size: 13px;
@@ -418,8 +401,9 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		min-height: 32px;
+		min-height: 34px;
 		padding: 4px 8px;
+		border-bottom: 1px solid var(--border-soft);
 		font-size: 13px;
 		min-width: 0;
 	}
@@ -428,23 +412,12 @@
 		flex: 1;
 	}
 
-	.badge {
-		font-size: 11px;
-		font-weight: 600;
-		padding: 1px 7px;
-		border-radius: 9px;
-		background: var(--hover);
-		color: var(--muted);
-		white-space: nowrap;
-	}
-
 	.links {
 		list-style: none;
 		margin: 0;
 		padding: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 8px;
 	}
 
 	.links li {
@@ -453,6 +426,11 @@
 		align-items: center;
 		font-size: 13px;
 		min-width: 0;
+	}
+
+	.links li:not(.empty) {
+		padding: 8px 0;
+		border-bottom: 1px solid var(--border-soft);
 	}
 
 	.form {

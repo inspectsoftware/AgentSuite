@@ -146,15 +146,20 @@ replacing either brain.
 - Tauri 2 + SvelteKit (`adapter-static`, SPA, `ssr = false`) + TypeScript; pnpm. Not a member of
   the root Cargo workspace (its crate has its own lockfile; it depends on `atoma-core` by
   path for `paths::*`).
-- Window: title "Atoma", 1280×820, min 960×640, dark theme default with a light theme
-  (CSS custom properties; follows the OS, user toggle in Settings). Tokens from the design:
-  ground `#0E0F12`, sidebar `#121418`, panel `#16181D`, raised `#1B1E24`, border `#262A31`,
-  text `#E8EAED`, muted `#A3AAB5`, faint `#7D8592`, running `#45D6A0`, primary `#7AB0FF`,
-  danger `#FF9C8F` on `#2A1715`, warning `#F0C36E`. Inter (UI) + JetBrains Mono (code),
-  bundled locally (no network at runtime). Agent colors: stable per agent id (hash into a fixed
-  palette), the same in every view.
-- Views (sidebar): **Live** (status cards, action buttons, connected agents with "now" and an End
-  button, live stream with agent/writes filters, pause with a "N new" counter, expandable rows
+- Window: title "Atoma", 1280×820, min 960×640, one dark theme (the "instrument panel" look:
+  CSS custom properties in `src/app.css`, literal hex because the canvases read some of them).
+  Ground `#111111` with a faint 24 px blueprint grid (`#191919`), panel `#151515`, raised
+  `#1B1B1B`; lines `#232323` (structure), `#2F2F2F`, `#474747` (what can be clicked); text
+  `#EDEDED`, muted `#B4B4B4`, faint `#8F8F8F`; one accent, green `#4FE08F` (tints `#1FB871`,
+  `#A6E3BF`, `#2B3A30`, `#16211A`), for the main action, selection, writes and running; danger
+  `#FF6B6B` on `#241212`, only for failures; warning `#E6B450`, only for what waits on the human.
+  Square corners; panels are tiles that share 1 px hairlines; section labels, buttons, tabs and
+  readouts in JetBrains Mono caps; status as bracketed tags (`[FAILED]`). Inter (UI) +
+  JetBrains Mono, bundled locally (no network at runtime). Agent colors: stable per agent id
+  (hash into a fixed palette of seven, none of them the accent), the same in every view.
+- Views (sidebar): **Live** (a status strip, action buttons, connected agents with "now", an End
+  button and a 10-minute activity barcode (10 s slots: writes, reads, failures), live stream
+  with the same barcode for all agents, agent/writes filters, pause with a "N new" counter, expandable rows
   showing args and result, notes in italics), **Memories** (search with hybrid ranking, kind chips,
   flagged/deleted filters, list + detail with Details / History / Links tabs; edit, pin, forget,
   restore, revert to a version, new memory), **Timeline** (paged events, filters, include tool
@@ -162,7 +167,28 @@ replacing either brain.
   **Settings** (connected apps: Claude Desktop and Claude Code connect/remove with status; HTTP
   client URL + copy header; sync repo, Sync now, Export, Import; engine and limits form writing
   config.toml then "Save and restart"; data folder, snapshots with Restore; start with Windows;
-  theme).
+  the keyboard shortcuts). The console bar at the bottom carries the daemon's readouts (version,
+  address, pid, uptime, memory, brain.db size, whether the event stream is live).
+- **The Border** (`views/Border.svelte`, math in `lib/border.ts`, drawing in `lib/borderDraw.ts`):
+  the brain as a terrain. Each agent from `/api/agents` and each author in the graph sample
+  (but `atoma`) is a peak on a sunflower slot kept per data folder (`border.slots:<home>` in
+  local storage), so a peak never moves when another agent arrives. Its height grows with the
+  log of its memories (the tallest is 1, every agent with memories at least 0.22), its spread
+  with the projects it wrote about (within 0.45 of the way to its nearest neighbour). Projects
+  sit between the agents that wrote about them, weighted by how much each wrote (one writer: on
+  its slope). The ground is a 96² grid (128² above 16 peaks); 12 contour levels (9 above 24
+  peaks) by marching squares; each spot belongs to the peak that raises it most, and the
+  borders are where that owner changes. Memories (`/api/graph?memories=true&kinds=project&limit=4000`;
+  `kinds=project` because the daemon fills the limit with entities first) are points on their
+  author's slope towards their project, nearer the summit the more important. Canvas 2D with an
+  orthographic camera: every contour is flat, so a level is one world-space `Path2D` drawn with one
+  matrix per frame; nothing redraws while nothing moves. Selecting a peak lights its contours,
+  raises its `▲ share ▼` handle and opens a readout box (model, sessions, calls and writes of
+  open sessions, last tool, projects); clicking a point or a project opens its drawer. A live
+  `memory.created`/`decision.made` lands as a point with a ripple; a failed call flashes its
+  summit. Keys: ←/→ walk the peaks, ↓/↑ its projects, Enter opens, Shift+arrows turn, +/− zoom,
+  0 fits, T switches to the graph; the list of peaks is the same as buttons. **Graph** (the
+  view's toggle, kept in `map.mode`) is the WebGL graph of entities and links below.
 - Edits send only the fields the human changed, so an agent's change to another field survives.
   If the memory changes while the form is open, the form says so and offers to reload. A draft
   survives switching views; opening another memory asks before discarding it. Ending a session
@@ -211,7 +237,7 @@ replacing either brain.
   not start. Approvals of a **terminal** command show the command, its folder and the shell,
   say it runs once (and when it ran), and say when approving also grants `connector:terminal`.
   "Start the daemon when I sign in" works on macOS and Linux too.
-- Phase 3 views (docs/PHASE3.md): **Brain map**, **Tasks**, **Files**, **Approvals** (sidebar
+- Phase 3 views (docs/PHASE3.md): **Brain map** (now The Border's Graph mode), **Tasks**, **Files**, **Approvals** (sidebar
   badge; `approval.requested` raises an in-app toast), **Inbox** (badge), drawers over any view
   (entity, agent, memory; Esc closes, Back returns to the drawer a link came from), Settings
   sections **Agents and keys** and **Watched folders**, and the resource limits in the engine form.
@@ -220,7 +246,7 @@ replacing either brain.
   Undo, and the palette finds cancelled tasks. An Ask answer names who answered and flags one
   that is not the agent asked.
 - Ctrl/Cmd+K opens the command palette (`>` actions, `@` agents, `#` entities, `?` ask an agent;
-  the header's search box opens it too), Ctrl+1–9 and Ctrl+0 switch views (Live, Brain map,
+  the header's search box opens it too), Ctrl+1–9 and Ctrl+0 switch views (Live, The Border,
   Memories, Tasks, Files, Timeline, Agents, Approvals, Inbox, Settings), Ctrl+` toggles the
   terminal.
 - Rust commands: `api`, `app_info`, `daemon_start`, `daemon_stop`, `daemon_link`, `run_cli`,
